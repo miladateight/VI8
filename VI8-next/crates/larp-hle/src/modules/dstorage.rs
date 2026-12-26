@@ -729,17 +729,33 @@ unsafe impl Send for Job {}
 
 #[cfg(windows)]
 fn total_ram_gib() -> Option<u64> {
+    memory_status().map(|mem| mem.ullTotalPhys >> 30)
+}
+
+/// VI8: RAM and page file together, what the PC can commit.
+#[cfg(windows)]
+fn commit_limit_gib() -> Option<u64> {
+    memory_status().map(|mem| mem.ullTotalPageFile >> 30)
+}
+
+#[cfg(windows)]
+fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     // SAFETY: `dwLength` is initialized to the struct size and Windows fills the buffer.
-    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem.ullTotalPhys >> 30)
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem)
 }
 
 #[cfg(not(windows))]
 fn total_ram_gib() -> Option<u64> {
+    None
+}
+
+#[cfg(not(windows))]
+fn commit_limit_gib() -> Option<u64> {
     None
 }
 

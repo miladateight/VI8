@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 const SHARDS: usize = 16;
 const MIB: usize = 1 << 20;
-const MAX_ENTRIES: usize = 4096;
+// Blocks are mostly 64 KiB: 4096 a shard ended the cache at about 4 GiB.
+const MAX_ENTRIES: usize = 16384;
 const MAX_RECORD_BYTES: usize = 4 * MIB;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -174,6 +175,46 @@ fn keep_spares(releases: u64, buffers: impl Iterator<Item = Vec<u8>>) {
     });
 }
 
+/// VI8: free RAM, and commit, the cache does not grow into.
+const RAM_LEFT: u64 = 7 << 29;
+const COMMIT_LEFT: u64 = 5 << 30;
+/// Only a cache past the usual sizes asks (1 GiB over all shards).
+const LARGE_SHARD: usize = 64 * MIB;
+
+fn tight(free: u64, commit: u64) -> bool {
+    free < RAM_LEFT || commit < COMMIT_LEFT
+}
+
+/// Whether the PC has no more memory to spare for this cache. Asked of Windows
+/// four times a second at most, by whoever comes to insert.
+fn full_house() -> bool {
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
+    static ASKED: AtomicU64 = AtomicU64::new(0);
+    static FULL: AtomicBool = AtomicBool::new(false);
+    // SAFETY: a plain query.
+    let now = unsafe { GetTickCount64() };
+    let asked = ASKED.load(Relaxed);
+    if now.wrapping_sub(asked) >= 250
+        && ASKED.compare_exchange(asked, now, Relaxed, Relaxed).is_ok()
+        && let Some(mem) = super::memory_status()
+    {
+        let full = tight(mem.ullAvailPhys, mem.ullAvailPageFile);
+        if FULL.swap(full, Relaxed) != full {
+            tracing::info!(full, free_mb = mem.ullAvailPhys >> 20, commit_mb = mem.ullAvailPageFile >> 20, "VI8: decoded data stops growing, or grows again");
+        }
+    }
+    FULL.load(Relaxed)
+}
+
+/// What a shard may hold: while the PC is full, what it holds already.
+fn shard_limit(limit: usize, used: usize, cost: usize, full: impl FnOnce() -> bool) -> usize {
+    if limit > LARGE_SHARD && used + cost > LARGE_SHARD && full() {
+        limit.min(used.max(LARGE_SHARD))
+    } else {
+        limit
+    }
+}
+
 // Reserve before locking. At most one full shard can be retired per insert.
 // The caller retains the new value even if a concurrent miss won the race.
 fn insert_and_collect(
@@ -188,6 +229,7 @@ fn insert_and_collect(
     let mut shard = bucket.lock().unwrap_or_else(|e| e.into_inner());
     // A miss may have begun before pressure and completed after the sweep.
     if !under_pressure() {
+        let limit = shard_limit(limit, shard.used, decoded.capacity(), full_house);
         shard.insert(key, decoded.clone(), limit, retired);
     }
 }
@@ -234,10 +276,17 @@ fn inflate_uninit(source: &[u8], data: &mut Vec<u8>, size: usize) -> Result<(), 
     })
 }
 
-fn budget_mb(ram: Option<u64>) -> usize {
+// The PC can run out of commit (RAM and page file) with RAM to spare. A round
+// with 2 GB here left 3.4 GB of 36, and under 3 GB the cache is given back. So
+// the large size needs a page file that has room for it.
+// (Beside every pipeline kept in RAM, 8 GB left 1.7 of 32 free. Below 2 the whole
+// cache is given back at once, so it stops growing before that: [`full_house`].)
+fn budget_mb(ram: Option<u64>, commit: Option<u64>) -> usize {
     match ram {
         Some(48..) => 768,
-        Some(24..) => 512,
+        Some(24..) if commit.is_some_and(|gib| gib >= 52) => 7168,
+        Some(24..) if commit.is_some_and(|gib| gib >= 44) => 4096,
+        Some(24..) => 2048,
         Some(15..) => 192,
         _ => 0,
     }
@@ -253,8 +302,8 @@ fn budget() -> usize {
         let mb = std::env::var("LARP_INFLATE_CACHE_MB")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or_else(|| budget_mb(super::total_ram_gib()))
-            .min(2048);
+            .unwrap_or_else(|| budget_mb(super::total_ram_gib(), super::commit_limit_gib()))
+            .min(8192);
         tracing::info!(mb, "dstorage: decoded zlib working set");
         mb * MIB / SHARDS
     })
@@ -1193,6 +1242,8 @@ pub(super) mod tests {
 
     #[test]
     fn full_referenced_sweep_releases_last_arcs_after_unlock_and_charges_capacity() {
+        // Not one of the keys that fill the shard.
+        let newcomer = MAX_ENTRIES as u64 + 9000;
         let bucket = Mutex::new(Shard::default());
         let mut retired = Vec::new();
         let mut weak = Vec::new();
@@ -1207,7 +1258,7 @@ pub(super) mod tests {
         let mut bytes = Vec::with_capacity(budget);
         bytes.push(7);
         let decoded = Arc::new(bytes);
-        insert_and_collect(&bucket, key(9000), &decoded, budget, &mut retired);
+        insert_and_collect(&bucket, key(newcomer), &decoded, budget, &mut retired);
         assert_eq!(retired.len(), MAX_ENTRIES);
         assert_eq!(Arc::strong_count(&retired[0]), 1);
         assert!(weak.iter().all(|w| w.upgrade().is_some()));
@@ -1222,9 +1273,9 @@ pub(super) mod tests {
         drop(active);
         assert!(weak.iter().all(|w| w.upgrade().is_none()));
         // A duplicate cannot evict the winner, even with a full budget.
-        insert_and_collect(&bucket, key(9000), &Arc::new(vec![9; 8]), budget, &mut retired);
+        insert_and_collect(&bucket, key(newcomer), &Arc::new(vec![9; 8]), budget, &mut retired);
         assert!(retired.is_empty());
-        assert!(Arc::ptr_eq(&bucket.lock().unwrap().get(&key(9000)).unwrap(), &decoded));
+        assert!(Arc::ptr_eq(&bucket.lock().unwrap().get(&key(newcomer)).unwrap(), &decoded));
     }
 
     #[test]
@@ -1389,7 +1440,18 @@ pub(super) mod tests {
         assert!(cache.get(&Key { size: 7, ..key(1) }).is_none());
         cache.insert(key(3), Arc::new(vec![0; 9]), 8, &mut Vec::new());
         assert!(cache.get(&key(1)).is_some());
-        assert_eq!(budget_mb(Some(8)), 0);
+        // A full PC holds a large shard where it is, and leaves a small one alone.
+        let (mb, big) = (MIB, 448 * MIB);
+        assert_eq!(shard_limit(big, 300 * mb, mb, || true), 300 * mb);
+        assert_eq!(shard_limit(big, 300 * mb, mb, || false), big);
+        assert_eq!(shard_limit(big, 10 * mb, mb, || panic!("not asked")), big);
+        assert_eq!(shard_limit(LARGE_SHARD, LARGE_SHARD, mb, || panic!("not asked")), LARGE_SHARD);
+        assert!(tight(3 << 30, 20 << 30) && tight(9 << 30, 4 << 30) && !tight(4 << 30, 6 << 30));
+        assert_eq!(budget_mb(Some(8), Some(60)), 0);
+        assert_eq!(budget_mb(Some(31), Some(36)), 2048);
+        assert_eq!(budget_mb(Some(31), None), 2048);
+        assert_eq!(budget_mb(Some(31), Some(48)), 4096);
+        assert_eq!(budget_mb(Some(31), Some(55)), 7168);
     }
 
     #[test]
