@@ -1024,6 +1024,10 @@ fn set_thread_priority(
     } else {
         match title_priority_max() {
             Some(max_p) if priority > max_p => max_p,
+            // VI8, on trial (`VI8_ON=title-floor`): with six processors all taken, a thread
+            // below the others gets none for up to half a second, and the picture stands
+            // still if it holds what they wait for. Idle threads stay idle.
+            _ if (-2..0).contains(&priority) && larp_core::ab!(try "title-floor") => 0,
             _ => priority,
         }
     };
