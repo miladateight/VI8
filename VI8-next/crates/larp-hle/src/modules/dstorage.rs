@@ -36,9 +36,7 @@ use windows_sys::Win32::System::Threading::{
     THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
 };
 
-mod ahead;
 mod inflate_cache;
-mod live;
 mod notice;
 mod scratch;
 pub mod score;
@@ -731,33 +729,17 @@ unsafe impl Send for Job {}
 
 #[cfg(windows)]
 fn total_ram_gib() -> Option<u64> {
-    memory_status().map(|mem| mem.ullTotalPhys >> 30)
-}
-
-/// RAM and page file together: what the PC can commit.
-#[cfg(windows)]
-fn commit_limit_gib() -> Option<u64> {
-    memory_status().map(|mem| mem.ullTotalPageFile >> 30)
-}
-
-#[cfg(windows)]
-fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     // SAFETY: `dwLength` is initialized to the struct size and Windows fills the buffer.
-    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem)
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem.ullTotalPhys >> 30)
 }
 
 #[cfg(not(windows))]
 fn total_ram_gib() -> Option<u64> {
-    None
-}
-
-#[cfg(not(windows))]
-fn commit_limit_gib() -> Option<u64> {
     None
 }
 
@@ -893,15 +875,10 @@ fn scheduler() -> Option<&'static Scheduler> {
             explicit.is_some(),
             policy.topology_v2,
         );
-        let early = ahead::threads_for(std::env::var("LARP_DSTORAGE_AHEAD").ok().as_deref(), parallelism);
-        // The helpers run below normal and take the lanes lock the title submits
-        // under. With every core busy such a holder can go unscheduled for half a
-        // second. Reading ahead does their work, so it runs without them.
-        let burst = if early != 0 { 0 } else { burst };
         let mut slot = 0;
         let (started, burst_started) = spawn_workers(workers, burst, |i, helper| {
             let name = if helper { format!("dstorage burst {i}") } else { format!("dstorage {i}") };
-            let reader = (slot, workers + burst + early);
+            let reader = (slot, workers + burst);
             let started = std::thread::Builder::new()
                 .name(name)
                 .spawn(move || {
@@ -912,7 +889,6 @@ fn scheduler() -> Option<&'static Scheduler> {
             slot += usize::from(started);
             started
         })?;
-        let early = ahead::start(early, workers + burst, workers + burst + early);
         let threshold = burst_threshold(started, burst_started, parallelism, policy.topology_v2);
         {
             let mut lanes = scheduler.lock();
@@ -923,7 +899,6 @@ fn scheduler() -> Option<&'static Scheduler> {
             workers = started,
             requested = workers,
             burst = burst_started,
-            ahead = early,
             burst_pending_reads = ?threshold,
             parallelism, ecores, ram_gib = ?ram_gib,
             topology_v2 = policy.topology_v2,
@@ -1178,9 +1153,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
             current = base;
             shield::raise()
         });
-        let begun = Instant::now();
         let result = execute(&job.request, job.into.as_ref());
-        live::finished(u64::from(job.request.destination_size), begun.elapsed());
         let timing = read.map(|r| (r, Instant::now()));
         // Larger hosts keep their existing boosts. On shared cores protect
         // only an actual promotion. Track failed OS changes for the retry
@@ -1199,7 +1172,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
                     current = target;
                 }
             },
-            |into| live::timed(live::LAND, || larp_gpu::mips::landed(into, result.is_ok())),
+            |into| larp_gpu::mips::landed(into, result.is_ok()),
         );
         // Capture completion before bookkeeping, file release and the lanes lock.
         let done_us = if timing.is_some() { poll_clock_us() } else { 0 };
@@ -1383,9 +1356,6 @@ impl Lanes {
         let class = lane.class;
         let (seq, request, submitted, into) = lane.reads.pop_front()?;
         lane.destinations.pop_front();
-        if class == 3 && id == ordinary {
-            ahead::reached(seq);
-        }
         if lane.bypasses >= MAX_HOL_BYPASS {
             stats::capped_start();
         }
@@ -1402,7 +1372,6 @@ impl Lanes {
         // depth before this pop is exactly one above the published depth.
         let (remaining, stream_yield) = self.publish_pressure();
         let age = submitted.at.elapsed();
-        live::started(class, age, remaining);
         Some(Job {
             aged: age >= Duration::from_millis(8),
             class,
@@ -1483,16 +1452,12 @@ impl Lanes {
         // Reuse the lane's allocation across batches (larpcity/larp #1984).
         let mut batch = lane.unsubmitted.lock().unwrap_or_else(|e| e.into_inner());
         tracing::trace!(commands = batch.commands.len(), "dstorage: submit");
-        let mut early = Vec::new();
         for command in batch.commands.drain(..) {
             let seq = self.next_seq;
             self.next_seq += 1;
             match command {
                 Command::Read(request, into) => {
                     lane.destinations.push(request.address_destination());
-                    if ahead::on() && ahead::wanted(&request) {
-                        early.push((seq, *request));
-                    }
                     lane.reads.push_back((seq, request, submitted, into))
                 }
                 Command::Status(mut status) => {
@@ -1509,9 +1474,6 @@ impl Lanes {
         let _ = lane.flush(id);
         let (waiting, _) = self.publish_pressure();
         stats::depth(waiting);
-        if !early.is_empty() {
-            ahead::queued(early, waiting);
-        }
         waiting != 0
     }
 
@@ -3162,7 +3124,7 @@ mod queue_tests {
     }
 
     #[test]
-    fn storage_opt_in_requires_an_explicit_value() {
+    fn storage_topology_v2_requires_an_explicit_opt_in() {
         for value in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("unknown")] {
             assert!(!storage_opt_in(value));
         }

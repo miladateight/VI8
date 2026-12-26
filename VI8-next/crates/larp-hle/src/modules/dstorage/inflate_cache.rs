@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 const SHARDS: usize = 16;
 const MIB: usize = 1 << 20;
-// Blocks are mostly 64 KiB: 4096 a shard ended the cache at about 4 GiB.
-const MAX_ENTRIES: usize = 16384;
+const MAX_ENTRIES: usize = 4096;
 const MAX_RECORD_BYTES: usize = 4 * MIB;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -235,15 +234,10 @@ fn inflate_uninit(source: &[u8], data: &mut Vec<u8>, size: usize) -> Result<(), 
     })
 }
 
-// The PC can run out of commit (RAM and page file) with RAM to spare. A round
-// with 2 GB here left 3.4 GB of 36, and under 3 GB the cache is given back. So
-// the large size needs a page file that has room for it.
-fn budget_mb(ram: Option<u64>, commit: Option<u64>) -> usize {
+fn budget_mb(ram: Option<u64>) -> usize {
     match ram {
         Some(48..) => 768,
-        Some(24..) if commit.is_some_and(|gib| gib >= 52) => 8192,
-        Some(24..) if commit.is_some_and(|gib| gib >= 44) => 6144,
-        Some(24..) => 2048,
+        Some(24..) => 512,
         Some(15..) => 192,
         _ => 0,
     }
@@ -259,8 +253,8 @@ fn budget() -> usize {
         let mb = std::env::var("LARP_INFLATE_CACHE_MB")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or_else(|| budget_mb(super::total_ram_gib(), super::commit_limit_gib()))
-            .min(8192);
+            .unwrap_or_else(|| budget_mb(super::total_ram_gib()))
+            .min(2048);
         tracing::info!(mb, "dstorage: decoded zlib working set");
         mb * MIB / SHARDS
     })
@@ -302,7 +296,7 @@ fn shard(key: &Key) -> &'static Mutex<Shard> {
 
 fn count(hit: bool, size: usize, memory: bool) {
     static REPORT: OnceLock<bool> = OnceLock::new();
-    if !*REPORT.get_or_init(|| std::env::var("LARP_INFLATE_STATS").as_deref() != Ok("0")) {
+    if !*REPORT.get_or_init(|| std::env::var("LARP_INFLATE_STATS").as_deref() == Ok("1")) {
         return;
     }
     static REQUESTS: AtomicU64 = AtomicU64::new(0);
@@ -363,19 +357,6 @@ pub(super) enum Lookup {
 
 // None still needs private scratch for replay, but won't populate the cache.
 pub(super) struct Miss(Option<(Key, usize)>);
-
-/// Whether a file's block is here already, without marking it used.
-pub(super) fn holds(request: &Request) -> bool {
-    if request.options != ZLIB || under_pressure() {
-        return false;
-    }
-    let Some(file) = request.file_source() else { return false };
-    // SAFETY: the caller holds a reference on the file object.
-    let generation = unsafe { (*file).state.generation };
-    let source = Source::File { generation, offset: request.offset, bytes: request.source_size };
-    let key = Key { source, size: request.destination_size };
-    shard(&key).lock().unwrap_or_else(|e| e.into_inner()).data.contains_key(&key)
-}
 
 /// File reads are stable for the life of the open, read-only, FILE_SHARE_READ
 /// handle. A new open always receives a fresh generation, even at the same
@@ -1212,8 +1193,6 @@ pub(super) mod tests {
 
     #[test]
     fn full_referenced_sweep_releases_last_arcs_after_unlock_and_charges_capacity() {
-        // Not one of the keys that fill the shard.
-        let newcomer = MAX_ENTRIES as u64 + 9000;
         let bucket = Mutex::new(Shard::default());
         let mut retired = Vec::new();
         let mut weak = Vec::new();
@@ -1228,7 +1207,7 @@ pub(super) mod tests {
         let mut bytes = Vec::with_capacity(budget);
         bytes.push(7);
         let decoded = Arc::new(bytes);
-        insert_and_collect(&bucket, key(newcomer), &decoded, budget, &mut retired);
+        insert_and_collect(&bucket, key(9000), &decoded, budget, &mut retired);
         assert_eq!(retired.len(), MAX_ENTRIES);
         assert_eq!(Arc::strong_count(&retired[0]), 1);
         assert!(weak.iter().all(|w| w.upgrade().is_some()));
@@ -1243,9 +1222,9 @@ pub(super) mod tests {
         drop(active);
         assert!(weak.iter().all(|w| w.upgrade().is_none()));
         // A duplicate cannot evict the winner, even with a full budget.
-        insert_and_collect(&bucket, key(newcomer), &Arc::new(vec![9; 8]), budget, &mut retired);
+        insert_and_collect(&bucket, key(9000), &Arc::new(vec![9; 8]), budget, &mut retired);
         assert!(retired.is_empty());
-        assert!(Arc::ptr_eq(&bucket.lock().unwrap().get(&key(newcomer)).unwrap(), &decoded));
+        assert!(Arc::ptr_eq(&bucket.lock().unwrap().get(&key(9000)).unwrap(), &decoded));
     }
 
     #[test]
@@ -1410,11 +1389,7 @@ pub(super) mod tests {
         assert!(cache.get(&Key { size: 7, ..key(1) }).is_none());
         cache.insert(key(3), Arc::new(vec![0; 9]), 8, &mut Vec::new());
         assert!(cache.get(&key(1)).is_some());
-        assert_eq!(budget_mb(Some(8), Some(60)), 0);
-        assert_eq!(budget_mb(Some(31), Some(36)), 2048);
-        assert_eq!(budget_mb(Some(31), None), 2048);
-        assert_eq!(budget_mb(Some(31), Some(48)), 6144);
-        assert_eq!(budget_mb(Some(31), Some(55)), 8192);
+        assert_eq!(budget_mb(Some(8)), 0);
     }
 
     #[test]

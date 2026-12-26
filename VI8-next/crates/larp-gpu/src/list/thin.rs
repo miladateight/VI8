@@ -1172,9 +1172,7 @@ fn streaming_boost_cap() -> bool {
 fn adaptive_shed() -> Option<&'static AdaptiveShed> {
     static SHED: OnceLock<Option<AdaptiveShed>> = OnceLock::new();
     SHED.get_or_init(|| {
-        // On in this build. On six threads it left 18 spikes a minute in a fast drive, where
-        // LARP_THIN_STREAM_YIELD left 59, at the same frame rate (one VIrage round each).
-        let enabled = default_on_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref());
+        let enabled = opt_in_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref());
         (enabled && early_priority()).then(AdaptiveShed::default)
     }).as_ref()
 }
@@ -2888,7 +2886,6 @@ impl Recording {
 
     /// Translates what there is. Combines recording the previous chunk's
     /// completion with taking the next chunk under a single `self.inner` lock.
-    #[inline(never)]
     fn run_inner(self: &Arc<Self>, worker: bool, mut active: Option<&mut ActiveWorker>) -> Option<Arc<Self>> {
         let slot = active.as_ref().map(|worker| worker.slot);
         let mode = priority_mode();
@@ -3257,7 +3254,7 @@ fn start() {
             "LARP_THIN_BACKGROUND_MAX needs the early priority (LARP_THIN_EARLY_PRIORITY): no cap for this run"
         );
     }
-    if !early_priority() && default_on_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref()) {
+    if !early_priority() && opt_in_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref()) {
         tracing::warn!("LARP_THIN_ADAPTIVE_SHED needs LARP_THIN_EARLY_PRIORITY: disabled for this run");
     }
     for i in 0..n {
@@ -4609,7 +4606,6 @@ macro_rules! plain {
         }
         /// Whether `op` was one of them; made on `list`.
         #[inline]
-        #[inline(never)]
         fn run_plain(op: u64, list: This, w: &[u64]) -> bool {
             match op {
                 $(plain_op::$op => {
@@ -5170,7 +5166,6 @@ fn at_slice<T>(w: &[u64], from: usize, count: usize) -> &[T] {
 /// Makes the calls of a stream on `list`: how many, and whether the last
 /// one closed it. A recording let go of passes its calls over (all but
 /// its reset and close, and the upload blocks it took).
-#[inline(never)]
 fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
     let mut progress = Progress { calls: 0, skip: recording.abandoned.load(Acquire), counts: ChunkCounts::default() };
     let mut commands = commands(stream);
@@ -5434,7 +5429,6 @@ fn translate_run<'a>(
 
 /// The rest of [`translate`]: a call made on the list itself, not on its
 /// borrowed recording. Whether it closed the list.
-#[inline(never)]
 #[inline(never)]
 fn translate_call(list: This, op: u64, w: &[u64], recording: &Recording) -> bool {
     let n = w.first().map_or(0, |&n| n as usize);
@@ -7415,7 +7409,7 @@ mod reserve_tests {
         let asked = std::env::var("LARP_THIN_BACKGROUND_MAX").ok();
         assert_eq!(background_max(), background_max_from(asked.as_deref(), early_priority()));
         let ours = Reserve::ours();
-        let adaptive = early_priority() && default_on_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref());
+        let adaptive = early_priority() && opt_in_flag(std::env::var("LARP_THIN_ADAPTIVE_SHED").ok().as_deref());
         assert_eq!(ours.adaptive.is_some(), adaptive);
         assert_eq!((ours.max, ours.on()), (background_max(), background_max() != 0 || adaptive));
         assert!(std::ptr::eq(ours.active, &ACTIVE_WORKERS) && std::ptr::eq(ours.live, &LIVE_WORKERS));
