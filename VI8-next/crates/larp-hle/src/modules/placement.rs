@@ -67,8 +67,6 @@
 // API would trust.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-mod way;
-
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -693,9 +691,7 @@ extern "system" fn title_start(start: *mut c_void) -> u32 {
         let priority = unsafe { windows_sys::Win32::System::Threading::GetThreadPriority(current_thread()) };
         ensure_title_audio(priority, register_pro_audio);
     }
-    let way = way::enter();
     let result = start(parameter);
-    drop(way);
     if priority_boost() == PriorityBoost::Title {
         // SAFETY: this ID cannot be reused while this thread is running.
         let id = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };

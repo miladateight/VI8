@@ -22372,21 +22372,6 @@ impl crate::device::Device {
     }
 }
 
-/// VI8: when the last picture was handed over, in microseconds from [`present_clock`] and one more; 0: none yet.
-static PRESENTED: AtomicU64 = AtomicU64::new(0);
-
-fn present_clock() -> std::time::Instant {
-    static AT: OnceLock<std::time::Instant> = OnceLock::new();
-    *AT.get_or_init(std::time::Instant::now)
-}
-
-/// VI8: how long ago the last picture was handed over.
-pub fn since_present() -> Option<std::time::Duration> {
-    let at = PRESENTED.load(Ordering::Relaxed);
-    let now = present_clock().elapsed().as_micros() as u64 + 1;
-    (at != 0).then(|| std::time::Duration::from_micros(now.saturating_sub(at)))
-}
-
 /// VI8: when the last picture was handed over (the performance counter's ticks), in
 /// eight bytes of shared memory: `tools/vi8-watch` looks at every thread while a
 /// picture is late, which a thread of this process would itself be late for.
@@ -22394,7 +22379,6 @@ fn mark_present() {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE};
     use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
-    PRESENTED.store(present_clock().elapsed().as_micros() as u64 + 1, Ordering::Relaxed);
     static AT: OnceLock<usize> = OnceLock::new();
     let at = *AT.get_or_init(|| {
         let name: Vec<u16> = "Local\\vi8-present\0".encode_utf16().collect();
