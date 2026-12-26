@@ -4152,11 +4152,46 @@ mod host {
         }
     }
 
+    /// VI8: the last scan of the keys, with the time of the last input before it.
+    /// Asking about every key is some 240 calls into the system, at every poll.
+    static SCANNED: Mutex<Option<(u32, Vec<KeyState>)>> = Mutex::new(None);
+    /// Input times count in clock ticks of up to 16 ms: only a scan made this long
+    /// after the last input is known to hold everything that input did.
+    const SETTLED_MS: u32 = 48;
+
+    /// When the user last pressed or moved anything (keyboard or mouse; a pad is
+    /// no such input), and the time now.
+    fn last_input() -> Option<(u32, u32)> {
+        use windows_sys::Win32::System::SystemInformation::GetTickCount;
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: a valid structure of the size it names; a plain query.
+        (unsafe { GetLastInputInfo(&mut info) } != 0).then(|| (info.dwTime, unsafe { GetTickCount() }))
+    }
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
         if !focused() {
+            *lock(&SCANNED) = None;
             return Vec::new();
         }
+        // Nothing was pressed or let go since the last scan: its answer stands.
+        let input = last_input();
+        if larp_core::ab!("keys")
+            && let Some((at, _)) = input
+            && let Some((scanned, held)) = &*lock(&SCANNED)
+            && *scanned == at
+        {
+            return held.clone();
+        }
+        let held = scan();
+        *lock(&SCANNED) = input
+            .filter(|(at, now)| now.wrapping_sub(*at) >= SETTLED_MS)
+            .map(|(at, _)| (at, held.clone()));
+        held
+    }
+
+    fn scan() -> Vec<KeyState> {
         // Left/right modifier keys only, as devices report them; no mouse buttons (below 0x08).
         let held = (0x08..=0xFE_u8)
             .filter(|vk| !(0x10..=0x12).contains(vk))
