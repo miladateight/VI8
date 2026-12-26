@@ -176,7 +176,12 @@ fn main() {
             }
             for (id, t) in ts.iter_mut().filter(|(_, t)| t.active) {
                 let mut c0 = 0; let mut c1 = 0;
+                // Only a thread on a processor gains cycles. One that is ready but has none would count
+                // where it stood, and most stand behind the call that woke another (`SetEvent`).
+                let mut before = 0;
+                QueryThreadCycleTime(t.h, &mut before);
                 QueryThreadCycleTime(t.h, &mut c0);
+                if c0 == before { continue; }
                 if SuspendThread(t.h) == u32::MAX { t.active = false; continue; }
                 let mut ctx: Ctx = std::mem::zeroed();
                 ctx.0.ContextFlags = 0x100001; // CONTROL, AMD64

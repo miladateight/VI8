@@ -4,7 +4,7 @@
 //! reads one shared word (`mark_present` in the game) and little else, so that it
 //! neither costs frames nor keeps the PC awake as the denser recorder does.
 //!
-//! vi8-freeze OUT.txt PDB_DIR [LATE_MS]
+//! vi8-freeze OUT.txt PDB_DIR [LATE_MS [all]]
 #![allow(unused_imports, dead_code)]
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -314,6 +314,13 @@ fn main() {
                     let took = t.elapsed().as_micros() as u64;
                     used.sort_by_key(|u| std::cmp::Reverse(u.0));
                     writeln!(out, "R {round} over {took} us").unwrap();
+                    // Those that could run and have no processor: the owner of what the others spin on is one of them.
+                    let mut ready: Vec<_> = states(pid, &mut buffer).into_iter().filter(|(_, s)| matches!(s.0, 1 | 3 | 7)).collect();
+                    ready.sort_by_key(|(_, s)| std::cmp::Reverse(s.2));
+                    for (id, (_, _, prio)) in ready {
+                        let (base, name) = held.get(&id).map_or((99, ""), |(h, name)| (GetThreadPriority(*h), name.as_str()));
+                        writeln!(out, "Q {id} {name} now {prio} base {base:+} used {}", used.iter().find(|u| u.1 == id).map_or(0, |u| u.0)).unwrap();
+                    }
                     let mut seen = Vec::new();
                     for (c, id) in used.iter().take(9) {
                         let (h, name) = &held[id];
@@ -334,7 +341,8 @@ fn main() {
                     }
                     if present.read_volatile() != last { break; }
                 }
-                look(game, &held, &mut out);
+                // It stops every thread once, which makes the freeze longer: only when asked for.
+                if a.len() > 4 { look(game, &held, &mut out); }
                 out.flush().unwrap();
                 looks += 1;
                 QueryPerformanceCounter(&mut said);
