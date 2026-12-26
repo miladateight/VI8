@@ -98,6 +98,7 @@ mod formatviews;
 mod hairtables;
 mod halves;
 mod host;
+pub use host::since_present;
 mod indirect;
 pub mod list;
 #[cfg(feature = "diagnostics")]
