@@ -10181,6 +10181,7 @@ impl State {
                 now
             });
         }
+        let looked = started.elapsed();
         // Per host copy, the span its picked views cover ([`Picks`]' own).
         let views = picks.views;
         let spans = picks.published_spans();
@@ -10217,6 +10218,15 @@ impl State {
         HEAP_PASS_VIEWS[1].fetch_add(spans.len() as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
         HEAP_BUFFER_MICROS.fetch_add(started.elapsed().as_micros() as u64, Ordering::Relaxed);
+        // VI8: every translator may wait for this pass, so a long one is said, with what named its slots.
+        let took = started.elapsed();
+        if took.as_millis() >= 12 {
+            tracing::info!(
+                ms = took.as_millis() as u64, slots = slots.len(), written = why[0], released = why[1], copies_changed = why[2],
+                all, remade = remade_count, spans = spans.len(), refresh_ms = (took - looked).as_millis() as u64,
+                "VI8: a long pass over the heap's buffer views"
+            );
+        }
         static LOGGED: AtomicU64 = AtomicU64::new(0);
         // The first pass and every growth of the set by half.
         let seen = LOGGED.load(Ordering::Relaxed);

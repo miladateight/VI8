@@ -22372,6 +22372,32 @@ impl crate::device::Device {
     }
 }
 
+/// VI8: when the last picture was handed over (the performance counter's ticks), in
+/// eight bytes of shared memory: `tools/vi8-watch` looks at every thread while a
+/// picture is late, which a thread of this process would itself be late for.
+fn mark_present() {
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::System::Memory::{CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE};
+    use windows_sys::Win32::System::Performance::QueryPerformanceCounter;
+    static AT: OnceLock<usize> = OnceLock::new();
+    let at = *AT.get_or_init(|| {
+        let name: Vec<u16> = "Local\\vi8-present\0".encode_utf16().collect();
+        // SAFETY: a named page of our own, kept to the end of the process.
+        unsafe {
+            let map = CreateFileMappingW(INVALID_HANDLE_VALUE, std::ptr::null(), PAGE_READWRITE, 0, 8, name.as_ptr());
+            if map.is_null() { 0 } else { MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 8).Value as usize }
+        }
+    });
+    if at != 0 {
+        let mut now = 0i64;
+        // SAFETY: an aligned word of the page mapped above.
+        unsafe {
+            QueryPerformanceCounter(&mut now);
+            AtomicU64::from_ptr(at as *mut u64).store(now as u64, Ordering::Relaxed);
+        }
+    }
+}
+
 /// The frame rate, shown in the window's caption every second and logged
 /// every few seconds.
 struct Meter {
@@ -22467,6 +22493,7 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND, now: std::time::Instant) {
+        mark_present();
         let h_us = HITCH_US.each_ref().map(|c| c.swap(0, Ordering::Relaxed));
         let paced_us = crate::frame::take_paced_us(h_us[HITCH_FRAME_WAIT]);
         #[cfg(feature = "diagnostics")]
@@ -22491,6 +22518,7 @@ impl Meter {
         if let Some(before) = self.presented.replace(now) {
             let dt_us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(dt_us);
+            larp_core::ab::frame(dt_us);
             self.adaptive_wait_us += h_us[HITCH_ADAPTIVE_WAIT];
             crate::reflex::frame_load(crate::reflex::Load {
                 gpu_wait_us: h_us[HITCH_GPU_WAIT],

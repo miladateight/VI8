@@ -337,10 +337,15 @@ pub(crate) fn start() {
             let mut checked_s = 0;
             let mut freeze = freeze::Freeze::default();
             let mut planned = PlannedSince::default();
+            // Frames are looked at more often than the host's own upkeep runs.
+            let mut upkeep = 0u32;
             loop {
-                std::thread::sleep(std::time::Duration::from_millis(100));
+                std::thread::sleep(std::time::Duration::from_millis(40));
                 COARSE.store(now_ms(), Relaxed);
-                crate::host::tick();
+                upkeep = (upkeep + 1) % 3;
+                if upkeep == 0 {
+                    crate::host::tick();
+                }
                 if let Some(text) = NOTICES.get().and_then(|take| take()) {
                     later(move || tracing::warn!("{text}"));
                 }

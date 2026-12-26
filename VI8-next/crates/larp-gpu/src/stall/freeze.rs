@@ -1,4 +1,4 @@
-//! One line for each frame that took two seconds or more.
+//! One line for each frame that took [`FROZEN_MS`] or more.
 //!
 //! The `hitch:` line adds up what the presenting threads waited for, and a
 //! stall is said only after 20 seconds. What lies between them, and what the
@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use super::{Doing, SLOT, SLOTS, Slot, TAKEN, name_of, now_ms};
 
 /// How late a frame is when the looking begins, and when it is said.
-const LATE_MS: u64 = 500;
-const FROZEN_MS: u64 = 2000;
+/// (VI8: upstream has 500 and 2000. Here freezes of 0.2 to 0.8 seconds are hunted.)
+const LATE_MS: u64 = 100;
+const FROZEN_MS: u64 = 180;
 /// Waits named in the line at most, longest first.
 const NAMED: usize = 8;
 
