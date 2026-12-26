@@ -56,6 +56,8 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 
+mod pack;
+
 /// The cache's folder for pipelines: the entries in `blobs/` under it, the
 /// lists of the title's creations (`super::created`) beside them.
 static DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -468,6 +470,7 @@ fn disk_index(dir: &Path) -> &'static DiskIndex {
 fn invalidate_indexed(name: &str) {
     if let (Some(dir), Some(key)) = (entries(), parse_hex(name)) {
         disk_index(dir).remove(&key);
+        pack::forget(&key);
     }
 }
 
@@ -571,6 +574,11 @@ fn read(name: &str) -> Found {
     let Some(dir) = entries() else { return Found::Absent };
     let _zone = larp_tracy::zone!("pipeline blob: read");
     let began = Instant::now();
+    let key = parse_hex(name);
+    if let Some(blob) = key.as_ref().and_then(pack::get) {
+        COUNTS.read.add(began.elapsed());
+        return Found::Blob(blob, BlobSource::Disk);
+    }
     let bytes = std::fs::read(path_of(dir, name));
     let found = match bytes {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Found::Absent,
@@ -579,6 +587,9 @@ fn read(name: &str) -> Found {
             .map_or(Found::Damaged, |payload| Found::Blob(Arc::from(payload), BlobSource::Disk)),
     };
     COUNTS.read.add(began.elapsed());
+    if let (Found::Blob(blob, _), Some(key)) = (&found, key) {
+        pack::offer(key, blob);
+    }
     found
 }
 
@@ -1102,6 +1113,9 @@ fn send(job: Job) -> bool {
                         super::make::sync_worker_priority(super::make::bulk_building(), &mut current_bulk);
                         if let Some(dir) = entries() {
                             write(dir, disk_index(dir), &name, &blob, replace);
+                            if let Some(key) = parse_hex(&name) {
+                                pack::offer(key, &blob);
+                            }
                         }
                         forget(&name, &blob);
                     },
@@ -1252,6 +1266,8 @@ pub(super) fn cache_summary() -> CacheSummary {
 /// Report cumulative totals at both, without draining counters or flushing the writer.
 pub(super) fn report_cache_reuse(checkpoint: &'static str) {
     let summary = cache_summary();
+    let (from_pack, packed) = pack::counts();
+    tracing::info!(checkpoint, from_pack, packed, "VI8: pipeline blobs read from large files, and copied into them");
     if let Some(session) = super::evidence::session() {
         session.checkpoint(checkpoint);
     }
@@ -1298,6 +1314,7 @@ pub(super) fn gc_removed(key: &[u8; 16]) {
     if let Some(index) = DISK_INDEX.get() {
         index.remove(key);
     }
+    pack::forget(key);
 }
 
 fn request_save() {
