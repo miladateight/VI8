@@ -104,11 +104,22 @@ fn parse_preload_no_depth_mode(val: Option<&str>, on_wine: bool) -> PreloadNoDep
     }
 }
 
+/// VI8: with 32 GB there is room (some 3 GB) for the pipelines no draw has used yet as
+/// well. Nine of eleven stalls of 0.3 to 0.5 s in play were the first draw with one.
+fn with_roomy_ram(mode: PreloadNoDepthMode, asked: bool, ram_gib: Option<u64>) -> PreloadNoDepthMode {
+    if mode == PreloadNoDepthMode::Auto && !asked && ram_gib.is_some_and(|gib| gib >= 28) {
+        PreloadNoDepthMode::All
+    } else {
+        mode
+    }
+}
+
 fn preload_no_depth_mode() -> PreloadNoDepthMode {
     static MODE: OnceLock<PreloadNoDepthMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let env = std::env::var("LARP_PRELOAD_NO_DEPTH").ok();
         let mode = parse_preload_no_depth_mode(env.as_deref(), crate::host::on_wine());
+        let mode = with_roomy_ram(mode, env.is_some(), total_ram_gib());
         tracing::info!(?mode, "pipelines: graphics_no_depth startup preload mode");
         mode
     })
@@ -6296,6 +6307,15 @@ mod tests {
         assert_eq!(parse_preload_no_depth_mode(Some("shadows"), false), PreloadNoDepthMode::Auto);
         assert_eq!(parse_preload_no_depth_mode(Some("drawn"), false), PreloadNoDepthMode::Drawn);
         assert_eq!(parse_preload_no_depth_mode(Some("0"), false), PreloadNoDepthMode::Off);
+        for (asked, ram, want) in [
+            (false, Some(31), PreloadNoDepthMode::All),
+            (true, Some(31), PreloadNoDepthMode::Auto),
+            (false, Some(15), PreloadNoDepthMode::Auto),
+            (false, None, PreloadNoDepthMode::Auto),
+        ] {
+            assert_eq!(with_roomy_ram(PreloadNoDepthMode::Auto, asked, ram), want);
+        }
+        assert_eq!(with_roomy_ram(PreloadNoDepthMode::Off, false, Some(31)), PreloadNoDepthMode::Off);
         assert_eq!(parse_preload_no_depth_mode(Some("off"), false), PreloadNoDepthMode::Off);
 
         // Auto preloads drawn and rts=0 shadow casters, skipping unseen non-shadow and graphics_depth.
