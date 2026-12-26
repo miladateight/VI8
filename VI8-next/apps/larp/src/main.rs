@@ -309,7 +309,7 @@ fn main() -> Result<()> {
         .as_ref()
         .is_ok_and(|cli| cli.command.starts_title())
         .then(larp_hle::modules::xmem::reserve_low4g_cushion);
-    larp_gpu::overlay::set_version(env!("CARGO_PKG_VERSION"));
+    larp_gpu::overlay::set_version(concat!("VI8 ", include_str!("../../../VI8-VERSION")));
     larp_core::logging::init();
     struct LogFlushGuard;
     impl Drop for LogFlushGuard {
@@ -340,6 +340,7 @@ fn main() -> Result<()> {
         build = std::hint::black_box(BUILD_ID),
         "vodka build"
     );
+    tracing::info!(version = include_str!("../../../VI8-VERSION"), "VI8");
     if let Some(low_memory) = low_memory {
         low_memory.log("at the start");
     }
