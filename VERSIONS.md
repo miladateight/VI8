@@ -18,7 +18,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.10 | trial: no priority boost | | about -1.35 % frame time, more steps; off |
 | 0.0.11 | all of the above, PGO trained anew | `out\next11` (e1876076563c) | not measured by itself |
 | 0.0.12 | freed streaming memory kept in RAM, version shown | `out\0.0.12` (c8e47981716f) | cap 60: 22.3-23.4 / 26.1-29.3 (4 rounds); meant for the crash, did not stop it (see 0.0.13) |
-| 0.0.13 | guard: the title's workers make way for a late picture | `out\0.0.13` (6d0bff8629cc) | hand-made freeze 129-214 ms -> 78-91 ms; BAD: 2 of 3 rounds crashed at the jump to the city; the guard is off after this version |
+| 0.0.13 | guard: the title's workers make way for a late picture | `out\0.0.13` (6d0bff8629cc) | hand-made freeze 129-214 ms -> 78-91 ms; open. 3 rounds of 4 crashed at the jump to the city, but the original crashed there too that night (run-ydnu2K), so this version is not the cause |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.9 / 26.3 in one round.
 
