@@ -2075,6 +2075,11 @@ fn background_max() -> usize {
     })
 }
 
+/// VI8, on trial: a third translator for what is asked for alone.
+fn third_asked() -> bool {
+    larp_core::ab!(try "list3")
+}
+
 fn background_max_from(asked: Option<&str>, early_priority: bool) -> usize {
     let max = asked.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
     if early_priority { max } else { 0 }
@@ -2191,7 +2196,7 @@ impl Room {
 impl Reserve {
     fn ours() -> Self {
         Reserve {
-            max: background_max(), phase: background_phase(), adaptive: adaptive_shed(),
+            max: if third_asked() { 2 } else { background_max() }, phase: background_phase(), adaptive: adaptive_shed(),
             active: &ACTIVE_WORKERS, live: &LIVE_WORKERS,
         }
     }
@@ -3198,6 +3203,7 @@ fn threads_for(logical: usize, physical: usize, explicit: Option<usize>, cap_16t
     if let Some(n) = explicit.filter(|&n| n != 0) {
         n.min(MOST_THREADS)
     } else if logical <= 6 || (1..=4).contains(&physical) {
+        // (VI8: `start` adds a third for what is asked for alone, `third_asked`.)
         2
     } else if logical <= 8 {
         3
@@ -3279,6 +3285,13 @@ fn start() {
             // The last recording was left open: its recorder has more to come.
             let mut expecting = false;
             loop {
+                // VI8: a third translator works by turns while it is on trial: only for
+                // what a frame waits for (`list3`), or for all there is (`list3-all`).
+                if slot == 2 && n == 3 && !third_asked() && !larp_core::ab!(try "list3-all") {
+                    std::thread::sleep(std::time::Duration::from_millis(3));
+                    continue;
+                }
+                let reserve = Reserve::ours();
                 // Raised, but not among BOOSTED_WORKERS while there is no work.
                 let mut asleep_raised = false;
                 let (mut recording, mut active, more) = {
