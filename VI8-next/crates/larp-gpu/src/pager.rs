@@ -274,11 +274,9 @@ fn warm_cap_for(keep: bool, installed: Option<u64>, headroom: Option<(u64, u64)>
 
 /// VI8: what a host with 32 GB keeps at the least, while the PC is not short.
 ///
-/// On the console a freed block keeps its bytes until it is handed out again, and
-/// the title relies on it: at a change of area it still reads a block it has just
-/// freed. Given back to Windows such a block faults, or comes back empty, and the
-/// title dies on the null pointers it finds (three times in some 45 benchmark
-/// rounds). Each page given back is also zeroed and faulted in anew.
+/// Each page given back to Windows is zeroed and faulted in anew when it is handed out
+/// again. It was also meant for the title's rare crash at a jump to another area, which
+/// reads streamed memory that is not there: it came back with this in place.
 const ROOMY_KEEP: u64 = 3 << 30;
 
 fn roomy(cap: u64, installed: Option<u64>, headroom: Option<(u64, u64)>) -> u64 {
