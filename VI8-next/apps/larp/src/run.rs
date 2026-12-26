@@ -73,16 +73,23 @@ pub fn remember_window(exe: &Path) {
     }
 }
 
-#[cfg(feature = "pgo-flush")]
+#[cfg(all(feature = "pgo-flush", not(pgo_use)))]
 fn start_pgo_flusher() {
     unsafe extern "C" {
         fn __llvm_profile_write_file() -> i32;
+        fn __llvm_profile_reset_counters();
     }
     let _ = std::thread::Builder::new().name("pgo-flush".into()).spawn(|| {
         loop {
             std::thread::sleep(std::time::Duration::from_secs(30));
             // SAFETY: libclang_rt.profile is linked when built with -Cprofile-generate.
             let rc = unsafe { __llvm_profile_write_file() };
+            // Each write adds the file's counts to the ones in memory. Without a
+            // reset they double every time and overflow after about 60 writes.
+            if rc == 0 {
+                // SAFETY: as above.
+                unsafe { __llvm_profile_reset_counters() };
+            }
             tracing::info!(rc, "pgo: flushed llvm profile data");
         }
     });
@@ -98,7 +105,7 @@ pub fn run(
     card_budget: Option<u64>,
     title_args: &[String],
 ) -> Result<()> {
-    #[cfg(feature = "pgo-flush")]
+    #[cfg(all(feature = "pgo-flush", not(pgo_use)))]
     start_pgo_flusher();
     use std::sync::Arc;
     use larp_hle::{HleResolver, HostPolicy};
