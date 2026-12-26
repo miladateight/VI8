@@ -16,7 +16,19 @@ use windows_sys::Win32::System::Threading::{
 const LIMIT: Duration = Duration::from_millis(60);
 const WINDOW: Duration = Duration::from_millis(100);
 
+/// VI8, on trial: readers rise beside the title's frame threads, not above them.
+fn soft() -> bool {
+    larp_core::ab!(try "ds-soft")
+}
+
 pub(super) fn eligible(burst: bool, reader: usize, job: &Job) -> bool {
+    if super::behind_the_frame() {
+        return false;
+    }
+    // Only what is late or what the title itself waits for (class 3).
+    if soft() && !job.aged && job.class < 3 {
+        return false;
+    }
     !burst && reader < 2 && (job.class >= 2 || job.aged || matches!(job.into, Some(Destination::Buffer(_))))
 }
 
@@ -93,7 +105,7 @@ pub(super) fn raise() -> Guard {
 
 fn raise_with(available: bool) -> Guard {
     debug_assert!(ACTIVE.get().is_none());
-    if available && set_worker_priority(THREAD_PRIORITY_HIGHEST, false) {
+    if available && !soft() && set_worker_priority(THREAD_PRIORITY_HIGHEST, false) {
         ACTIVE.set(Some(Active::High { start: Instant::now(), file: Duration::ZERO }));
     } else if set_worker_priority(THREAD_PRIORITY_ABOVE_NORMAL, false) {
         // Keep at least the legacy urgent primary lift on budget refusal.
