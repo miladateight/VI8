@@ -272,6 +272,30 @@ fn warm_cap_for(keep: bool, installed: Option<u64>, headroom: Option<(u64, u64)>
     (cap + spare / KEEP_SHARE).min(WARM_CAP_KEEP) & !(PAGE as u64 - 1)
 }
 
+/// VI8: what a host with 32 GB keeps at the least, while the PC is not short.
+///
+/// On the console a freed block keeps its bytes until it is handed out again, and
+/// the title relies on it: at a change of area it still reads a block it has just
+/// freed. Given back to Windows such a block faults, or comes back empty, and the
+/// title dies on the null pointers it finds (three times in some 45 benchmark
+/// rounds). Each page given back is also zeroed and faulted in anew.
+const ROOMY_KEEP: u64 = 3 << 30;
+
+fn roomy(cap: u64, installed: Option<u64>, headroom: Option<(u64, u64)>) -> u64 {
+    match headroom {
+        Some((commit, physical))
+            if installed.is_some_and(|bytes| bytes >= 28 << 30) && commit >= 8 << 30 && physical >= 5 << 29 =>
+        {
+            cap.max(ROOMY_KEEP)
+        }
+        _ => cap,
+    }
+}
+
+fn roomy_on() -> bool {
+    !cfg!(test) && larp_core::ab!("arena-keep")
+}
+
 /// The explicit `LARP_ARENA_KEEP` (MiB) upper bound, where it is set. Unset
 /// keeps the adaptive [`warm_cap_for`] caps; an explicit value caps them
 /// (e.g. `LARP_ARENA_KEEP=512` for the A/B control run).
@@ -353,7 +377,10 @@ impl Caps {
         installed: Option<u64>,
         headroom: Option<(u64, u64)>,
     ) -> Self {
-        let cap = |headroom| if giving { 0 } else { warm_cap_for(keep, installed, headroom) };
+        let cap = |headroom| {
+            let cap = if giving { 0 } else { warm_cap_for(keep, installed, headroom) };
+            if !giving && keep && roomy_on() { roomy(cap, installed, headroom) } else { cap }
+        };
         let target = cap(headroom);
         if !giving && !small_host(installed) {
             return Self::flat(target);
@@ -3337,6 +3364,16 @@ mod tests {
 
     fn map_dest(map: &[u8; 40]) -> usize {
         u64::from_le_bytes(map[24..32].try_into().expect("destination slice is 8 bytes")) as usize
+    }
+
+    #[test]
+    fn a_roomy_host_keeps_freed_blocks_until_it_is_short() {
+        let gb = 1u64 << 30;
+        assert_eq!(roomy(WARM_CAP_NORMAL, Some(31 * gb), Some((17 * gb, 3 * gb))), ROOMY_KEEP);
+        assert_eq!(roomy(WARM_CAP_NORMAL, Some(31 * gb), Some((17 * gb, 2 * gb))), WARM_CAP_NORMAL);
+        assert_eq!(roomy(WARM_CAP_NORMAL, Some(31 * gb), Some((7 * gb, 9 * gb))), WARM_CAP_NORMAL);
+        assert_eq!(roomy(WARM_CAP_NORMAL, Some(16 * gb), Some((40 * gb, 9 * gb))), WARM_CAP_NORMAL);
+        assert_eq!(roomy(WARM_CAP_NORMAL, None, None), WARM_CAP_NORMAL);
     }
 
     #[test]
