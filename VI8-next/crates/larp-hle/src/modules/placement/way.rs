@@ -13,6 +13,10 @@
 //! everything else for the next look and have their priority back after it: whoever had
 //! no processor gets one. Nothing else about them changes, and on a frame that is in time
 //! nothing is done at all.
+//!
+//! Off (`VI8_ON=make-way`): with it two rounds of three died at the jump to the city, where some
+//! four in a hundred did before, at the same place of the title. A worker held up in the middle
+//! of its work there seems to be what the title does not survive.
 
 use std::ffi::c_void;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -57,7 +61,7 @@ fn workers() -> std::sync::MutexGuard<'static, Vec<Worker>> {
 /// The calling thread, one the title made, is looked after until the guard is dropped.
 /// A thread that ends without coming back here stays in the list and is never busy again.
 pub(super) fn enter() -> Option<Entered> {
-    if cfg!(test) || !larp_core::ab!("make-way") {
+    if cfg!(test) || !larp_core::ab!(try "make-way") {
         return None;
     }
     static START: Once = Once::new();
