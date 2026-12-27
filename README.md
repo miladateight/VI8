@@ -13,11 +13,16 @@ It is not an official VODKA build and not supported by its authors. On another P
 
 **No game files, game code, assets or saves are in here.** You need your own copy of the title. This project is independent of the game's developer and publisher.
 
+## Download
+
+[Releases](https://github.com/miladateight/VI8/releases): a setup and a portable zip for every version of which the exact build still exists. The setup installs into `%LOCALAPPDATA%\VI8`, beside an installed VODKA and without touching it. The programs are not signed, so Windows may ask before the first start.
+
 ## What is different from VODKA 0.9.2
 
 - Spare RAM is used to spare the processor: all pipelines stay in memory, and the title's code and heaps lie in 2 MB pages.
 - Fewer stalls: pipeline files packed into a few large ones, and a busy loop in the title's ring queue that now gives up the processor.
 - Built with the profile of this very PC (PGO).
+- A guard for the title's crash at a jump to another area.
 - An own launcher, `VI8.exe`, with an own look and more frame caps (20, 25, 30, 35, 40, 60, 120).
 - Tools that show where time goes: `tools/vi8-prof`, `vi8-freeze`, `vi8-why`, `vi8-map`, `vi8-pages`, `vi8-loop`.
 
@@ -38,6 +43,8 @@ Rust (stable, MSVC), the Windows SDK and Node.js are needed. See [VI8-next/READM
 ```powershell
 cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-msvc
 ```
+
+With LLVM's `clang-cl` on the path the C parts are built with it (`CC_PREFER_CLANG_CL_OVER_MSVC=1`): the sound decoder is 7 to 10 % faster and its samples stay the same to the last bit. `vi8-build.ps1` makes the profiled builds, `vi8-pack.ps1` the files of a release.
 
 ## Licence
 

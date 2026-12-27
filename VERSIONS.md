@@ -118,5 +118,16 @@ Saved as off, the launcher leaves the unlocker out and the package is not loaded
 - UdO3NF (21.4 in the city) was slowed by the profiler and by my own watching (a `tasklist` every second): `livecity.sh` looks every 6 s now, `series.sh` every 10 s. No profile and no watching in a round that is to count.
 - Series: `VI8_SERIES=1` lets the launcher's repeats go on after a round that fails.
 - `road.pl`: the road between 20 and 55 s is the steadiest measure; the same exe still gives 36.8 to 42.5.
-- The four rounds one after the other got slower (35.9, 37.5, 38.0, 39.7 ms): to be looked into (heat?).
+- The four rounds one after the other got slower (35.9, 37.5, 38.0, 39.7 ms): not heat, see 2026-12-28.
 Left for later: the sound decoder (4 % of the processor) is built with cl and not with clang-cl, which the source prefers (perhaps 1 %); the translators (`State::bind`, `stand`, `stage_lists`).
+
+## Learned on 2026-12-28, at night
+- **Rounds are only comparable under the same conditions, and tonight's first two were not** (TLKbDF, cFp3gU: 22 in the city). The benchmark page's "Uncapped" was on, so vsync was off, and the game's window was not in front because another program was being typed in. `build\tmp\fair.sh RUN...` says so from now on, `build\tmp\front.ps1` puts the game's window in front as when it is played.
+- The PC itself does not get slower: `tools\vi8-ram` (arithmetic, memory latency 71 ns at 32 MB, 37 GB/s) is healthy after ten hours, the clock stays at 4.08 GHz, and the title gets all its 2 MB pages in every round.
+- `camera_not_on_route` at the end of the drive is the benchmark's own: 51 rounds, the original among them.
+- `pipeline.rs` is part of the shader cache's identity (`inline_v2.rs`): a changed line there would have every shader made anew. A test catches it.
+- The translators' time has no hot spot. What a bind reads of its pipeline is some thirty cache lines, five pointers deep, and seldom in the caches: `fetch-ahead` has all pipelines of a chunk fetched together before the chunk is translated.
+- The title's heaps in 2 MB pages were read through the kernel (`ReadProcessMemory`), as the layer did not know them to be readable for good. Now in place.
+- `clang-cl` for the C parts, as the source prefers: sound decoder 60 -> 53 ms (one channel), 196 -> 182 ms (two), samples the same to the last bit. AVX2 for the whole decoder alone gives nothing.
+- Taken out, as measured without gain (they stay in the history up to v0.0.18): `list3`, `demand-highest`, `demand-critical`, `no-boost`, `ds-behind`, `ds-soft`, `even-workers`, `title-floor`, `stream-pages`, `data-pages`, `arena-keep`, the decoded cache over 2 GB.
+- Some tests of the storage cache want 16 GB free on the drive of the temporary folder.
