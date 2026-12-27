@@ -141,6 +141,13 @@ fn main() {
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
         let process = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
         assert!(!process.is_null(), "cannot open the process");
+        // (Taken now: at the end the game may be gone.)
+        let mut mods: Vec<(u64, u64, String)> = Vec::new();
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
+        let mut e: MODULEENTRY32W = std::mem::zeroed();
+        e.dwSize = size_of::<MODULEENTRY32W>() as u32;
+        let mut ok = Module32FirstW(snap, &mut e);
+        while ok != 0 { mods.push((e.modBaseAddr as u64, e.modBaseSize as u64, wide(&e.szModule))); ok = Module32NextW(snap, &mut e); }
         let mut ts: HashMap<u32, T> = HashMap::new();
         // vodka.exe and the runtime below it: samples below it also name who called, from the return addresses on the stack.
         let (lo, hi) = image(pid, exe);
@@ -212,12 +219,6 @@ fn main() {
             std::thread::sleep(Duration::from_millis(3));
         }
         let tsc = (std::arch::x86_64::_rdtsc() - began_tsc) as f64;
-        let mut mods: Vec<(u64, u64, String)> = Vec::new();
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid);
-        let mut e: MODULEENTRY32W = std::mem::zeroed();
-        e.dwSize = size_of::<MODULEENTRY32W>() as u32;
-        let mut ok = Module32FirstW(snap, &mut e);
-        while ok != 0 { mods.push((e.modBaseAddr as u64, e.modBaseSize as u64, wide(&e.szModule))); ok = Module32NextW(snap, &mut e); }
         let module = |ip: u64| mods.iter().find(|m| ip >= m.0 && ip < m.0 + m.1).map_or("TITLE", |m| m.2.as_str()).to_owned();
         let mut cache: HashMap<u64, (String, String, bool)> = HashMap::new();
         let mut resolve = |ip: u64| -> (String, String, bool) {
@@ -305,6 +306,19 @@ fn main() {
                 if !l.is_empty() { *lines.entry(format!("{l}  [{}]", f.split('!').nth(1).unwrap_or("").chars().take(70).collect::<String>())).or_default() += w; }
             }
         }
+        let mut spots: HashMap<u64, (f64, usize)> = HashMap::new();
+        if let Some(image) = mods.iter().find(|m| m.2.starts_with("larp-image")) {
+            for t in ts.values() {
+                let all: u64 = t.hits.values().sum();
+                let mut seen = std::collections::HashSet::new();
+                for (ip, n) in t.hits.iter().filter(|(ip, _)| **ip >= image.0 && **ip < image.0 + image.1) {
+                    let at = (ip - image.0) & !63;
+                    let e = spots.entry(at).or_default();
+                    e.0 += t.total as f64 / tsc * *n as f64 / all.max(1) as f64;
+                    if seen.insert(at) { e.1 += 1; }
+                }
+            }
+        }
         let mut callers: HashMap<String, f64> = HashMap::new();
         for t in ts.values() {
             let user: u64 = t.hits.iter().filter(|(ip, _)| !waits(&resolve(**ip))).map(|x| *x.1).sum();
@@ -322,6 +336,10 @@ fn main() {
                 *callers.entry(format!("{} <- {}", r.0.chars().take(50).collect::<String>(), from.join(" <- "))).or_default() += cores * n as f64 / user as f64;
             }
         }
+        let mut v: Vec<_> = spots.iter().collect();
+        v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+        writeln!(o, "\n## the title's busiest places, 64 bytes each (its code: {:.2} cores in {} places)", v.iter().map(|x| x.1.0).sum::<f64>(), v.len()).unwrap();
+        for (at, (cores, threads)) in v.into_iter().take(60) { writeln!(o, "{cores:7.3}  title+{at:#x}  {threads} threads").unwrap(); }
         let show = |o: &mut String, title: &str, m: &HashMap<String, f64>, n: usize| {
             let mut v: Vec<_> = m.iter().collect(); v.sort_by(|a, b| b.1.total_cmp(a.1));
             let sum: f64 = m.values().sum();
