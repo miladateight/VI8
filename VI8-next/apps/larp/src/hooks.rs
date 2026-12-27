@@ -21,6 +21,11 @@ fn opt_fence_wait_enabled() -> bool {
     }
 }
 
+/// Workers that wait for their turn in one of the title's rings no longer spin on every processor.
+pub fn queue_turn(base: usize, size: usize) {
+    queue_turn::install(base, size);
+}
+
 /// Installs the native WaitOnAddress fence wait on the supported retail build
 /// unless disabled via `LARP_OPT_FENCE_WAIT=0` (`larpcity/larp#4477`).
 pub fn fence_wait(blake3_hex: &str, base: usize) {
@@ -57,6 +62,7 @@ pub fn fence_wait(blake3_hex: &str, base: usize) {
 
 const WATCHDOG_BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
+mod queue_turn;
 mod watchdog_table;
 mod stream_speed;
 
