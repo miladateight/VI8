@@ -272,30 +272,6 @@ fn warm_cap_for(keep: bool, installed: Option<u64>, headroom: Option<(u64, u64)>
     (cap + spare / KEEP_SHARE).min(WARM_CAP_KEEP) & !(PAGE as u64 - 1)
 }
 
-/// VI8: what a host with 32 GB keeps at the least, while the PC is not short.
-///
-/// Each page given back to Windows is zeroed and faulted in anew when it is handed out
-/// again. It was also meant for the title's rare crash at a jump to another area, which
-/// reads streamed memory that is not there: it came back with this in place.
-const ROOMY_KEEP: u64 = 3 << 30;
-
-fn roomy(cap: u64, installed: Option<u64>, headroom: Option<(u64, u64)>) -> u64 {
-    match headroom {
-        Some((commit, physical))
-            if installed.is_some_and(|bytes| bytes >= 28 << 30) && commit >= 8 << 30 && physical >= 5 << 29 =>
-        {
-            cap.max(ROOMY_KEEP)
-        }
-        _ => cap,
-    }
-}
-
-/// Off since 0.0.17 (`VI8_ON=arena-keep`): it did not prevent that crash, and beside a
-/// large cache of decoded data it cost a tenth of the frame rate in the city.
-fn roomy_on() -> bool {
-    !cfg!(test) && larp_core::ab!(try "arena-keep")
-}
-
 /// The explicit `LARP_ARENA_KEEP` (MiB) upper bound, where it is set. Unset
 /// keeps the adaptive [`warm_cap_for`] caps; an explicit value caps them
 /// (e.g. `LARP_ARENA_KEEP=512` for the A/B control run).
@@ -377,10 +353,7 @@ impl Caps {
         installed: Option<u64>,
         headroom: Option<(u64, u64)>,
     ) -> Self {
-        let cap = |headroom| {
-            let cap = if giving { 0 } else { warm_cap_for(keep, installed, headroom) };
-            if !giving && keep && roomy_on() { roomy(cap, installed, headroom) } else { cap }
-        };
+        let cap = |headroom| if giving { 0 } else { warm_cap_for(keep, installed, headroom) };
         let target = cap(headroom);
         if !giving && !small_host(installed) {
             return Self::flat(target);
@@ -460,9 +433,7 @@ impl PendingDecommit {
 fn decommit_items(base: usize, items: &mut [PendingDecommit]) {
     if keep_commit() {
         items.sort_unstable_by_key(|item| item.page);
-        // (Two blocks on either side of the front's end lie in two reservations.)
-        let end = |item: &PendingDecommit| base + (item.page + item.span()) as usize * PAGE;
-        for run in items.chunk_by_mut(|a, b| a.page + a.span() == b.page && in_front(end(a)) == in_front(end(b))) {
+        for run in items.chunk_by_mut(|a, b| a.page + a.span() == b.page) {
             let [first, .., last] = &*run else { continue };
             let (page, span) = (first.page, last.page + last.committed - first.page);
             let committed = run.iter().map(|item| item.committed).sum();
@@ -894,20 +865,6 @@ fn close_current_arena_locked(_lifecycle: &std::sync::MutexGuard<'_, ()>) {
 fn clear_arena() {
     let lifecycle = ARENA_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
     close_current_arena_locked(&lifecycle);
-}
-
-/// VI8: where the part of the arena ends that is committed for good, in large pages (0: there is
-/// none). It begins where the arena does, and no block lies across its end.
-static FRONT_END: AtomicUsize = AtomicUsize::new(0);
-
-/// The first `bytes` of the arena about to be opened at `base` are committed for good.
-pub fn front(base: usize, bytes: usize) {
-    FRONT_END.store(if bytes == 0 { 0 } else { base + bytes }, Relaxed);
-}
-
-/// Whether arena memory that ends at `end` lies in that part: it is neither committed nor given back.
-pub(crate) fn in_front(end: usize) -> bool {
-    end <= FRONT_END.load(Relaxed)
 }
 
 /// The arena `[base, base + len)` was reserved (in place of
@@ -1637,10 +1594,6 @@ impl State {
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
         let started = std::time::Instant::now();
         let (at, len) = (self.address(page), pages as usize * PAGE);
-        if in_front(at + len) {
-            COMMITTED.fetch_add(len as u64, Relaxed);
-            return true;
-        }
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
@@ -1668,10 +1621,6 @@ impl State {
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
         let started = std::time::Instant::now();
         let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
-        if in_front(at + len) {
-            COMMITTED.fetch_sub(u64::from(committed) * PAGE as u64, Relaxed);
-            return true;
-        }
         // SAFETY: pages of the arena's reservation that nothing is handed
         // out in and no storage read writes (`give`, `settle_for_take`).
         let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
@@ -3388,16 +3337,6 @@ mod tests {
 
     fn map_dest(map: &[u8; 40]) -> usize {
         u64::from_le_bytes(map[24..32].try_into().expect("destination slice is 8 bytes")) as usize
-    }
-
-    #[test]
-    fn a_roomy_host_keeps_freed_blocks_until_it_is_short() {
-        let gb = 1u64 << 30;
-        assert_eq!(roomy(WARM_CAP_NORMAL, Some(31 * gb), Some((17 * gb, 3 * gb))), ROOMY_KEEP);
-        assert_eq!(roomy(WARM_CAP_NORMAL, Some(31 * gb), Some((17 * gb, 2 * gb))), WARM_CAP_NORMAL);
-        assert_eq!(roomy(WARM_CAP_NORMAL, Some(31 * gb), Some((7 * gb, 9 * gb))), WARM_CAP_NORMAL);
-        assert_eq!(roomy(WARM_CAP_NORMAL, Some(16 * gb), Some((40 * gb, 9 * gb))), WARM_CAP_NORMAL);
-        assert_eq!(roomy(WARM_CAP_NORMAL, None, None), WARM_CAP_NORMAL);
     }
 
     #[test]

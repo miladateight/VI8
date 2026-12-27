@@ -548,6 +548,15 @@ pub fn set_captured(hwnd: *mut std::ffi::c_void, on: bool) {
     if !hwnd.is_null() {
         GAME_WINDOW.store(hwnd as usize, Ordering::Relaxed);
     }
+    // VI8: the clip stays until another program or a change of focus takes it away, and every call goes through a
+    // lock of the whole desktop: asked for again 20 times a second, not at every poll.
+    static CLIPPED: AtomicU64 = AtomicU64::new(0);
+    // SAFETY: a plain query.
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+    if was && now.wrapping_sub(CLIPPED.load(Ordering::Relaxed)) < 50 {
+        return;
+    }
+    CLIPPED.store(now, Ordering::Relaxed);
     let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
     // SAFETY: a window of this process; plain queries and a clip.
     unsafe {

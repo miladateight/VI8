@@ -289,46 +289,10 @@ fn in_large_pages(size: usize, kind: u32, protect: u32, flags: u64) -> Option<*m
     let kind = kind & !MEM_WRITE_WATCH | MEM_LARGE_PAGES;
     let at = host_alloc(std::ptr::null_mut(), size.next_multiple_of(2 * MIB), kind, protect, flags, 2 * MIB);
     tracing::info!(mb = size / MIB, large = at.is_ok(), error = at.err(), "VI8: a title heap in 2 MB pages");
+    if let Ok(at) = at {
+        larp_gpu::regions::committed_for_good(at as usize, size.next_multiple_of(2 * MIB));
+    }
     at.ok()
-}
-
-/// VI8, on trial (`VI8_ON=stream-pages`): a reservation of `size` bytes for the arena of streamed memory
-/// whose front lies in 2 MB pages, committed for good; the rest is committed as it is used, as before.
-/// The arena hands out its lowest free place first, so the front is used first. Returns the address and
-/// the front's bytes; none if the account may not have such pages or there are not enough.
-pub fn reserve_with_large_front(size: usize) -> Option<(*mut c_void, usize)> {
-    use windows_sys::Win32::System::Memory::MEM_LARGE_PAGES;
-    /// What the title streams in the city, and a power of two: no block of the arena lies across its end.
-    const FRONT: usize = 2 << 30;
-    // The flags of the title's own window: from 4 GiB to 2^40.
-    const WINDOW: u64 = 0x21;
-    if size <= FRONT || !size.is_multiple_of(2 * MIB) || !larp_loader::may_use_large_pages() {
-        return None;
-    }
-    let base = host_alloc(std::ptr::null_mut(), size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER, PAGE_NOACCESS, WINDOW, 2 * MIB).ok()?;
-    // SAFETY: a placeholder of ours, cut in two; each part is replaced or given back whole.
-    unsafe {
-        let rest = base.byte_add(FRONT);
-        let put = |at: *mut c_void, len: usize, kind: u32| {
-            VirtualAlloc2(GetCurrentProcess(), at, len, kind | MEM_RESERVE | MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, std::ptr::null_mut(), 0)
-        };
-        if VirtualFree(base, FRONT, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) == 0 {
-            VirtualFree(base, 0, MEM_RELEASE);
-            return None;
-        }
-        let front = put(base, FRONT, MEM_COMMIT | MEM_LARGE_PAGES);
-        let behind = put(rest, size - FRONT, MEM_WRITE_WATCH);
-        if front.is_null() || behind.is_null() {
-            let error = GetLastError();
-            VirtualFree(base, 0, MEM_RELEASE);
-            VirtualFree(rest, 0, MEM_RELEASE);
-            tracing::warn!(error, front = !front.is_null(), behind = !behind.is_null(), "VI8: streamed memory stays in 4 KB pages");
-            return None;
-        }
-    }
-    larp_gpu::regions::reserved(base as usize, size, MEM_RESERVE, WINDOW, PAGE_READWRITE, false);
-    tracing::info!(mb = FRONT / MIB, "VI8: the front of streamed memory in 2 MB pages");
-    Some((base, FRONT))
 }
 
 pub extern "system" fn XMemVirtualAlloc(
@@ -383,7 +347,7 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    let large = if constrained && !on_demand && title_heap(asked_kind, flags, asked_protect) && larp_core::ab!("heap-pages") {
+    let large = if constrained && !on_demand && base.is_null() && title_heap(asked_kind, flags, asked_protect) && larp_core::ab!("heap-pages") {
         in_large_pages(size, kind, protect, flags)
     } else {
         None
@@ -2718,39 +2682,5 @@ mod default_allocator_tests {
     fn an_allocation_whose_registration_fails_is_null() {
         let block = alloc_default(1000, 0, |_, _| false);
         assert!(block.is_null());
-    }
-}
-
-#[cfg(test)]
-mod large_front_tests {
-    use super::*;
-    use windows_sys::Win32::System::Memory::GetWriteWatch;
-
-    #[test]
-    fn the_front_is_there_at_once_and_the_rest_is_committed_and_watched_as_ever() {
-        const SIZE: usize = 4 << 30;
-        let Some((base, front)) = reserve_with_large_front(SIZE) else {
-            // An account without the right, or no such pages left on this PC.
-            eprintln!("no large pages here");
-            return;
-        };
-        // SAFETY: the reservation just made, its front committed; the rest where the test commits it.
-        unsafe {
-            for at in [0, front / 2, front - 8] {
-                base.byte_add(at).cast::<u64>().write(at as u64 + 1);
-            }
-            let rest = base.byte_add(front);
-            assert_eq!(VirtualAlloc(rest, 65536, MEM_COMMIT, PAGE_READWRITE), rest);
-            rest.byte_add(8192).cast::<u64>().write(7);
-            let mut pages = [std::ptr::null_mut(); 16];
-            let (mut n, mut size) = (pages.len(), 0);
-            assert_eq!(GetWriteWatch(1, rest, 65536, pages.as_mut_ptr(), &mut n, &mut size), 0);
-            assert_eq!((n, pages[0], size), (1, rest.byte_add(8192), 4096));
-            // Nothing of it can be told of the front: the GPU side copies from there whole.
-            let mut n = pages.len();
-            assert_ne!(GetWriteWatch(1, base, 65536, pages.as_mut_ptr(), &mut n, &mut size), 0);
-            assert_ne!(VirtualFree(base, 0, MEM_RELEASE), 0);
-            assert_ne!(VirtualFree(rest, 0, MEM_RELEASE), 0);
-        }
     }
 }

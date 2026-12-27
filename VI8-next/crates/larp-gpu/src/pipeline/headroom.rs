@@ -9,6 +9,10 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+// VI8: named here, as `pipeline.rs` is part of the shader cache's identity and stays as it was.
+#[cfg(target_arch = "x86_64")]
+pub(crate) use super::make::fetch_ahead;
+
 /// How old a sample admission may use.
 pub(crate) const MAX_AGE: Duration = Duration::from_millis(100);
 

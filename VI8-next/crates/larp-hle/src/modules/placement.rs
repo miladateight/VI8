@@ -931,13 +931,6 @@ fn title_priority_max() -> Option<i32> {
             }
         }
         let logical = effective_frame_threads();
-        // VI8, on trial (`VI8_ON=even-workers`): the title's 17 or so workers no longer above the
-        // draw translators. One round had no long freeze with it, the next one had (0.41 s), and
-        // the count of steps differs as much between rounds of one setting.
-        if logical <= 8 && !cfg!(test) && larp_core::ab!(try "even-workers") {
-            tracing::info!(max_priority = 0, logical, "VI8: the title's workers stay at normal priority");
-            return Some(0);
-        }
         if logical <= 12 {
             tracing::info!(
                 max_priority = 1,
@@ -1031,10 +1024,6 @@ fn set_thread_priority(
     } else {
         match title_priority_max() {
             Some(max_p) if priority > max_p => max_p,
-            // VI8, on trial (`VI8_ON=title-floor`): with six processors all taken, a thread
-            // below the others gets none for up to half a second, and the picture stands
-            // still if it holds what they wait for. Idle threads stay idle.
-            _ if (-2..0).contains(&priority) && larp_core::ab!(try "title-floor") => 0,
             _ => priority,
         }
     };

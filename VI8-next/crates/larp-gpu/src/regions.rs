@@ -1015,6 +1015,13 @@ fn committed_heap(base: usize, len: usize, kind: u32, flags: u64, protect: u32) 
     if !heap || kind & MEM_COMMIT == 0 || protect & 0xff != PAGE_READWRITE {
         return;
     }
+    committed_for_good(base, len);
+}
+
+/// VI8: `[base, base + len)` is title memory committed readable and writable for the run, which the guards do
+/// not keep: it is read in place, not through the kernel. (Large pages cannot be decommitted; a read that
+/// faults all the same goes to the kernel, `crate::safecopy`.)
+pub fn committed_for_good(base: usize, len: usize) {
     let mut all = COMMITTED.write().unwrap_or_else(|e| e.into_inner());
     if all.iter().any(|&(b, n)| b <= base && base + len <= b + n) {
         return;

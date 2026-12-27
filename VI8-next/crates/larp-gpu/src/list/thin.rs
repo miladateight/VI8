@@ -1592,42 +1592,15 @@ fn duplicate_current_thread_handle() -> usize {
 
 #[cfg(windows)]
 fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> bool {
-    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
-    let level = if above_normal {
-        demanded_level()
-    } else {
-        THREAD_PRIORITY_NORMAL
-    };
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL};
+    let level = if above_normal { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
     set_thread_level_os(handle, is_self, level, above_normal)
-}
-
-/// The priority of a translator a submission waits for.
-///
-/// VI8, on trial (`VI8_ON=demand-critical`): above the title's 17 or so workers and not level with
-/// them. They fill all six processors, and a translator waits for one of them to use up its turn: 29 % of
-/// the time it was ready and had no processor (`vi8-why`), and the list a submission waited for
-/// last took 11 ms for 3.6 ms of work (6801 submissions in run-tgCtnY). The whole picture waits
-/// with it. The workers stand one level higher than they are set, as Windows raises a thread it wakes,
-/// so `demand-highest` only makes the translators their equals (2.4 % of a frame, error 1.6);
-/// above them is only the level of the title's own urgent threads, the ones that wait here.
-#[cfg(windows)]
-fn demanded_level() -> i32 {
-    use windows_sys::Win32::System::Threading::{
-        THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL,
-    };
-    if larp_core::ab!(try "demand-critical") {
-        THREAD_PRIORITY_TIME_CRITICAL
-    } else if larp_core::ab!(try "demand-highest") {
-        THREAD_PRIORITY_HIGHEST
-    } else {
-        THREAD_PRIORITY_ABOVE_NORMAL
-    }
 }
 
 #[cfg(windows)]
 fn set_tail_priority_os(handle: usize, raise: bool) -> bool {
-    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
-    let level = if raise { demanded_level().max(THREAD_PRIORITY_HIGHEST) } else { demanded_level() };
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    let level = if raise { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL };
     // The submitter raises a live duplicate. Only the worker restores itself.
     set_thread_level_os(handle, !raise, level, raise)
 }
@@ -2102,11 +2075,6 @@ fn background_max() -> usize {
     })
 }
 
-/// VI8, on trial: a third translator for what is asked for alone.
-fn third_asked() -> bool {
-    larp_core::ab!(try "list3")
-}
-
 fn background_max_from(asked: Option<&str>, early_priority: bool) -> usize {
     let max = asked.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
     if early_priority { max } else { 0 }
@@ -2223,7 +2191,7 @@ impl Room {
 impl Reserve {
     fn ours() -> Self {
         Reserve {
-            max: if third_asked() { 2 } else { background_max() }, phase: background_phase(), adaptive: adaptive_shed(),
+            max: background_max(), phase: background_phase(), adaptive: adaptive_shed(),
             active: &ACTIVE_WORKERS, live: &LIVE_WORKERS,
         }
     }
@@ -3230,7 +3198,6 @@ fn threads_for(logical: usize, physical: usize, explicit: Option<usize>, cap_16t
     if let Some(n) = explicit.filter(|&n| n != 0) {
         n.min(MOST_THREADS)
     } else if logical <= 6 || (1..=4).contains(&physical) {
-        // (VI8: `start` adds a third for what is asked for alone, `third_asked`.)
         2
     } else if logical <= 8 {
         3
@@ -3312,13 +3279,6 @@ fn start() {
             // The last recording was left open: its recorder has more to come.
             let mut expecting = false;
             loop {
-                // VI8: a third translator works by turns while it is on trial: only for
-                // what a frame waits for (`list3`), or for all there is (`list3-all`).
-                if slot == 2 && n == 3 && !third_asked() && !larp_core::ab!(try "list3-all") {
-                    std::thread::sleep(std::time::Duration::from_millis(3));
-                    continue;
-                }
-                let reserve = Reserve::ours();
                 // Raised, but not among BOOSTED_WORKERS while there is no work.
                 let mut asleep_raised = false;
                 let (mut recording, mut active, more) = {
@@ -4519,12 +4479,12 @@ fn set_rewrite_priority(level: i32) -> bool {
 #[cfg(windows)]
 fn elevate_writer() {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_HIGHEST,
+        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
     };
     let level = if tail_boost().is_some_and(TailBoost::writer_needs_highest) {
-        demanded_level().max(THREAD_PRIORITY_HIGHEST)
+        THREAD_PRIORITY_HIGHEST
     } else {
-        demanded_level()
+        THREAD_PRIORITY_ABOVE_NORMAL
     };
     // SAFETY: synchronous query on this thread. The error sentinel is i32::MAX.
     let before = unsafe { GetThreadPriority(GetCurrentThread()) };
@@ -5203,11 +5163,37 @@ fn at_slice<T>(w: &[u64], from: usize, count: usize) -> &[T] {
     unsafe { std::slice::from_raw_parts(w[from..].as_ptr().cast::<T>(), count) }
 }
 
+/// VI8 (`VI8_OFF=fetch-ahead` takes it back): fetches what the calls of `stream` will read elsewhere: their
+/// pipelines (`crate::pipeline::headroom::fetch_ahead`) and the records of their tables, which another processor wrote.
+#[cfg(target_arch = "x86_64")]
+fn fetch_ahead(stream: &[u64]) {
+    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+    let mut pipelines: smallvec::SmallVec<[This; 16]> = smallvec::SmallVec::new();
+    for (op, w) in commands(stream) {
+        if op == plain_op::SET_PIPELINE {
+            let pipeline = word(w, 0) as This;
+            if !pipeline.is_null() && pipelines.len() < pipelines.inline_size() && !pipelines.contains(&pipeline) {
+                pipelines.push(pipeline);
+            }
+        } else if op == TABLE {
+            for line in 0..4 {
+                // SAFETY: a hint, which reads nothing by itself and faults nowhere.
+                unsafe { _mm_prefetch::<_MM_HINT_T0>((word(w, 1) as *const i8).wrapping_add(line * 64)) };
+            }
+        }
+    }
+    crate::pipeline::headroom::fetch_ahead(&pipelines);
+}
+
 /// Makes the calls of a stream on `list`: how many, and whether the last
 /// one closed it. A recording let go of passes its calls over (all but
 /// its reset and close, and the upload blocks it took).
 fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
     let mut progress = Progress { calls: 0, skip: recording.abandoned.load(Acquire), counts: ChunkCounts::default() };
+    #[cfg(target_arch = "x86_64")]
+    if !progress.skip && larp_core::ab!("fetch-ahead") {
+        fetch_ahead(stream);
+    }
     let mut commands = commands(stream);
     let mut closed = false;
     let outer = recording.called.as_ref().map(|called| TRANSLATING.replace(Some(called.clone())));

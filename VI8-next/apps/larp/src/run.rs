@@ -452,7 +452,7 @@ pub fn run(
     }));
     if larp_core::ab!("code-pages") {
         // SAFETY: the image as the loader mapped it, its hooks and imports in; no title thread has begun.
-        match unsafe { larp_loader::code_in_large_pages(image.base(), image.info().size_of_image as usize, larp_core::ab!(try "data-pages")) } {
+        match unsafe { larp_loader::code_in_large_pages(image.base(), image.info().size_of_image as usize) } {
             Ok(mb) => tracing::info!(mb, "VI8: the title's code lies in 2 MB pages"),
             Err(why) => tracing::warn!("VI8: the title's code stays in 4 KB pages: {why}"),
         }

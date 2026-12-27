@@ -729,18 +729,13 @@ unsafe impl Send for Job {}
 
 #[cfg(windows)]
 fn total_ram_gib() -> Option<u64> {
-    memory_status().map(|mem| mem.ullTotalPhys >> 30)
-}
-
-#[cfg(windows)]
-fn memory_status() -> Option<windows_sys::Win32::System::SystemInformation::MEMORYSTATUSEX> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut mem = MEMORYSTATUSEX {
         dwLength: size_of::<MEMORYSTATUSEX>() as u32,
         ..Default::default()
     };
     // SAFETY: `dwLength` is initialized to the struct size and Windows fills the buffer.
-    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem)
+    (unsafe { GlobalMemoryStatusEx(&mut mem) } != 0).then_some(mem.ullTotalPhys >> 30)
 }
 
 #[cfg(not(windows))]
@@ -982,23 +977,6 @@ enum ReadBoost {
     Urgent,
 }
 
-/// VI8: whether reads stay below the threads that make the frame until they are late.
-///
-/// Raised above them, as larger processors can afford, two readers took a third
-/// of six full cores in each stutter of a fast drive, out of the share of the draw
-/// translators the frame waits for. Kept below (a late read, of 25 ms or 8 ms by
-/// its class, still rises), motion is the most even of all, but whole rounds lose a
-/// seventh of the frame rate in the drive: the title waits for the reads itself.
-/// So this is off (`VI8_ON=ds-behind`), and `ds-soft` in `shield` is on trial.
-fn behind_the_frame() -> bool {
-    static FEW: OnceLock<bool> = OnceLock::new();
-    *FEW.get_or_init(|| {
-        crate::modules::placement::effective_frame_threads() <= 8
-            && std::env::var("LARP_DSTORAGE_PRIORITY").is_err()
-            && !cfg!(test)
-    }) && larp_core::ab!(try "ds-behind")
-}
-
 // The automatic shared-core pool alone needs a priority escape. Respect
 // configured worker counts and dedicated background placement.
 fn starvation_guard(value: Option<&str>, threads: usize, ecores: usize, explicit: bool, topology_v2: bool) -> bool {
@@ -1163,10 +1141,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool) 
         drop(lanes);
         let shielded = shield && shield::eligible(burst, reader, &job);
         let adaptive = adaptive_priority(auto, burst, shielded, reader);
-        let mut priority = active_priority(base, burst, adaptive, job.boost, allow_above_normal, reader);
-        if job.boost != ReadBoost::Urgent && behind_the_frame() {
-            priority = priority.min(THREAD_PRIORITY_BELOW_NORMAL);
-        }
+        let priority = active_priority(base, burst, adaptive, job.boost, allow_above_normal, reader);
         if !shielded && priority != current && set_worker_priority(priority, burst) {
             current = priority;
         }

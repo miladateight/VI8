@@ -5895,9 +5895,6 @@ fn boost_from(old: i32, target: i32) -> Option<i32> {
 /// restores exactly what it changed.
 #[inline]
 fn boost_current_thread_priority() -> Option<i32> {
-    if larp_core::ab!(try "no-boost") {
-        return None;
-    }
     #[cfg(windows)]
     // SAFETY: Win32 pseudo-handle for the calling thread.
     unsafe {

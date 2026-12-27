@@ -335,6 +335,15 @@ fn main() {
                 }
             }
         }
+        // Our own code by address, for a look at the instructions (dumpbin /disasm): cores, address in the file's image, whose thread.
+        let mut ours: Vec<(f64, u64, &str)> = Vec::new();
+        for t in ts.values() {
+            let user: u64 = t.hits.iter().filter(|(ip, _)| !waits(&resolve(**ip))).map(|x| *x.1).sum();
+            let who = if t.name.starts_with("larp-list") { "list" } else if t.name.starts_with("larp") { "ours" } else { "title" };
+            for (ip, n) in t.hits.iter().filter(|(ip, _)| **ip >= lo && **ip < hi) { ours.push((t.total as f64 / tsc * *n as f64 / user.max(1) as f64, ip - lo, who)); }
+        }
+        ours.sort_by(|a, b| (a.1, a.2).cmp(&(b.1, b.2)));
+        std::fs::write(format!("{out}.addr"), ours.iter().map(|x| format!("{:.6} {:x} {}\n", x.0, x.1, x.2)).collect::<String>()).unwrap();
         let mut callers: HashMap<String, f64> = HashMap::new();
         for t in ts.values() {
             let user: u64 = t.hits.iter().filter(|(ip, _)| !waits(&resolve(**ip))).map(|x| *x.1).sum();

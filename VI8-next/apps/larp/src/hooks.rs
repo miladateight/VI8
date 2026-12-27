@@ -1061,15 +1061,12 @@ extern "system" fn pager_init(window_size: u64, _pool_size: u64) -> u64 {
     let size = if pre != 0 && pre_size != 0 { pre_size } else { window_size } as usize;
     const MEM_RESERVE: u32 = 0x2000;
     const PAGE_READWRITE: u32 = 4;
-    let large = if larp_core::ab!(try "stream-pages") { larp_hle::modules::xmem::reserve_with_large_front(size) } else { None };
-    let (arena, front) = large.unwrap_or_else(|| {
-        (larp_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE), 0)
-    });
+    let arena =
+        larp_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE);
     if arena.is_null() {
         larp_hle::pager::not_reserved(size);
         return 0;
     }
-    larp_hle::pager::front(arena as usize, front);
     larp_hle::pager::open(arena as usize, size);
     let pieces =
         larp_hle::modules::xmem::XMemVirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, 0x21, PAGE_READWRITE);

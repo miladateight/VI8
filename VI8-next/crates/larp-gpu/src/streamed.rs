@@ -175,10 +175,6 @@ fn give_up(pages: &[(usize, usize)]) {
     let (mut discarded, mut reset, mut refused) = (0u64, 0u64, 0u64);
     for &(a, b) in pages {
         let len = b - a;
-        // Large pages are not given up, and are not missed: the next hand-out writes them without a fault.
-        if crate::pager::in_front(b) {
-            continue;
-        }
         // SAFETY: committed pages of a chunk the title just placed that
         // hold only loaded textures' bytes, which are on the card now and
         // which nothing reads here again (above).

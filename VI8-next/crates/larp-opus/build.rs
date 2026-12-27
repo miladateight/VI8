@@ -77,6 +77,10 @@ fn main() {
         avx2.extend(listed(&root, "silk_sources.mk", "SILK_SOURCES_FLOAT_AVX2"));
     }
     let release = std::env::var("PROFILE").as_deref() == Ok("release");
+    // VI8: built for a processor that is known to have it (`-C target-cpu=x86-64-v3` and up), all of the decoder uses
+    // AVX2, not only the kernels chosen at run time. Sums stay unfused: the samples are the same to the last bit.
+    let whole_avx2 = release && x86 && msvc
+        && std::env::var("CARGO_CFG_TARGET_FEATURE").is_ok_and(|f| f.split(',').any(|f| f == "avx2"));
 
     // Prefer clang-cl for the native Windows release decoder when installed.
     // Keep cc's explicit CC / CC_PREFER_CLANG_CL_OVER_MSVC choices and the
@@ -113,6 +117,9 @@ fn main() {
         }
         if release && x86 && msvc && b.get_compiler().is_like_clang_cl() {
             b.flag("/clang:-fno-math-errno");
+            if whole_avx2 {
+                b.flag("/clang:-mtune=skylake");
+            }
         }
         if x86 {
             b.define("OPUS_HAVE_RTCD", None)
@@ -156,6 +163,10 @@ fn main() {
     }
     let mut b = cc::Build::new();
     setup(&mut b);
+    if whole_avx2 {
+        let clang = b.get_compiler().is_like_clang_cl();
+        b.flag("/arch:AVX2").flag(if clang { "/clang:-ffp-contract=off" } else { "/fp:precise" });
+    }
     b.files(&common).compile("larp_opus");
 }
 
