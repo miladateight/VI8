@@ -20,7 +20,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.12 | freed streaming memory kept in RAM, version shown | `out\0.0.12` (c8e47981716f) | cap 60: 22.3-23.4 / 26.1-29.3 (4 rounds); meant for the crash, did not stop it (see 0.0.13) |
 | 0.0.13 | guard: the title's workers make way for a late picture | `out\0.0.13` (6d0bff8629cc) | hand-made freeze 129-214 ms -> 78-91 ms; open. 3 rounds of 4 crashed at the jump to the city, but the original crashed there too that night (run-ydnu2K), so this version is not the cause |
 | 0.0.14 | the title's workers no longer spin while they wait for their turn in a ring (title+0x2426c3) | built only as part of 0.0.15 | no measurable speed; 5 whole rounds without a picture over 120 ms, but the round with it off had none either |
-| 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | | quick build against itself, whole round on / off: road 36.7 / 34.7, city 22.3 / 21.5, coast 25.1 / 23.9, Gellhorn 26.4 / 24.9, Jason 24.7 / 22.9, drive 24.6 / 23.3 |
+| 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | `out\0.0.15` (26cdb31f821a) | cap 60, one whole round: 37.9 / 23.0 / 26.9 / 27.9 / 25.5 / 26.4 (road, city, coast, Gellhorn, Jason, drive), longest picture 97 ms; the original an hour later 38.0 / 23.3 / 26.5 / 26.7 / 25.7 / 28.5, longest 175 ms: level in speed. The second round crashed at the jump to the city like the original. In quick builds, one round each, the pages gave 4 to 8 % in every part (run-1hmNu6 on, run-dtaz8u off) |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -28,3 +28,14 @@ With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6
 each: git was only started at 0.0.11, and the builds of that day (next1 to next10) held mixtures of them:
 next1 26.5 / 28.1, next2 23.9 / 26.5, next4 23.6 / 25.3 (with PGO); next6 24.0 / 27.2, next7 25.0-25.2 / 26.4-27.0,
 next8 to next10 21.9-23.1 / 20.0-22.7 (PGO silently lost). The original also has the 0.4 s freezes.
+
+## Learned on 2026-12-27, morning
+- `build\tmp\thin.sh NAME` builds with the profile in 6 minutes instead of 47, but its frame rate is some 5 % lower: compare such builds only with each other. `quick.sh` takes 1 to 3 minutes and is slower still.
+- The processor is full to the last bit in the city (idle 0.00 of 6 cores, 4.08 GHz, no power limit), the card waits for nothing. More frames come only from less work.
+- Late pictures wait for our draw translators (half the picture's time and more), and these are ready without a processor 29 % of the time. Putting them above the title's workers does not help: `demand-highest` -2.4 % of a frame (error 1.6), `demand-critical` 5 % worse, `list-early` doubled the steps. Off or taken out.
+- `stream-pages`, `data-pages` (more memory in 2 MB pages): no more speed in one round (run-PRpjtr). Off.
+- Rounds of any version, the original too, are now even, now uneven (steps over 10 ms 15 to 56 %): never judge evenness by one round.
+- The crash at the benchmark's jump to the city comes with every version, the original (2 of 5) and 0.0.15 (1 of 3) included. Large pages do not cure it.
+- Crowd and traffic at 40 %: city 24.5 instead of 23.0, elsewhere +0.4 to +1.0, drive the same. The user wants both at 100 %: leave them.
+- The card runs without Resizable BAR (256 MB of 8 GB); the source has a lighter way with it. That is a BIOS setting (ASUS PRIME B365-PLUS) and perhaps a new card firmware, the user's to decide.
+- `VI8.exe` (the launcher, `VI8-next\launcher`): build with `npx vite build`, then cargo in `src-tauri`; `build\tmp\vi8app.ps1 CORE` installs and opens it.
