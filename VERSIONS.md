@@ -39,3 +39,7 @@ next8 to next10 21.9-23.1 / 20.0-22.7 (PGO silently lost). The original also has
 - Crowd and traffic at 40 %: city 24.5 instead of 23.0 (65 %), elsewhere +0.4 to +1.0, drive the same. The user wants both at 100 % and set so at 10:42: leave them. All rounds before were at 65 %, so new ones at 100 % cannot be compared with them.
 - The card runs without Resizable BAR (256 MB of 8 GB); the source has a lighter way with it. That is a BIOS setting (ASUS PRIME B365-PLUS) and perhaps a new card firmware, the user's to decide.
 - `VI8.exe` (the launcher, `VI8-next\launcher`): build with `npx vite build`, then cargo in `src-tauri`; `build\tmp\vi8app.ps1 CORE` installs and opens it.
+
+## The lost speed (user's finding, 2026-12-27; to do first)
+City, crowd and traffic 65 %, pacing off: `base` 24.3 24.8, `pgo1` 26.3 25.5 25.1, next1 23.4 26.5; then 0.0.12 to 0.0.15 22.3 to 23.4 in 8 rounds. The ranges do not overlap: a real loss, not noise as said before.
+The early rounds had cap 30, the later ones 60: rule that out first with `base`, `pgo1` and 0.0.15 by turns under one setting, then take back what came between v0.0.2 and v0.0.12 in halves.
