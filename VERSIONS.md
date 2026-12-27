@@ -61,8 +61,11 @@ Exe 0.0.15, crowd and traffic 100 %, city pass. "Uneven": share of pictures more
 | 60 | MhCw0y, t6AhC5, UikUZC, 102Gl4 | 22.5 to 27.2 | 12.2 to 15.1 | 4.9 to 7.3 ms | 25 to 38 % |
 | 35 | CtcuCy (45 s) | 24.6 | 15.0 | 4.0 ms | 21 % |
 | 30 | NmZx19 | 28.2 | 17.9 | 0.8 ms | 7 % |
+| 30 | xO6cDQ (38 s, a heavier city) | 23.6 | 15.3 | 4.2 ms | 19 % |
 | 25 | et9iQO | 24.2 | 16.3 | 0.1 ms | 3 % (coast 0 %) |
+| 20 | GOXznJ | 20.0 | 18.4 | 0.5 ms | 0 % (0 % in every part) |
 
+25 was as even in a second round that was stopped early (R0ybzO, from the log only). 30 holds only while the city is light.
 All earlier rounds say the same: 13 with cap 30 (base to next7 and the original) 13 to 35 % uneven, 10 with cap 60 (0.0.12 to 0.0.15 and the original) 19 to 56 %.
 The cap was raised from 30 to 60 at 0.0.12: that is most of what felt "broken again". The mean fps does not gain from 60.
 On a 60 Hz display 30 is two refreshes and 20 three; 25 fits only 50 Hz (the TV offers 50 at 1080p).
