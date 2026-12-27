@@ -31,6 +31,7 @@ mod script_report;
 mod detour;
 pub mod vehicle_notch;
 mod hooks;
+mod jump_guard;
 mod large;
 pub mod prepare;
 mod after;
@@ -51,6 +52,7 @@ pub use crash::{
 };
 pub use frame_batch_take::enable_frame_batch_take;
 pub use parachute_guard::enable_parachute_guard;
+pub use jump_guard::{enable_jump_guard, jump_guard_notice};
 pub use script_guard::{enable_script_guard, script_guard_notice};
 pub use script_report::report_script_faults;
 pub use after::call_after;

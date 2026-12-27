@@ -23,6 +23,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | `out\0.0.15` (26cdb31f821a) | cap 60, one whole round: 37.9 / 23.0 / 26.9 / 27.9 / 25.5 / 26.4 (road, city, coast, Gellhorn, Jason, drive), longest picture 97 ms; the original an hour later 38.0 / 23.3 / 26.5 / 26.7 / 25.7 / 28.5, longest 175 ms: level in speed. The second round crashed at the jump to the city like the original. In quick builds, one round each, the pages gave 4 to 8 % in every part (run-1hmNu6 on, run-dtaz8u off) |
 | 0.0.16 | frame caps 25 and 35 as settings | `out\0.0.16` (91e36460ac06) | cap 25: display off 22.0 in the city and 28 % uneven, display on 22.5 and 9 %. Cap 60, display on, minutes apart: with little memory (S9vlIN) 39.3 road, **28.3 city**, 28.7 coast, 31.2 Gellhorn, 25.5 Jason; as built (lmxgO4) 35.3 road, 23.9 city |
 | 0.0.17 | the 7 GB cache and the 3 GB of kept blocks taken back; two faults of the large pages mended | `out\0.0.17` (263d5fe1696e) | cap 60: 37.5 road, 25.8 coast, 26.9 Gellhorn, 25.8 Jason (its 30.0 in the city does not count: 1846 draws, the city had not loaded). With frames generated 2x, shown a second: cap 25 50.0 / 43.7 / 48.3 / 49.6 / 47.5 / 45.4, cap 30 59.7 / 42.3 / 48.8 |
+| 0.0.18 | guard for the crash at the jump to another area (`jump_guard.rs`); connections refused to the title are in the log | `out\0.0.18` | |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -104,3 +105,10 @@ Its warning that comparisons need like conditions was right in the way that matt
 ### The crash at the jump to the city
 15 of 106 rounds (`crash.pl`), 14 of them at title+0x43b750, called from title+0x1581200, the original too. Always with rax 0x263010000: a table of the title's own between its 20 MB heap and the 2 GB one, read before its memory is there (run-4g9vHe: "never committed" at the first look, "read-write" a moment later). Cap 60: 12 of 45; cap 30: 3 of 45; 20, 25, 35: 0 of 6. To go on, some 300 bytes of title code at these two places have to be read: needs the user's yes.
 The title then tries to send a 48 MB report to its maker; the layer refuses every connection off this PC (`net.rs`), from 0.0.18 on the log says so.
+
+### The crash at the jump, understood (0.0.18)
+The user allowed the 300 bytes (27 December, 18:20). The title goes through a pool of its own and sets a byte to 1 through a pointer in each member marked as in use (title+0x15811f3, +0x43b750). At a jump a member can be marked before it is filled: the pointer is old memory, or the member's page is not there. `jump_guard.rs` steps over such a member, only for that instruction, that caller and that code. The log says how often ("VI8 jump guard").
+
+### Where the processor's time goes in the city (0.0.17, run-7QX9q6, 6.37 "cores" seen)
+Title 3.16, spread over 7600 places, none above 0.02: no loop left that only waits. The layer 1.90 (translators 1.23, reading streamed memory 0.20, sound 0.35, unpacking 0.08), the driver 0.51, copies 0.16, ntdll 0.22, D3D12 0.07, **DLSS frame generation 0.20 although off**: its files are loaded whenever the SAVED setting is on, as it was in every round so far. With the setting saved as off the launcher leaves them out.
+Windows gives nothing away: no virtualisation-based security, high performance plan, two memory channels, others 5 %.

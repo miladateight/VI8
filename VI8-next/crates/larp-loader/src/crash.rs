@@ -537,6 +537,12 @@ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i
     {
         return -1; // EXCEPTION_CONTINUE_EXECUTION
     }
+    if fault.ExceptionCode == EXCEPTION_ACCESS_VIOLATION
+        // SAFETY: the faulting thread's context for this exception.
+        && crate::jump_guard::recover(fault, unsafe { &mut *(*info).ContextRecord })
+    {
+        return -1; // EXCEPTION_CONTINUE_EXECUTION
+    }
     if fault.ExceptionCode == EXCEPTION_BREAKPOINT
         // SAFETY: the faulting thread's context for this exception.
         && crate::frame_batch_take::recover(fault, unsafe { &mut *(*info).ContextRecord })

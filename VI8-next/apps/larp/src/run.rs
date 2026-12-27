@@ -351,10 +351,15 @@ pub fn run(
     if std::env::var("LARP_SCRIPT_GUARD").is_ok_and(|value| value.trim() == "0") {
         tracing::info!("script guard off");
     } else if larp_loader::enable_script_guard(&hash, image.base()) {
-        larp_hle::modules::d3d12x::notices_from(larp_loader::script_guard_notice);
+        larp_hle::modules::d3d12x::notices_from(|| larp_loader::script_guard_notice().or_else(larp_loader::jump_guard_notice));
         tracing::info!("script guard on");
     } else {
         tracing::info!("script guard off: not the title image it knows");
+    }
+    if larp_loader::enable_jump_guard(&hash, image.base()) {
+        tracing::info!("VI8: jump guard on");
+    } else {
+        tracing::warn!("VI8: jump guard off");
     }
     larp_loader::report_script_faults(&hash, image.base(), larp_gpu::list::dstorage_backlog);
     larp_loader::log_crashes_to(temp.with_file_name("crashes.log"));
