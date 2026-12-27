@@ -88,6 +88,7 @@ All rounds with the display on, ms a picture of the city at 4600 draws (`cost.pl
 Some 3.5 ms or 2 to 3 fps. So the withdrawal at 12:10 was half wrong: neither alone shows it, both together do. The user had named it the day before ("the change that loads the city from one place"). Taken back in 0.0.17; `LARP_INFLATE_CACHE_MB=7168` and `VI8_ON=arena-keep` bring them back. All pipelines in RAM stay: no loss seen.
 
 ### A report by ChatGPT, checked against our code (2026-12-27)
-True and mended in 0.0.17: 3 GB leaked if the allocator refuses them (`own_large_pages`); handles left open and the image replaced although a thread could not be stopped (`large.rs`, now it leaves the image alone); the third translator on trial slept in a loop (removed).
+True and mended in 0.0.17: 3 GB leaked if the allocator refuses them (`own_large_pages`); handles left open and the image replaced although a thread could not be stopped (`large.rs`, now it leaves the image alone); the third translator on trial sleeps in a loop. That one is put back: it only counts with three translators asked for by hand, and without those lines the profile no longer fits `thin::start`, the hottest loop of all (exe 2 MB smaller, built in 8 minutes and not 44; the guard in vi8-build.ps1 caught it). To be removed before the next training run.
+**Rule:** any change to `list/thin.rs`, `draw.rs` or `host.rs` can cost their profile: compare the "hash mismatch" names in the build log with the last version's.
 True, small, left: the packing queue counts blobs and not bytes (512 of some 32 KB); a refused blob is only forgotten for the run, its replacement counts from the next.
 Its warning that comparisons need like conditions was right in the way that mattered most.
