@@ -19,6 +19,8 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.11 | all of the above, PGO trained anew | `out\next11` (e1876076563c) | not measured by itself |
 | 0.0.12 | freed streaming memory kept in RAM, version shown | `out\0.0.12` (c8e47981716f) | cap 60: 22.3-23.4 / 26.1-29.3 (4 rounds); meant for the crash, did not stop it (see 0.0.13) |
 | 0.0.13 | guard: the title's workers make way for a late picture | `out\0.0.13` (6d0bff8629cc) | hand-made freeze 129-214 ms -> 78-91 ms; open. 3 rounds of 4 crashed at the jump to the city, but the original crashed there too that night (run-ydnu2K), so this version is not the cause |
+| 0.0.14 | the title's workers no longer spin while they wait for their turn in a ring (title+0x2426c3) | built only as part of 0.0.15 | no measurable speed; 5 whole rounds without a picture over 120 ms, but the round with it off had none either |
+| 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | | quick build against itself, whole round on / off: road 36.7 / 34.7, city 22.3 / 21.5, coast 25.1 / 23.9, Gellhorn 26.4 / 24.9, Jason 24.7 / 22.9, drive 24.6 / 23.3 |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 

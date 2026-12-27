@@ -79,7 +79,7 @@ fn tune_allocator() {
     }
 }
 
-/// VI8, on trial (`VI8_ON=our-pages`): 3 GB of the layer's own memory in 2 MB pages, taken once at the
+/// VI8 (`VI8_OFF=our-pages` takes it back): 3 GB of the layer's own memory in 2 MB pages, taken once at the
 /// start and never given back. The layer holds as much soon after anyway, and the processor
 /// looks up far fewer addresses in it. Without the right to such pages, or without room, nothing changes.
 #[cfg(windows)]
@@ -91,7 +91,7 @@ fn own_large_pages() -> Option<usize> {
     const GB: usize = 1 << 30;
     const RESERVE_COMMIT_LARGE: u32 = 0x2000_3000;
     const READ_WRITE: u32 = 4;
-    if !larp_core::ab!(try "our-pages") || !larp_loader::may_use_large_pages() {
+    if !larp_core::ab!("our-pages") || !larp_loader::may_use_large_pages() {
         return None;
     }
     [3, 2, 1].into_iter().find(|gb| {

@@ -33,12 +33,22 @@ struct Region {
     protect: u32,
 }
 
+/// What memory holds, as far as it matters for the pages it can lie in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Code,
+    Data,
+    /// Without access (the old places of arrays the hooks moved), or data when only code is to be large.
+    Other,
+}
+
 /// What is put in the image's place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Piece {
     start: usize,
     end: usize,
-    large: bool,
+    /// In large pages, with the one protection these take for good; else in small ones.
+    large: Option<u32>,
 }
 
 fn is_code(protect: u32) -> bool {
@@ -54,11 +64,19 @@ fn private(protect: u32) -> u32 {
     }
 }
 
-/// The image in pieces, in order: whole 2 MB with nothing but code in them are large.
-fn pieces(regions: &[Region]) -> Vec<Piece> {
+/// The image in pieces, in order: whole 2 MB with nothing but code in them are large, and with
+/// `data` those with nothing but data. Code stays writable, as a hook placed while the title runs asks
+/// for just that; the title's constants become writable, too, as they lie beside its variables.
+fn pieces(regions: &[Region], data: bool) -> Vec<Piece> {
+    let kind = |r: &Region| match r.protect {
+        p if is_code(p) => Kind::Code,
+        PAGE_NOACCESS => Kind::Other,
+        _ if data => Kind::Data,
+        _ => Kind::Other,
+    };
     let (Some(first), Some(last)) = (regions.first(), regions.last()) else { return Vec::new() };
     let mut out: Vec<Piece> = Vec::new();
-    let mut add = |start: usize, end: usize, large: bool| {
+    let mut add = |start: usize, end: usize, large: Option<u32>| {
         if start < end {
             match out.last_mut() {
                 Some(p) if p.large == large && p.end == start => p.end = end,
@@ -67,16 +85,21 @@ fn pieces(regions: &[Region]) -> Vec<Piece> {
         }
     };
     let mut at = first.start;
-    for run in regions.chunk_by(|a, b| is_code(a.protect) == is_code(b.protect)) {
+    for run in regions.chunk_by(|a, b| kind(a) == kind(b)) {
         let (from, to) = (run[0].start, run[run.len() - 1].end);
         let (a, b) = (from.next_multiple_of(LARGE), to / LARGE * LARGE);
-        if is_code(run[0].protect) && a < b {
-            add(at, a, false);
-            add(a, b, true);
+        let protect = match kind(&run[0]) {
+            Kind::Code => PAGE_EXECUTE_READWRITE,
+            Kind::Data => PAGE_READWRITE,
+            Kind::Other => continue,
+        };
+        if a < b {
+            add(at, a, None);
+            add(a, b, Some(protect));
             at = b;
         }
     }
-    add(at, last.end, false);
+    add(at, last.end, None);
     out
 }
 
@@ -189,20 +212,20 @@ impl Drop for Still {
     }
 }
 
-/// Puts private memory in the place of the image of `size` bytes at `base`, its code in
-/// large pages. Returns the megabytes of large pages; on an error the image is as it was.
+/// Puts private memory in the place of the image of `size` bytes at `base`, its code (and its data,
+/// with `data`) in large pages. Returns the megabytes of large pages; on an error the image is as it was.
 ///
 /// # Safety
 /// `base` is a module the loader mapped, of `size` bytes; no thread runs code in it. No
 /// other view of the image is relied on.
-pub unsafe fn code_in_large_pages(base: usize, size: usize) -> Result<usize, String> {
+pub unsafe fn code_in_large_pages(base: usize, size: usize, data: bool) -> Result<usize, String> {
     if !may_use_large_pages() {
         return Err("this account may not lock pages in memory".into());
     }
     let regions = regions(base, size)?;
-    let pieces = pieces(&regions);
+    let pieces = pieces(&regions, data);
     let end = regions.last().map_or(base, |r| r.end);
-    let large: usize = pieces.iter().filter(|p| p.large).map(|p| p.end - p.start).sum();
+    let large: usize = pieces.iter().filter(|p| p.large.is_some()).map(|p| p.end - p.start).sum();
     if large == 0 {
         return Err("no 2 MB of it are all code".into());
     }
@@ -252,10 +275,11 @@ pub unsafe fn code_in_large_pages(base: usize, size: usize) -> Result<usize, Str
                         VirtualFree(at, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
                     }
                     let kind = MEM_RESERVE | MEM_COMMIT | MEM_REPLACE_PLACEHOLDER;
-                    let put = |kind: u32| VirtualAlloc2(process, at, len, kind, PAGE_EXECUTE_READWRITE, std::ptr::null_mut(), 0);
-                    let mut new = if p.large { put(kind | MEM_LARGE_PAGES) } else { std::ptr::null_mut() };
+                    let protect = p.large.unwrap_or(PAGE_EXECUTE_READWRITE);
+                    let put = |kind: u32| VirtualAlloc2(process, at, len, kind, protect, std::ptr::null_mut(), 0);
+                    let mut new = if p.large.is_some() { put(kind | MEM_LARGE_PAGES) } else { std::ptr::null_mut() };
                     if new.is_null() {
-                        lost += if p.large { len } else { 0 };
+                        lost += if p.large.is_some() { len } else { 0 };
                         new = put(kind);
                     }
                     if new.is_null() {
@@ -264,16 +288,10 @@ pub unsafe fn code_in_large_pages(base: usize, size: usize) -> Result<usize, Str
                     std::ptr::copy_nonoverlapping(copy.add(p.start - base), new.cast(), len);
                 }
                 for r in &regions {
-                    // Code in large pages stays writable: they take one protection for good, and a
-                    // hook placed while the title runs asks for just that one.
-                    if !pieces.iter().any(|p| p.large && p.start < r.end && r.start < p.end) {
-                        VirtualProtect(r.start as *const c_void, r.end - r.start, private(r.protect), &mut 0);
-                    } else {
-                        for p in pieces.iter().filter(|p| !p.large) {
-                            let (from, to) = (r.start.max(p.start), r.end.min(p.end));
-                            if from < to {
-                                VirtualProtect(from as *const c_void, to - from, private(r.protect), &mut 0);
-                            }
+                    for p in pieces.iter().filter(|p| p.large.is_none()) {
+                        let (from, to) = (r.start.max(p.start), r.end.min(p.end));
+                        if from < to {
+                            VirtualProtect(from as *const c_void, to - from, private(r.protect), &mut 0);
                         }
                     }
                 }
@@ -301,14 +319,19 @@ mod tests {
 
     #[test]
     fn only_whole_two_megabytes_of_code_are_large() {
-        let got = pieces(&[
+        let image = [
             region(1, 2, PAGE_READONLY), region(2, 3, RX), region(3, 5, PAGE_EXECUTE_WRITECOPY), region(5, 9, RX),
-            region(9, 12, PAGE_READONLY), region(12, 13, RX), region(13, 20, PAGE_WRITECOPY),
-        ]);
+            region(9, 12, PAGE_READONLY), region(12, 13, PAGE_NOACCESS), region(13, 20, PAGE_WRITECOPY),
+        ];
         let mb = |p: &Piece| (p.start >> 20, p.end >> 20, p.large);
-        assert_eq!(got.iter().map(mb).collect::<Vec<_>>(), [(1, 2, false), (2, 8, true), (8, 20, false)]);
-        assert!(pieces(&[region(1, 3, RX)]).iter().all(|p| !p.large), "1 to 3 has no whole two at a border");
-        assert!(pieces(&[]).is_empty());
+        let (code, data) = (Some(PAGE_EXECUTE_READWRITE), Some(PAGE_READWRITE));
+        assert_eq!(pieces(&image, false).iter().map(mb).collect::<Vec<_>>(), [(1, 2, None), (2, 8, code), (8, 20, None)]);
+        assert_eq!(
+            pieces(&image, true).iter().map(mb).collect::<Vec<_>>(),
+            [(1, 2, None), (2, 8, code), (8, 10, None), (10, 12, data), (12, 14, None), (14, 20, data)]
+        );
+        assert!(pieces(&[region(1, 3, RX)], true).iter().all(|p| p.large.is_none()), "1 to 3 has no whole two at a border");
+        assert!(pieces(&[], true).is_empty());
     }
 
     /// A DLL of Windows' own that nothing here uses, replaced under its functions: they, their
@@ -337,7 +360,7 @@ mod tests {
             };
             let sum = || std::slice::from_raw_parts(base as *const u64, 0x1000 / 8).iter().fold(0u64, |a, b| a.rotate_left(5) ^ b);
             let before = (call(), unwind(), sum(), find());
-            let changed = code_in_large_pages(base, size);
+            let changed = code_in_large_pages(base, size, true);
             println!("{changed:?} MB in large pages of {} MB", size >> 20);
             assert_eq!((call(), unwind(), sum(), find()), before);
             if !may_use_large_pages() {

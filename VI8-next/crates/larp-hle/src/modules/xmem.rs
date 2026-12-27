@@ -277,7 +277,7 @@ fn title_heap(kind: u32, flags: u64, protect: u32) -> bool {
     (kind, flags, protect) == (0x2000_3000, 0x183, 0x2_2004)
 }
 
-/// VI8, on trial (`VI8_ON=heap-pages`): the title's general heaps in the 2 MB pages it asks for. Windows
+/// VI8 (`VI8_OFF=heap-pages` takes it back): the title's general heaps in the 2 MB pages it asks for. Windows
 /// gives them to accounts with the right to lock memory. It tells of writes to them only by 2 MB, so
 /// they are not watched, and what the GPU side copies from them it copies whole.
 fn in_large_pages(size: usize, kind: u32, protect: u32, flags: u64) -> Option<*mut c_void> {
@@ -344,7 +344,7 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    let large = if constrained && !on_demand && title_heap(asked_kind, flags, asked_protect) && larp_core::ab!(try "heap-pages") {
+    let large = if constrained && !on_demand && title_heap(asked_kind, flags, asked_protect) && larp_core::ab!("heap-pages") {
         in_large_pages(size, kind, protect, flags)
     } else {
         None
