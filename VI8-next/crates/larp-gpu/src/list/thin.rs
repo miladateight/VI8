@@ -1592,11 +1592,9 @@ fn duplicate_current_thread_handle() -> usize {
 
 #[cfg(windows)]
 fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> bool {
-    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL};
+    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
     let level = if above_normal {
         demanded_level()
-    } else if larp_core::ab!(try "list-early") {
-        THREAD_PRIORITY_ABOVE_NORMAL
     } else {
         THREAD_PRIORITY_NORMAL
     };
@@ -1605,23 +1603,31 @@ fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> b
 
 /// The priority of a translator a submission waits for.
 ///
-/// VI8, on trial (`VI8_ON=demand-highest`): above the title's 17 or so workers and not level with them.
-/// They fill all six processors, and level with them a translator waits for one of them to use up
-/// its turn: the list a submission waited for last took 11.5 ms for 3.4 ms of work (1689
-/// submissions in run-tgCtnY), and the whole picture waits with it.
-///
-/// (`VI8_ON=list-early`, also on trial: translators nobody waits for yet are level with the title's
-/// workers instead of below them, so that less is left to do at the submission.)
+/// VI8, on trial (`VI8_ON=demand-critical`): above the title's 17 or so workers and not level with
+/// them. They fill all six processors, and a translator waits for one of them to use up its turn: 29 % of
+/// the time it was ready and had no processor (`vi8-why`), and the list a submission waited for
+/// last took 11 ms for 3.6 ms of work (6801 submissions in run-tgCtnY). The whole picture waits
+/// with it. The workers stand one level higher than they are set, as Windows raises a thread it wakes,
+/// so `demand-highest` only makes the translators their equals (2.4 % of a frame, error 1.6);
+/// above them is only the level of the title's own urgent threads, the ones that wait here.
 #[cfg(windows)]
 fn demanded_level() -> i32 {
-    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
-    if larp_core::ab!(try "demand-highest") { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL }
+    use windows_sys::Win32::System::Threading::{
+        THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    if larp_core::ab!(try "demand-critical") {
+        THREAD_PRIORITY_TIME_CRITICAL
+    } else if larp_core::ab!(try "demand-highest") {
+        THREAD_PRIORITY_HIGHEST
+    } else {
+        THREAD_PRIORITY_ABOVE_NORMAL
+    }
 }
 
 #[cfg(windows)]
 fn set_tail_priority_os(handle: usize, raise: bool) -> bool {
     use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
-    let level = if raise { THREAD_PRIORITY_HIGHEST } else { demanded_level() };
+    let level = if raise { demanded_level().max(THREAD_PRIORITY_HIGHEST) } else { demanded_level() };
     // The submitter raises a live duplicate. Only the worker restores itself.
     set_thread_level_os(handle, !raise, level, raise)
 }
@@ -4516,7 +4522,7 @@ fn elevate_writer() {
         GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_HIGHEST,
     };
     let level = if tail_boost().is_some_and(TailBoost::writer_needs_highest) {
-        THREAD_PRIORITY_HIGHEST
+        demanded_level().max(THREAD_PRIORITY_HIGHEST)
     } else {
         demanded_level()
     };
