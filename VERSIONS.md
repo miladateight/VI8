@@ -36,6 +36,6 @@ next8 to next10 21.9-23.1 / 20.0-22.7 (PGO silently lost). The original also has
 - `stream-pages`, `data-pages` (more memory in 2 MB pages): no more speed in one round (run-PRpjtr). Off.
 - Rounds of any version, the original too, are now even, now uneven (steps over 10 ms 15 to 56 %): never judge evenness by one round.
 - The crash at the benchmark's jump to the city comes with every version, the original (2 of 5) and 0.0.15 (1 of 3) included. Large pages do not cure it.
-- Crowd and traffic at 40 %: city 24.5 instead of 23.0, elsewhere +0.4 to +1.0, drive the same. The user wants both at 100 %: leave them.
+- Crowd and traffic at 40 %: city 24.5 instead of 23.0 (65 %), elsewhere +0.4 to +1.0, drive the same. The user wants both at 100 % and set so at 10:42: leave them. All rounds before were at 65 %, so new ones at 100 % cannot be compared with them.
 - The card runs without Resizable BAR (256 MB of 8 GB); the source has a lighter way with it. That is a BIOS setting (ASUS PRIME B365-PLUS) and perhaps a new card firmware, the user's to decide.
 - `VI8.exe` (the launcher, `VI8-next\launcher`): build with `npx vite build`, then cargo in `src-tauri`; `build\tmp\vi8app.ps1 CORE` installs and opens it.
