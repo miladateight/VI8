@@ -52,3 +52,17 @@ fps alone misleads: the more of the city is loaded, the more is drawn (3400 to 5
 At 100 %: pgo1 38.4, 0.0.15 40.4, 0.0.15 with the three memory users off 37.7 (`LARP_INFLATE_CACHE_MB=512 LARP_PRELOAD_NO_DEPTH=auto VI8_OFF=arena-keep`, run-MhCw0y).
 WITHDRAWN (12:10): "the three memory users cost 2 ms". One round each said so, the repeats did not: 0.0.15 with the 3 GB kept is 40.4 and 35.4 ms, without 37.7, 36.3 and 37.9. The same exe differs by up to 5 ms from round to round, so one round can show nothing under some 3 ms.
 The keeping does not prevent the crash at the jump to the city either (run-UYFFM3 with it, run-Ybl1Tc without).
+
+### The frame cap (user's idea, 2026-12-27): the real cause of the uneven city
+Exe 0.0.15, crowd and traffic 100 %, city pass. "Uneven": share of pictures more than 10 ms off the one before (`caps.pl`).
+
+| Cap | Round | fps | 1 % low | step, middle | uneven |
+|---|---|---|---|---|---|
+| 60 | MhCw0y, t6AhC5, UikUZC, 102Gl4 | 22.5 to 27.2 | 12.2 to 15.1 | 4.9 to 7.3 ms | 25 to 38 % |
+| 35 | CtcuCy (45 s) | 24.6 | 15.0 | 4.0 ms | 21 % |
+| 30 | NmZx19 | 28.2 | 17.9 | 0.8 ms | 7 % |
+| 25 | et9iQO | 24.2 | 16.3 | 0.1 ms | 3 % (coast 0 %) |
+
+All earlier rounds say the same: 13 with cap 30 (base to next7 and the original) 13 to 35 % uneven, 10 with cap 60 (0.0.12 to 0.0.15 and the original) 19 to 56 %.
+The cap was raised from 30 to 60 at 0.0.12: that is most of what felt "broken again". The mean fps does not gain from 60.
+On a 60 Hz display 30 is two refreshes and 20 three; 25 fits only 50 Hz (the TV offers 50 at 1080p).
