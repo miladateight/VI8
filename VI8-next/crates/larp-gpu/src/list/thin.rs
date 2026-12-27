@@ -1593,14 +1593,35 @@ fn duplicate_current_thread_handle() -> usize {
 #[cfg(windows)]
 fn set_thread_priority_os(handle: usize, is_self: bool, above_normal: bool) -> bool {
     use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_NORMAL};
-    let level = if above_normal { THREAD_PRIORITY_ABOVE_NORMAL } else { THREAD_PRIORITY_NORMAL };
+    let level = if above_normal {
+        demanded_level()
+    } else if larp_core::ab!(try "list-early") {
+        THREAD_PRIORITY_ABOVE_NORMAL
+    } else {
+        THREAD_PRIORITY_NORMAL
+    };
     set_thread_level_os(handle, is_self, level, above_normal)
+}
+
+/// The priority of a translator a submission waits for.
+///
+/// VI8, on trial (`VI8_ON=demand-highest`): above the title's 17 or so workers and not level with them.
+/// They fill all six processors, and level with them a translator waits for one of them to use up
+/// its turn: the list a submission waited for last took 11.5 ms for 3.4 ms of work (1689
+/// submissions in run-tgCtnY), and the whole picture waits with it.
+///
+/// (`VI8_ON=list-early`, also on trial: translators nobody waits for yet are level with the title's
+/// workers instead of below them, so that less is left to do at the submission.)
+#[cfg(windows)]
+fn demanded_level() -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
+    if larp_core::ab!(try "demand-highest") { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL }
 }
 
 #[cfg(windows)]
 fn set_tail_priority_os(handle: usize, raise: bool) -> bool {
-    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
-    let level = if raise { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL };
+    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_HIGHEST;
+    let level = if raise { THREAD_PRIORITY_HIGHEST } else { demanded_level() };
     // The submitter raises a live duplicate. Only the worker restores itself.
     set_thread_level_os(handle, !raise, level, raise)
 }
@@ -4492,12 +4513,12 @@ fn set_rewrite_priority(level: i32) -> bool {
 #[cfg(windows)]
 fn elevate_writer() {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+        GetCurrentThread, GetThreadPriority, THREAD_PRIORITY_HIGHEST,
     };
     let level = if tail_boost().is_some_and(TailBoost::writer_needs_highest) {
         THREAD_PRIORITY_HIGHEST
     } else {
-        THREAD_PRIORITY_ABOVE_NORMAL
+        demanded_level()
     };
     // SAFETY: synchronous query on this thread. The error sentinel is i32::MAX.
     let before = unsafe { GetThreadPriority(GetCurrentThread()) };
