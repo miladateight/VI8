@@ -458,7 +458,9 @@ impl PendingDecommit {
 fn decommit_items(base: usize, items: &mut [PendingDecommit]) {
     if keep_commit() {
         items.sort_unstable_by_key(|item| item.page);
-        for run in items.chunk_by_mut(|a, b| a.page + a.span() == b.page) {
+        // (Two blocks on either side of the front's end lie in two reservations.)
+        let end = |item: &PendingDecommit| base + (item.page + item.span()) as usize * PAGE;
+        for run in items.chunk_by_mut(|a, b| a.page + a.span() == b.page && in_front(end(a)) == in_front(end(b))) {
             let [first, .., last] = &*run else { continue };
             let (page, span) = (first.page, last.page + last.committed - first.page);
             let committed = run.iter().map(|item| item.committed).sum();
@@ -890,6 +892,20 @@ fn close_current_arena_locked(_lifecycle: &std::sync::MutexGuard<'_, ()>) {
 fn clear_arena() {
     let lifecycle = ARENA_LIFECYCLE.lock().unwrap_or_else(|e| e.into_inner());
     close_current_arena_locked(&lifecycle);
+}
+
+/// VI8: where the part of the arena ends that is committed for good, in large pages (0: there is
+/// none). It begins where the arena does, and no block lies across its end.
+static FRONT_END: AtomicUsize = AtomicUsize::new(0);
+
+/// The first `bytes` of the arena about to be opened at `base` are committed for good.
+pub fn front(base: usize, bytes: usize) {
+    FRONT_END.store(if bytes == 0 { 0 } else { base + bytes }, Relaxed);
+}
+
+/// Whether arena memory that ends at `end` lies in that part: it is neither committed nor given back.
+pub(crate) fn in_front(end: usize) -> bool {
+    end <= FRONT_END.load(Relaxed)
 }
 
 /// The arena `[base, base + len)` was reserved (in place of
@@ -1619,6 +1635,10 @@ impl State {
         let _zone = larp_tracy::zone_fine!("streamed: arena pages committed");
         let started = std::time::Instant::now();
         let (at, len) = (self.address(page), pages as usize * PAGE);
+        if in_front(at + len) {
+            COMMITTED.fetch_add(len as u64, Relaxed);
+            return true;
+        }
         // SAFETY: inside the arena's reservation, which is ours.
         let done = unsafe { VirtualAlloc(at as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
         add(SYSTEM_NS, started.elapsed().as_nanos() as u64);
@@ -1646,6 +1666,10 @@ impl State {
         let _zone = larp_tracy::zone_fine!("streamed: arena pages decommitted");
         let started = std::time::Instant::now();
         let (at, len) = (base + page as usize * PAGE, pages as usize * PAGE);
+        if in_front(at + len) {
+            COMMITTED.fetch_sub(u64::from(committed) * PAGE as u64, Relaxed);
+            return true;
+        }
         // SAFETY: pages of the arena's reservation that nothing is handed
         // out in and no storage read writes (`give`, `settle_for_take`).
         let done = unsafe { VirtualFree(at as *mut _, len, MEM_DECOMMIT) } != 0;
