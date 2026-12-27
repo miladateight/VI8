@@ -61,6 +61,10 @@ unsafe extern "C" {
     // Exported by the mimalloc library the `mimalloc` crate links (without
     // its `extended` feature the binding is not re-exported).
     fn mi_option_set_default(option: i32, value: std::ffi::c_long);
+    fn mi_manage_os_memory_ex(
+        start: *mut std::ffi::c_void, size: usize, committed: bool, pinned: bool, zero: bool, numa_node: i32, exclusive: bool,
+        arena: *mut *mut std::ffi::c_void,
+    ) -> bool;
 }
 
 /// Sets mimalloc's defaults (DarlingLucia / MiniXS tuning above). Defaults
@@ -73,6 +77,30 @@ fn tune_allocator() {
         mi_option_set_default(MI_OPTION_PURGE_DELAY, 200);
         mi_option_set_default(MI_OPTION_PAGE_COMMIT_ON_DEMAND, 1);
     }
+}
+
+/// VI8, on trial (`VI8_ON=our-pages`): 3 GB of the layer's own memory in 2 MB pages, taken once at the
+/// start and never given back. The layer holds as much soon after anyway, and the processor
+/// looks up far fewer addresses in it. Without the right to such pages, or without room, nothing changes.
+#[cfg(windows)]
+fn own_large_pages() -> Option<usize> {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualAlloc(at: *const std::ffi::c_void, bytes: usize, how: u32, protect: u32) -> *mut std::ffi::c_void;
+    }
+    const GB: usize = 1 << 30;
+    const RESERVE_COMMIT_LARGE: u32 = 0x2000_3000;
+    const READ_WRITE: u32 = 4;
+    if !larp_core::ab!(try "our-pages") || !larp_loader::may_use_large_pages() {
+        return None;
+    }
+    [3, 2, 1].into_iter().find(|gb| {
+        // SAFETY: fresh memory of ours, zero as the system gives it, handed to the allocator for good.
+        unsafe {
+            let at = VirtualAlloc(std::ptr::null(), gb * GB, RESERVE_COMMIT_LARGE, READ_WRITE);
+            !at.is_null() && mi_manage_os_memory_ex(at, gb * GB, true, true, true, -1, false, std::ptr::null_mut())
+        }
+    })
 }
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
@@ -302,6 +330,8 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     tune_allocator();
     let cli = Cli::try_parse();
+    #[cfg(windows)]
+    let own = cli.as_ref().is_ok_and(|cli| cli.command.starts_title()).then(own_large_pages).flatten();
     // The title's 32-bit graphics heap needs 185 MB in one piece below 4 GB.
     // Keep its place before the log's thread, the mods, the title's images
     // and the drivers can take it. Nothing but a run of the title needs it.
@@ -318,6 +348,10 @@ fn main() -> Result<()> {
         }
     }
     let _log_flush = LogFlushGuard;
+    #[cfg(windows)]
+    if let Some(gb) = own {
+        tracing::info!(gb, "VI8: the layer's own memory lies in 2 MB pages");
+    }
     // The baseline launcher inspects this marker before starting a v3 binary
     // on older CPUs. Leave custom builds targeting a lower baseline alone.
     #[cfg(all(

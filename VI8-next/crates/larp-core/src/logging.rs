@@ -75,7 +75,9 @@ const DEFAULT: &str = if cfg!(feature = "diagnostics") {
 };
 
 pub fn init() {
-    let filter = std::env::var("LARP_LOG")
+    // The benchmark sets LARP_LOG for its own; `VI8_LOG` goes before it.
+    let filter = std::env::var("VI8_LOG")
+        .or_else(|_| std::env::var("LARP_LOG"))
         .or_else(|_| std::env::var("RUST_LOG"))
         .ok()
         .and_then(|v| EnvFilter::try_new(v).ok())

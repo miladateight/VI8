@@ -271,6 +271,27 @@ fn allocate_with_cushion(
     result
 }
 
+/// The title's general heaps (memtypes 0, 4 and 5): asked for in one piece, committed, in 2 MB
+/// pages. They are the memory its workers jump about in.
+fn title_heap(kind: u32, flags: u64, protect: u32) -> bool {
+    (kind, flags, protect) == (0x2000_3000, 0x183, 0x2_2004)
+}
+
+/// VI8, on trial (`VI8_ON=heap-pages`): the title's general heaps in the 2 MB pages it asks for. Windows
+/// gives them to accounts with the right to lock memory. It tells of writes to them only by 2 MB, so
+/// they are not watched, and what the GPU side copies from them it copies whole.
+fn in_large_pages(size: usize, kind: u32, protect: u32, flags: u64) -> Option<*mut c_void> {
+    use windows_sys::Win32::System::Memory::MEM_LARGE_PAGES;
+    if !larp_loader::may_use_large_pages() {
+        tracing::warn!("VI8: this account may not lock pages in memory: a title heap stays in 4 KB pages");
+        return None;
+    }
+    let kind = kind & !MEM_WRITE_WATCH | MEM_LARGE_PAGES;
+    let at = host_alloc(std::ptr::null_mut(), size.next_multiple_of(2 * MIB), kind, protect, flags, 2 * MIB);
+    tracing::info!(mb = size / MIB, large = at.is_ok(), error = at.err(), "VI8: a title heap in 2 MB pages");
+    at.ok()
+}
+
 pub extern "system" fn XMemVirtualAlloc(
     base: *mut c_void,
     size: usize,
@@ -323,9 +344,15 @@ pub extern "system" fn XMemVirtualAlloc(
             kind |= MEM_WRITE_WATCH;
         }
     }
-    let at = match allocate_with_cushion(&LOW4G_CUSHION, base, flags, || {
-        host_alloc(base, size, kind, protect, flags, alignment)
-    }) {
+    let large = if constrained && !on_demand && title_heap(asked_kind, flags, asked_protect) && larp_core::ab!(try "heap-pages") {
+        in_large_pages(size, kind, protect, flags)
+    } else {
+        None
+    };
+    let at = match large.map_or_else(
+        || allocate_with_cushion(&LOW4G_CUSHION, base, flags, || host_alloc(base, size, kind, protect, flags, alignment)),
+        Ok,
+    ) {
         Ok(at) => at,
         Err(error) => {
             tracing::warn!(
@@ -360,6 +387,17 @@ pub extern "system" fn XMemVirtualAlloc(
         );
     }
     larp_gpu::regions::reserved(at as usize, size, asked_kind, flags, asked_protect, !base.is_null());
+    if constrained && size >= 16 * MIB {
+        tracing::info!(
+            mb = size / MIB,
+            kind = format_args!("{asked_kind:#x}"),
+            flags = format_args!("{flags:#x}"),
+            protect = format_args!("{asked_protect:#x}"),
+            at = format_args!("{at:p}"),
+            on_demand,
+            "VI8 title memory"
+        );
+    }
     if on_demand {
         larp_gpu::wcdemand::reserved(at as usize, size, protect);
     }
