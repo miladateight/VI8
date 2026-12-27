@@ -67,5 +67,13 @@ Exe 0.0.15, crowd and traffic 100 %, city pass. "Uneven": share of pictures more
 
 25 was as even in a second round that was stopped early (R0ybzO, from the log only). 30 holds only while the city is light.
 All earlier rounds say the same: 13 with cap 30 (base to next7 and the original) 13 to 35 % uneven, 10 with cap 60 (0.0.12 to 0.0.15 and the original) 19 to 56 %.
-The cap was raised from 30 to 60 at 0.0.12: that is most of what felt "broken again". The mean fps does not gain from 60.
+The mean fps does not gain from 60. (The older rounds at 60 were flown with the display off, see "Solved" below: they prove nothing about the cap.)
 On a 60 Hz display 30 is two refreshes and 20 three; 25 fits only 50 Hz (the TV offers 50 at 1080p).
+
+## Solved: the "lost speed" was the TV being off (2026-12-27, 15:30)
+With the display off (Windows turns it off after 5 idle minutes) Windows composes the game's picture itself: `dwm` takes 0.2 to 0.4 of a core instead of 0.04, and the game's window is not in front. All 98 kept rounds agree: sound endpoint SAMSUNG = display on = little dwm (66 of 66), Realtek = display off = much dwm (32 of 32).
+- Every whole round of 0.0.12 to 0.0.15 before 11:00 on the 27th, and of the original beside them (F3Zn2U, fI0nSY, vDXyLK), was flown with the display off; base to next10 with it on. Comparing the two groups was wrong. zB1wR5 (25.1, "the partial one") was the only round of that night with the display on.
+- With the display on 0.0.15 makes 22.5 to 27.2 in the city at 60 and 100 % crowd (mean 25.4, five rounds), pgo1 26.5: no loss in our changes can be shown.
+- Withdrawn with it: "the raise of the cap from 30 to 60 was most of what felt broken again". The cap's own effect stands: its table was flown with the display on.
+- Large pages against none (1hmNu6, dtaz8u), queue-turn and the thin builds were compared inside the display-off night: fair among each other, not against earlier rounds.
+**Rule:** start `build\tmp\screen-on.ps1 14` before every round and check `endpoint="SAMSUNG` in victory.log; `dwm.pl` and `bg.pl` show what else took the processor.
