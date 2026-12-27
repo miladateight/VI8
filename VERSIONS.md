@@ -45,3 +45,9 @@ City, crowd and traffic 65 %, pacing off: `base` 24.3 24.8, `pgo1` 26.3 25.5 25.
 The early rounds had cap 30, the later ones 60: rule that out first with `base`, `pgo1` and 0.0.15 by turns under one setting, then take back what came between v0.0.2 and v0.0.12 in halves.
 First answer (run-00sNu0, 11:07): `pgo1` today, cap 60, crowd and traffic 100 %: 36.7 / 26.5 / 26.1 / 26.3 / 25.0 / 24.5. The cap is not the reason: later versions made 23 in the city even at 65 %.
 The 35 fps rounds of 25 December (a4bXb4, sRUIiy) do not count: the city was not loaded (under 2000 draws a picture instead of 4500).
+
+### The right measure: a picture's cost at the same number of draws
+fps alone misleads: the more of the city is loaded, the more is drawn (3400 to 5000 a picture between rounds), and 1000 draws cost 2.15 ms.
+`build\tmp\cost.pl NAME:RUN,RUN` compares at 4600 draws. Crowd and traffic 65 %: base 36.0, pgo1 35.8, next1 36.4, 0.0.12 37.9 (6 rounds, +-0.25), 0.0.15 38.0; the cap (30 or 60) costs nothing.
+At 100 %: pgo1 38.4, 0.0.15 40.4, 0.0.15 with the three memory users off 37.7 (`LARP_INFLATE_CACHE_MB=512 LARP_PRELOAD_NO_DEPTH=auto VI8_OFF=arena-keep`, run-MhCw0y).
+So the 7 GB cache, all pipelines in RAM and the 3 GB of kept blocks cost some 2 ms together, and the 2 MB pages win about that back.
