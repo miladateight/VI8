@@ -640,11 +640,16 @@ function renderTitleSettingRow(def: Definition): string {
     controlHtml = renderResolutionSelectHtml(id, dim.disabled)
   } else if (def.key === 'upscaler_sharpening' || def.key === 'gamma' || def.key === 'first_person_fov' || hdrSliderFields.includes(def.key) || percentageKeys.has(def.key)) {
     const sl = formatSliderReadout(def.key, current)
+    // One step at a time, for keyboards, touch and whoever cannot drag.
+    const step = (by: 1 | -1, sign: string) => `<button type="button" class="slider-step" data-slider-step="${by}" data-for="${id}"
+          aria-label="${tx(label)} ${sign}"${dim.disabled ? ' disabled' : ''}>${sign}</button>`
     controlHtml = `
       <div class="slider-control">
+        ${step(-1, '−')}
         <input type="range" id="${id}" class="slider-input ${sl.isDefault ? 'is-default' : ''}"
           data-slider="${esc(def.key)}" min="${sl.min}" max="${sl.max}" step="1" value="${sl.index}"
           style="--fill:${sl.pct}%" aria-label="${tx(label)}" aria-valuetext="${esc(sl.text)}"${dim.disabled ? ' disabled' : ''}>
+        ${step(1, '+')}
         <span class="slider-readout ${sl.isDefault ? 'is-default' : ''}" id="slider-readout-${esc(def.key)}">${esc(sl.text)}</span>
       </div>`
   } else if (def.key === 'upscaler_mode') {

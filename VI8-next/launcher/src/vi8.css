@@ -65,3 +65,23 @@
     backdrop-filter: blur(14px) saturate(1.2);
   }
 }
+.slider-step {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--fg);
+  font: 700 16px/1 var(--font-sans);
+  cursor: pointer;
+}
+.slider-step:hover:enabled {
+  background: var(--slab);
+  color: var(--accent-fg);
+}
+.slider-step:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

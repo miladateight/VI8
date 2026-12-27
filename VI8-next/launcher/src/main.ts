@@ -114,6 +114,15 @@ import './vi8.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
+  app.addEventListener('click', event => {
+    const step = (event.target as Element).closest<HTMLButtonElement>('[data-slider-step]')
+    const slider = step && el<HTMLInputElement>(step.dataset.for!)
+    if (!slider || slider.disabled) return
+    if (step.dataset.sliderStep === '1') slider.stepUp()
+    else slider.stepDown()
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
 
