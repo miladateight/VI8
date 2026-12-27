@@ -435,6 +435,10 @@ fn variant_config(
         changes.insert("frame_pacing".into(), "off".into());
         changes.insert("frame_rate".into(), "unlimited".into());
     }
+    // VI8: a cap on trial for this round alone; the saved setting stays.
+    if let Ok(cap) = std::env::var("VI8_CAP") {
+        changes.insert("frame_rate".into(), cap);
+    }
     if let Some(variant) = variant {
         if variant.resolution != "current" {
             config.launch.resolution = variant.resolution.clone();

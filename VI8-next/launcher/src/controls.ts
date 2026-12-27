@@ -883,7 +883,9 @@ export const segmentedTitleControls: Record<string, SegmentedOption[]> = {
   frame_rate: [
     { value: 'default', label: 'Auto' },
     { value: '20', label: '20' },
+    { value: '25', label: '25' },
     { value: '30', label: '30' },
+    { value: '35', label: '35' },
     { value: '40', label: '40' },
     { value: '60', label: '60' },
     { value: '120', label: '120' },
