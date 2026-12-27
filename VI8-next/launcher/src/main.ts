@@ -110,6 +110,7 @@ import './style.css'
 import './shell.css'
 import './redesign.css'
 import './brand-dawn.css'
+import './vi8.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {

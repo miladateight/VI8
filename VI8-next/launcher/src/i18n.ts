@@ -84,8 +84,18 @@ export function listSeparator(): string {
   return language === 'ar' ? '، ' : /^(zh|ja)/.test(language) ? '、' : ', '
 }
 
+/** This program's own name in the texts it took over. File names and folders stay what they are. */
+export const named = (text: string) => text.replace(/(?<![\\\/\w.-])VODKA(?![\\\/\w])/g, 'VI8')
+
+/** The catalog's text for a message, or the message as it came, its name not changed yet. */
+export function looked(source: string): string {
+  return Object.hasOwn(messages, source) ? messages[source] : source
+}
+
 export function t(source: string, ...args: (string | number)[]): string {
-  const text = Object.hasOwn(messages, source) ? messages[source] : source
+  // (A text that was translated once already comes back with the new name in it.)
+  const key = Object.hasOwn(messages, source) ? source : source.replaceAll('VI8', 'VODKA')
+  const text = named(Object.hasOwn(messages, key) ? messages[key] : source)
   if (!args.length) return text
   // Keep the two operands together in an RTL sentence. The inner isolates
   // still protect each operand (including Arabic digits and localized units).

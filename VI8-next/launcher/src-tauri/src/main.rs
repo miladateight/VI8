@@ -170,7 +170,8 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
     Ok(Bootstrap {
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
-        app_version: updater::CURRENT_VERSION.to_owned(),
+        // VI8's own number; the updater's stays the release it was built from.
+        app_version: include_str!("../../../VI8-VERSION").trim().to_owned(),
         system_language: config::system_language(),
         config,
         config_path,
@@ -1139,7 +1140,7 @@ fn main() {
             save_import::commands::open_saves_folder,
         ])
         .run(tauri::generate_context!())
-        .expect("VODKA Launcher failed to start");
+        .expect("VI8 failed to start");
 }
 
 // Preserve existing installations without selecting a developer-specific drive
