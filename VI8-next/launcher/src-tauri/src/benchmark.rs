@@ -429,7 +429,9 @@ fn variant_config(
 ) -> Result<(Config, Values)> {
     let mut config = base.clone();
     // Measure rendered frames only: generated frames would inflate the result.
-    let mut changes = Values::from([("frame_generation".to_owned(), "off".to_owned())]);
+    // (VI8: `VI8_FG=2x` looks at them on purpose; the log tells real and shown frames apart.)
+    let generation = std::env::var("VI8_FG").unwrap_or_else(|_| "off".to_owned());
+    let mut changes = Values::from([("frame_generation".to_owned(), generation)]);
     if uncapped {
         config.launch.vsync = false;
         changes.insert("frame_pacing".into(), "off".into());
@@ -709,6 +711,8 @@ pub fn run(
     let game = std::path::absolute(config.paths.game_dir.join(GAME_EXE))?;
     let data = config::data_dir(&config.paths.data_dir)?;
     let title_settings = settings::read_optional(&settings::path(&data))?;
+    // VI8: settings on trial for this round alone (`VI8_SET=draw_scale=50%;tessellation=low`).
+    let title_settings = settings::rewrite(&title_settings, &trial_settings())?;
     let Some(package) = install(base, cancel)? else {
         return Ok(());
     };
@@ -815,6 +819,15 @@ pub fn run(
 #[cfg(not(windows))]
 pub fn run(_: &Path, _: &Config, _: &Request, _: &CancellationToken) -> Result<()> {
     anyhow::bail!("VIrage requires Windows");
+}
+
+fn trial_settings() -> Values {
+    std::env::var("VI8_SET")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|one| one.split_once('='))
+        .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))
+        .collect()
 }
 
 // Load VIrage's DLL without inheriting the player's executable-side mods.

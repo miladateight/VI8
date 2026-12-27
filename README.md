@@ -15,7 +15,7 @@ It is not an official VODKA build and not supported by its authors. On another P
 
 ## What is different from VODKA 0.9.2
 
-- Spare RAM is used to spare the processor: decoded data and all pipelines stay in memory, and the title's code and heaps lie in 2 MB pages.
+- Spare RAM is used to spare the processor: all pipelines stay in memory, and the title's code and heaps lie in 2 MB pages.
 - Fewer stalls: pipeline files packed into a few large ones, and a busy loop in the title's ring queue that now gives up the processor.
 - Built with the profile of this very PC (PGO).
 - An own launcher, `VI8.exe`, with an own look and more frame caps (20, 25, 30, 35, 40, 60, 120).

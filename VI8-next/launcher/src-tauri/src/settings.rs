@@ -228,7 +228,7 @@ pub(crate) fn valid_choice(def: &title::Setting, value: &str) -> bool {
     value == DEFAULT || def.choices.iter().any(|choice| choice.text == value)
 }
 
-fn rewrite(text: &str, changes: &Values) -> Result<String> {
+pub(crate) fn rewrite(text: &str, changes: &Values) -> Result<String> {
     let defs: HashMap<_, _> = launcher_settings().map(|def| (def.key, def)).collect();
     for (key, value) in changes {
         let def = defs

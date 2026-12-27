@@ -22,7 +22,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.14 | the title's workers no longer spin while they wait for their turn in a ring (title+0x2426c3) | built only as part of 0.0.15 | no measurable speed; 5 whole rounds without a picture over 120 ms, but the round with it off had none either |
 | 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | `out\0.0.15` (26cdb31f821a) | cap 60, one whole round: 37.9 / 23.0 / 26.9 / 27.9 / 25.5 / 26.4 (road, city, coast, Gellhorn, Jason, drive), longest picture 97 ms; the original an hour later 38.0 / 23.3 / 26.5 / 26.7 / 25.7 / 28.5, longest 175 ms: level in speed. The second round crashed at the jump to the city like the original. In quick builds, one round each, the pages gave 4 to 8 % in every part (run-1hmNu6 on, run-dtaz8u off) |
 | 0.0.16 | frame caps 25 and 35 as settings | `out\0.0.16` (91e36460ac06) | cap 25: display off 22.0 in the city and 28 % uneven, display on 22.5 and 9 %. Cap 60, display on, minutes apart: with little memory (S9vlIN) 39.3 road, **28.3 city**, 28.7 coast, 31.2 Gellhorn, 25.5 Jason; as built (lmxgO4) 35.3 road, 23.9 city |
-| 0.0.17 | the 7 GB cache and the 3 GB of kept blocks taken back; two faults of the large pages mended | `out\0.0.17` | |
+| 0.0.17 | the 7 GB cache and the 3 GB of kept blocks taken back; two faults of the large pages mended | `out\0.0.17` (263d5fe1696e) | cap 60: 37.5 road, 25.8 coast, 26.9 Gellhorn, 25.8 Jason (its 30.0 in the city does not count: 1846 draws, the city had not loaded). With frames generated 2x, shown a second: cap 25 50.0 / 43.7 / 48.3 / 49.6 / 47.5 / 45.4, cap 30 59.7 / 42.3 / 48.8 |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -92,3 +92,15 @@ True and mended in 0.0.17: 3 GB leaked if the allocator refuses them (`own_large
 **Rule:** any change to `list/thin.rs`, `draw.rs` or `host.rs` can cost their profile: compare the "hash mismatch" names in the build log with the last version's.
 True, small, left: the packing queue counts blobs and not bytes (512 of some 32 KB); a refused blob is only forgotten for the run, its replacement counts from the next.
 Its warning that comparisons need like conditions was right in the way that mattered most.
+
+### Can the city make 40 real frames? (2026-12-27, evening) No, and why
+- `vi8-prof` in the city, 0.0.17: 70 % of the processor is the title's own code, 30 % the layer (two draw translators 22 %, the rest sound, storage, copies). 40 fps needs a third less work in all; leaving out the whole layer would just reach it.
+- Every quality setting at its lowest and draw scale 40 % (run-kIwPpf, a whole round): 39.7 / 23.6 / 27.3 / 28.4 / 26.5 / 26.6. No gain in the city: lowering the picture's quality is not worth it. The card is not the limit.
+- Frames generated 2x (DLSS, through the unlocker on the RTX 3070) cost the processor nothing that shows: real 23.7 in the city, shown 43.7. That is the way to 40 and more everywhere. Half of them are made up, and the delay of the controls stays that of the real ones. 25 x 2 = 50 fits the TV's 50 Hz, 30 x 2 = 60 its 60 Hz.
+- How long the city takes to fill after the jump does not depend on the size of the cache (`fill.pl`: middle 15 s with 512 MB and with 7 GB); now and then a round takes 90 s.
+- The benchmark page read the whole history every 2 s while a round ran (0.13 of a core with the web view): now every 10 s. Others' share 8 -> 5 %.
+- For trials: `VI8_SET=key=value;key=value`, `VI8_CAP=30`, `VI8_FG=2x` change one round only.
+
+### The crash at the jump to the city
+15 of 106 rounds (`crash.pl`), 14 of them at title+0x43b750, called from title+0x1581200, the original too. Always with rax 0x263010000: a table of the title's own between its 20 MB heap and the 2 GB one, read before its memory is there (run-4g9vHe: "never committed" at the first look, "read-write" a moment later). Cap 60: 12 of 45; cap 30: 3 of 45; 20, 25, 35: 0 of 6. To go on, some 300 bytes of title code at these two places have to be read: needs the user's yes.
+The title then tries to send a 48 MB report to its maker; the layer refuses every connection off this PC (`net.rs`), from 0.0.18 on the log says so.

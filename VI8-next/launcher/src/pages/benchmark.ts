@@ -641,7 +641,7 @@ export const benchmarkPage: Page = {
           window.clearInterval(timer)
           timer = undefined
         } else if (active()) void refresh()
-      }, 2000)
+      }, 10000)
     }
   },
 }
