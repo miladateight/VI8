@@ -43,3 +43,5 @@ next8 to next10 21.9-23.1 / 20.0-22.7 (PGO silently lost). The original also has
 ## The lost speed (user's finding, 2026-12-27; to do first)
 City, crowd and traffic 65 %, pacing off: `base` 24.3 24.8, `pgo1` 26.3 25.5 25.1, next1 23.4 26.5; then 0.0.12 to 0.0.15 22.3 to 23.4 in 8 rounds. The ranges do not overlap: a real loss, not noise as said before.
 The early rounds had cap 30, the later ones 60: rule that out first with `base`, `pgo1` and 0.0.15 by turns under one setting, then take back what came between v0.0.2 and v0.0.12 in halves.
+First answer (run-00sNu0, 11:07): `pgo1` today, cap 60, crowd and traffic 100 %: 36.7 / 26.5 / 26.1 / 26.3 / 25.0 / 24.5. The cap is not the reason: later versions made 23 in the city even at 65 %.
+The 35 fps rounds of 25 December (a4bXb4, sRUIiy) do not count: the city was not loaded (under 2000 draws a picture instead of 4500).
