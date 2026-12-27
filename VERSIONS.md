@@ -50,4 +50,5 @@ The 35 fps rounds of 25 December (a4bXb4, sRUIiy) do not count: the city was not
 fps alone misleads: the more of the city is loaded, the more is drawn (3400 to 5000 a picture between rounds), and 1000 draws cost 2.15 ms.
 `build\tmp\cost.pl NAME:RUN,RUN` compares at 4600 draws. Crowd and traffic 65 %: base 36.0, pgo1 35.8, next1 36.4, 0.0.12 37.9 (6 rounds, +-0.25), 0.0.15 38.0; the cap (30 or 60) costs nothing.
 At 100 %: pgo1 38.4, 0.0.15 40.4, 0.0.15 with the three memory users off 37.7 (`LARP_INFLATE_CACHE_MB=512 LARP_PRELOAD_NO_DEPTH=auto VI8_OFF=arena-keep`, run-MhCw0y).
-So the 7 GB cache, all pipelines in RAM and the 3 GB of kept blocks cost some 2 ms together, and the 2 MB pages win about that back.
+WITHDRAWN (12:10): "the three memory users cost 2 ms". One round each said so, the repeats did not: 0.0.15 with the 3 GB kept is 40.4 and 35.4 ms, without 37.7, 36.3 and 37.9. The same exe differs by up to 5 ms from round to round, so one round can show nothing under some 3 ms.
+The keeping does not prevent the crash at the jump to the city either (run-UYFFM3 with it, run-Ybl1Tc without).
