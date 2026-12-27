@@ -87,9 +87,11 @@ fn own_large_pages() -> Option<usize> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn VirtualAlloc(at: *const std::ffi::c_void, bytes: usize, how: u32, protect: u32) -> *mut std::ffi::c_void;
+        fn VirtualFree(at: *mut std::ffi::c_void, bytes: usize, how: u32) -> i32;
     }
     const GB: usize = 1 << 30;
     const RESERVE_COMMIT_LARGE: u32 = 0x2000_3000;
+    const RELEASE: u32 = 0x8000;
     const READ_WRITE: u32 = 4;
     if !larp_core::ab!("our-pages") || !larp_loader::may_use_large_pages() {
         return None;
@@ -98,7 +100,14 @@ fn own_large_pages() -> Option<usize> {
         // SAFETY: fresh memory of ours, zero as the system gives it, handed to the allocator for good.
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), gb * GB, RESERVE_COMMIT_LARGE, READ_WRITE);
-            !at.is_null() && mi_manage_os_memory_ex(at, gb * GB, true, true, true, -1, false, std::ptr::null_mut())
+            if at.is_null() {
+                return false;
+            }
+            let taken = mi_manage_os_memory_ex(at, gb * GB, true, true, true, -1, false, std::ptr::null_mut());
+            if !taken {
+                VirtualFree(at, 0, RELEASE);
+            }
+            taken
         }
     })
 }

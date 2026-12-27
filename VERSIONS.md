@@ -21,6 +21,8 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.13 | guard: the title's workers make way for a late picture | `out\0.0.13` (6d0bff8629cc) | hand-made freeze 129-214 ms -> 78-91 ms; open. 3 rounds of 4 crashed at the jump to the city, but the original crashed there too that night (run-ydnu2K), so this version is not the cause |
 | 0.0.14 | the title's workers no longer spin while they wait for their turn in a ring (title+0x2426c3) | built only as part of 0.0.15 | no measurable speed; 5 whole rounds without a picture over 120 ms, but the round with it off had none either |
 | 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | `out\0.0.15` (26cdb31f821a) | cap 60, one whole round: 37.9 / 23.0 / 26.9 / 27.9 / 25.5 / 26.4 (road, city, coast, Gellhorn, Jason, drive), longest picture 97 ms; the original an hour later 38.0 / 23.3 / 26.5 / 26.7 / 25.7 / 28.5, longest 175 ms: level in speed. The second round crashed at the jump to the city like the original. In quick builds, one round each, the pages gave 4 to 8 % in every part (run-1hmNu6 on, run-dtaz8u off) |
+| 0.0.16 | frame caps 25 and 35 as settings | `out\0.0.16` (91e36460ac06) | cap 25: display off 22.0 in the city and 28 % uneven, display on 22.5 and 9 %. Cap 60, display on, minutes apart: with little memory (S9vlIN) 39.3 road, **28.3 city**, 28.7 coast, 31.2 Gellhorn, 25.5 Jason; as built (lmxgO4) 35.3 road, 23.9 city |
+| 0.0.17 | the 7 GB cache and the 3 GB of kept blocks taken back; two faults of the large pages mended | `out\0.0.17` | |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -77,3 +79,15 @@ With the display off (Windows turns it off after 5 idle minutes) Windows compose
 - Withdrawn with it: "the raise of the cap from 30 to 60 was most of what felt broken again". The cap's own effect stands: its table was flown with the display on.
 - Large pages against none (1hmNu6, dtaz8u), queue-turn and the thin builds were compared inside the display-off night: fair among each other, not against earlier rounds.
 **Rule:** start `build\tmp\screen-on.ps1 14` before every round and check `endpoint="SAMSUNG` in victory.log; `dwm.pl` and `bg.pl` show what else took the processor.
+
+### The one real loss of ours: two memory users together
+All rounds with the display on, ms a picture of the city at 4600 draws (`cost.pl`):
+- 7 GB of decoded data AND 3 GB of kept blocks (as built since 0.0.12): 40.4, 39.9, 41.6 (lmxgO4: 23.9 fps, too short to count) = 40.6 +-0.5
+- one of them: 38.0, 35.4
+- none (512 MB as upstream): 37.8, 36.3, 35.0, 34.4, 38.6, 39.8 (the last two under a cap) = 37.0 +-0.9
+Some 3.5 ms or 2 to 3 fps. So the withdrawal at 12:10 was half wrong: neither alone shows it, both together do. The user had named it the day before ("the change that loads the city from one place"). Taken back in 0.0.17; `LARP_INFLATE_CACHE_MB=7168` and `VI8_ON=arena-keep` bring them back. All pipelines in RAM stay: no loss seen.
+
+### A report by ChatGPT, checked against our code (2026-12-27)
+True and mended in 0.0.17: 3 GB leaked if the allocator refuses them (`own_large_pages`); handles left open and the image replaced although a thread could not be stopped (`large.rs`, now it leaves the image alone); the third translator on trial slept in a loop (removed).
+True, small, left: the packing queue counts blobs and not bytes (512 of some 32 KB); a refused blob is only forgotten for the run, its replacement counts from the next.
+Its warning that comparisons need like conditions was right in the way that mattered most.

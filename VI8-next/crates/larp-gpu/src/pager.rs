@@ -290,8 +290,10 @@ fn roomy(cap: u64, installed: Option<u64>, headroom: Option<(u64, u64)>) -> u64 
     }
 }
 
+/// Off since 0.0.17 (`VI8_ON=arena-keep`): it did not prevent that crash, and beside a
+/// large cache of decoded data it cost a tenth of the frame rate in the city.
 fn roomy_on() -> bool {
-    !cfg!(test) && larp_core::ab!("arena-keep")
+    !cfg!(test) && larp_core::ab!(try "arena-keep")
 }
 
 /// The explicit `LARP_ARENA_KEEP` (MiB) upper bound, where it is set. Unset

@@ -15,7 +15,9 @@
 
 use std::ffi::c_void;
 
-use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, FlushInstructionCache, GetThreadContext};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -162,23 +164,28 @@ fn regions(base: usize, size: usize) -> Result<Vec<Region>, String> {
     }
 }
 
-/// The process's other threads, standing still until this is dropped.
-struct Still(Vec<HANDLE>);
+/// The process's other threads, standing still until this is dropped, and whether that is all of them.
+struct Still(Vec<HANDLE>, bool);
 
 impl Still {
     fn all_others() -> Self {
         let mut threads = Vec::new();
+        let mut all = false;
         // SAFETY: a snapshot of ours, a live entry with its size set, thread handles of ours.
         unsafe {
             let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
             if snapshot != INVALID_HANDLE_VALUE {
+                all = true;
                 let mut one = THREADENTRY32 { dwSize: size_of::<THREADENTRY32>() as u32, ..Default::default() };
                 let mut more = Thread32First(snapshot, &mut one);
                 while more != 0 {
                     if one.th32OwnerProcessID == GetCurrentProcessId() && one.th32ThreadID != GetCurrentThreadId() {
-                        let thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, one.th32ThreadID);
+                        let thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_SYNCHRONIZE, 0, one.th32ThreadID);
                         if !thread.is_null() {
                             threads.push(thread);
+                        } else if GetLastError() != ERROR_INVALID_PARAMETER {
+                            // (That one says it has ended since.)
+                            all = false;
                         }
                     }
                     more = Thread32Next(snapshot, &mut one);
@@ -186,17 +193,25 @@ impl Still {
                 CloseHandle(snapshot);
             }
             // From here to the drop nothing may take memory from the heap: a thread may hold its lock.
-            threads.retain(|&t| SuspendThread(t) != u32::MAX);
+            threads.retain(|&t| {
+                let stands = SuspendThread(t) != u32::MAX;
+                if !stands {
+                    // One that has ended does no harm.
+                    all &= WaitForSingleObject(t, 0) == WAIT_OBJECT_0;
+                    CloseHandle(t);
+                }
+                stands
+            });
             #[repr(align(16))]
             struct Aligned(CONTEXT);
             let mut context = Aligned(std::mem::zeroed());
             context.0.ContextFlags = 0x10_0001; // CONTEXT_CONTROL
             for &t in &threads {
                 // It answers only once the thread stands.
-                GetThreadContext(t, &mut context.0);
+                all &= GetThreadContext(t, &mut context.0) != 0;
             }
         }
-        Still(threads)
+        Still(threads, all)
     }
 }
 
@@ -255,11 +270,11 @@ pub unsafe fn code_in_large_pages(base: usize, size: usize, data: bool) -> Resul
         let process = GetCurrentProcess();
         let mut lost = 0;
         {
-            let _still = Still::all_others();
+            let still = Still::all_others();
             // What they wrote meanwhile (the image's data).
             take();
-            let unmapped = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void });
-            if unmapped == 0 {
+            // Nothing is taken away while a thread may still run in it.
+            if !still.1 || UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: base as *mut c_void }) == 0 {
                 lost = usize::MAX;
             } else {
                 let held = VirtualAlloc2(
@@ -301,7 +316,7 @@ pub unsafe fn code_in_large_pages(base: usize, size: usize, data: bool) -> Resul
         let error = last_error();
         VirtualFree(copy.cast(), 0, MEM_RELEASE);
         match lost {
-            usize::MAX => Err(format!("the image cannot be unmapped: {error}")),
+            usize::MAX => Err(format!("a thread does not stand still, or the image cannot be unmapped: {error}")),
             lost => Ok((large - lost) >> 20),
         }
     }

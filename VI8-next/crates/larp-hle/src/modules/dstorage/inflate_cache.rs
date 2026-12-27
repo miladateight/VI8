@@ -276,17 +276,13 @@ fn inflate_uninit(source: &[u8], data: &mut Vec<u8>, size: usize) -> Result<(), 
     })
 }
 
-// The PC can run out of commit (RAM and page file) with RAM to spare. A round
-// with 2 GB here left 3.4 GB of 36, and under 3 GB the cache is given back. So
-// the large size needs a page file that has room for it.
-// (Beside every pipeline kept in RAM, 8 GB left 1.7 of 32 free. Below 2 the whole
-// cache is given back at once, so it stops growing before that: [`full_house`].)
-fn budget_mb(ram: Option<u64>, commit: Option<u64>) -> usize {
+// VI8 had up to 7 GB here (0.0.5 to 0.0.16). Together with the 3 GB of freed blocks
+// the pager kept, a picture of the city took 40.6 ms instead of 36.9: taken back. A
+// larger one is still to be had (`LARP_INFLATE_CACHE_MB`), and minds [`full_house`].
+fn budget_mb(ram: Option<u64>) -> usize {
     match ram {
         Some(48..) => 768,
-        Some(24..) if commit.is_some_and(|gib| gib >= 52) => 7168,
-        Some(24..) if commit.is_some_and(|gib| gib >= 44) => 4096,
-        Some(24..) => 2048,
+        Some(24..) => 512,
         Some(15..) => 192,
         _ => 0,
     }
@@ -302,7 +298,7 @@ fn budget() -> usize {
         let mb = std::env::var("LARP_INFLATE_CACHE_MB")
             .ok()
             .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or_else(|| budget_mb(super::total_ram_gib(), super::commit_limit_gib()))
+            .unwrap_or_else(|| budget_mb(super::total_ram_gib()))
             .min(8192);
         tracing::info!(mb, "dstorage: decoded zlib working set");
         mb * MIB / SHARDS
@@ -1447,11 +1443,8 @@ pub(super) mod tests {
         assert_eq!(shard_limit(big, 10 * mb, mb, || panic!("not asked")), big);
         assert_eq!(shard_limit(LARGE_SHARD, LARGE_SHARD, mb, || panic!("not asked")), LARGE_SHARD);
         assert!(tight(3 << 30, 20 << 30) && tight(9 << 30, 4 << 30) && !tight(4 << 30, 6 << 30));
-        assert_eq!(budget_mb(Some(8), Some(60)), 0);
-        assert_eq!(budget_mb(Some(31), Some(36)), 2048);
-        assert_eq!(budget_mb(Some(31), None), 2048);
-        assert_eq!(budget_mb(Some(31), Some(48)), 4096);
-        assert_eq!(budget_mb(Some(31), Some(55)), 7168);
+        assert_eq!(budget_mb(Some(8)), 0);
+        assert_eq!(budget_mb(Some(31)), 512);
     }
 
     #[test]
