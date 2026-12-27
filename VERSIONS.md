@@ -23,7 +23,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | `out\0.0.15` (26cdb31f821a) | cap 60, one whole round: 37.9 / 23.0 / 26.9 / 27.9 / 25.5 / 26.4 (road, city, coast, Gellhorn, Jason, drive), longest picture 97 ms; the original an hour later 38.0 / 23.3 / 26.5 / 26.7 / 25.7 / 28.5, longest 175 ms: level in speed. The second round crashed at the jump to the city like the original. In quick builds, one round each, the pages gave 4 to 8 % in every part (run-1hmNu6 on, run-dtaz8u off) |
 | 0.0.16 | frame caps 25 and 35 as settings | `out\0.0.16` (91e36460ac06) | cap 25: display off 22.0 in the city and 28 % uneven, display on 22.5 and 9 %. Cap 60, display on, minutes apart: with little memory (S9vlIN) 39.3 road, **28.3 city**, 28.7 coast, 31.2 Gellhorn, 25.5 Jason; as built (lmxgO4) 35.3 road, 23.9 city |
 | 0.0.17 | the 7 GB cache and the 3 GB of kept blocks taken back; two faults of the large pages mended | `out\0.0.17` (263d5fe1696e) | cap 60: 37.5 road, 25.8 coast, 26.9 Gellhorn, 25.8 Jason (its 30.0 in the city does not count: 1846 draws, the city had not loaded). With frames generated 2x, shown a second: cap 25 50.0 / 43.7 / 48.3 / 49.6 / 47.5 / 45.4, cap 30 59.7 / 42.3 / 48.8 |
-| 0.0.18 | guard for the crash at the jump to another area (`jump_guard.rs`); connections refused to the title are in the log | `out\0.0.18` | |
+| 0.0.18 | guard for the crash at the jump to another area (`jump_guard.rs`); connections refused to the title are in the log | `out\0.0.18` (43e7673c4246) | frame generation saved as off, cap 60, four whole rounds: road 39.4 39.2 38.4 36.6, city 25.0 25.1 24.2 22.7 (loaded, 4200 to 5000 draws), coast 27.2 to 27.6, Gellhorn 27.3 to 27.8, Jason 25.7 to 26.5, drive 30.1 24.3 24.3 21.6. **The guard caught the crash once (run-vg4LCX) and the round went on to its end** |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -112,3 +112,11 @@ The user allowed the 300 bytes (27 December, 18:20). The title goes through a po
 ### Where the processor's time goes in the city (0.0.17, run-7QX9q6, 6.37 "cores" seen)
 Title 3.16, spread over 7600 places, none above 0.02: no loop left that only waits. The layer 1.90 (translators 1.23, reading streamed memory 0.20, sound 0.35, unpacking 0.08), the driver 0.51, copies 0.16, ntdll 0.22, D3D12 0.07, **DLSS frame generation 0.20 although off**: its files are loaded whenever the SAVED setting is on, as it was in every round so far. With the setting saved as off the launcher leaves them out.
 Windows gives nothing away: no virtualisation-based security, high performance plan, two memory channels, others 5 %.
+
+### Without NVIDIA's frame generation package (0.0.18)
+Saved as off, the launcher leaves the unlocker out and the package is not loaded (3 % of the processor). Against five rounds with it: pictures cost the same within the error (37.8 +-0.8 ms against 36.2 +-0.6), but the city is far more even: steps over 10 ms 13 to 26 % instead of 25 to 41 %, spikes 13 to 24 a minute instead of 39 to 93.
+- UdO3NF (21.4 in the city) was slowed by the profiler and by my own watching (a `tasklist` every second): `livecity.sh` looks every 6 s now, `series.sh` every 10 s. No profile and no watching in a round that is to count.
+- Series: `VI8_SERIES=1` lets the launcher's repeats go on after a round that fails.
+- `road.pl`: the road between 20 and 55 s is the steadiest measure; the same exe still gives 36.8 to 42.5.
+- The four rounds one after the other got slower (35.9, 37.5, 38.0, 39.7 ms): to be looked into (heat?).
+Left for later: the sound decoder (4 % of the processor) is built with cl and not with clang-cl, which the source prefers (perhaps 1 %); the translators (`State::bind`, `stand`, `stage_lists`).

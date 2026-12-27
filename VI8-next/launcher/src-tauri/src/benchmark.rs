@@ -807,7 +807,11 @@ pub fn run(
                 virage: VERSION.to_owned(),
                 adapter: adapter.clone(),
             };
-            execute_run(runner, cancel, &dir, &mut meta)?;
+            let flown = execute_run(runner, cancel, &dir, &mut meta);
+            // VI8: a round that fails does not end a series of trials (its record says that it failed).
+            if std::env::var_os("VI8_SERIES").is_none() {
+                flown?;
+            }
             if meta.warmup {
                 warmed = meta.status == "complete";
             }

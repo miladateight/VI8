@@ -14,7 +14,7 @@ use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 #[repr(C, align(16))]
 struct Ctx(CONTEXT);
 
-struct T { h: HANDLE, name: String, last: u64, total: u64, first: u64, hits: HashMap<u64, u64>, calls: HashMap<(u64, [u64; 3]), u64>, samples: u64, kernel: u64, active: bool, prio: i32 }
+struct T { h: HANDLE, name: String, last: u64, total: u64, first: u64, hits: HashMap<u64, u64>, calls: HashMap<(u64, [u64; 3]), u64>, samples: u64, back: HashMap<(u64, u64), u64>, kernel: u64, active: bool, prio: i32 }
 
 fn wide(s: &[u16]) -> String { String::from_utf16_lossy(&s[..s.iter().position(|c| *c == 0).unwrap_or(s.len())]) }
 
@@ -64,7 +64,7 @@ fn open(id: u32) -> Option<T> {
         }
         let mut c = 0;
         QueryThreadCycleTime(h, &mut c);
-        Some(T { h, name, last: c, total: 0, first: c, hits: HashMap::new(), calls: HashMap::new(), samples: 0, kernel: 0, active: true, prio: GetThreadPriority(h) })
+        Some(T { h, name, last: c, total: 0, first: c, hits: HashMap::new(), calls: HashMap::new(), samples: 0, back: HashMap::new(), kernel: 0, active: true, prio: GetThreadPriority(h) })
     }
 }
 
@@ -201,6 +201,12 @@ fn main() {
                     let mut k = 0;
                     for v in &st[..n / 8] { if *v >= lo && *v < hi { chain[k] = *v; k += 1; if k == 3 { break; } } }
                 }
+                // In our own code: the word on top of the stack, the caller where a function has no frame.
+                if ok != 0 && ctx.0.Rip >= lo && ctx.0.Rip < hi {
+                    let (mut top, mut n) = (0u64, 0);
+                    ReadProcessMemory(process, ctx.0.Rsp as _, (&raw mut top).cast(), 8, &mut n);
+                    if top >= lo && top < hi { *t.back.entry((ctx.0.Rip, top)).or_default() += 1; }
+                }
                 // A system call stands right behind its instruction.
                 let mut op = [0u8; 2]; let mut got = 0; let mut stack = Vec::new();
                 if ok != 0 && ReadProcessMemory(process, (ctx.0.Rip.wrapping_sub(2)) as _, op.as_mut_ptr().cast(), 2, &mut got) != 0 && op == [0x0f, 0x05] && c1 - c0 < 200_000 {
@@ -306,6 +312,16 @@ fn main() {
                 if !l.is_empty() { *lines.entry(format!("{l}  [{}]", f.split('!').nth(1).unwrap_or("").chars().take(70).collect::<String>())).or_default() += w; }
             }
         }
+        let mut leaves: HashMap<String, f64> = HashMap::new();
+        for t in ts.values() {
+            let all: u64 = t.hits.values().sum();
+            for ((ip, top), n) in &t.back {
+                let (f, by) = (resolve(*ip), resolve(*top));
+                if f.0.contains("larp_read_in_place") || f.0.contains("mem") {
+                    *leaves.entry(format!("{} <- {} ({})", f.0, by.0, by.1.rsplit('/').next().unwrap_or(""))).or_default() += t.total as f64 / tsc * *n as f64 / all.max(1) as f64;
+                }
+            }
+        }
         let mut spots: HashMap<u64, (f64, usize)> = HashMap::new();
         if let Some(image) = mods.iter().find(|m| m.2.starts_with("larp-image")) {
             for t in ts.values() {
@@ -347,6 +363,7 @@ fn main() {
             for (k, x) in v.into_iter().take(n) { writeln!(o, "{x:7.3}  {:.330}", k).unwrap(); }
         };
         let g: HashMap<String, f64> = groups.iter().map(|(k, v)| (format!("{k} x{}", v.1), v.0)).collect();
+        show(&mut o, "who calls the copies in our code", &leaves, 25);
         show(&mut o, "threads", &g, 40);
         show(&mut o, "modules", &modt, 20);
         show(&mut o, "functions", &funcs, 90);
