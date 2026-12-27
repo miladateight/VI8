@@ -1,6 +1,8 @@
 # Only what is ours: source, tools, scripts and notes. Builds, profiles, logs and settings stay out.
 /*
 !/.gitignore
+!/README.md
+!/LICENSE
 !/VERSIONS.md
 !/*.ps1
 !/VI8-next/
