@@ -26,6 +26,7 @@ function fixture() {
     saveSources: [{ label: 'Source <1>', dataDir: '/source', newest: 42, slots: 2, importable: true }],
     configQueue: Promise.resolve(), savingCount: 0, updateRevision: 0, structuredClone,
     t: (key, ...args) => key.replace(/\{(\d+)\}/g, (_, pos) => String(args[pos])),
+    listSeparator: () => ', ', cardLacks: pc => ({ needed: pc?.missing ?? [], wanted: [] }),
     backendText: String, saveDate: String, shadersReady: () => false, el: id => elements[id], updateChrome() {}, renderPane() {},
     updateFactsBar() {}, refreshSettingsViewPreservingFocus() {}, refreshSettings() {},
     settingsQueue: Promise.resolve(), pendingSettingWrites: {}, settingsRequest: 0,

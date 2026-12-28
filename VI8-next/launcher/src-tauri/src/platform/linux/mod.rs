@@ -105,3 +105,15 @@ pub(crate) fn host_facts(
 pub(crate) fn dry_check(c: Config) -> anyhow::Result<String> {
     crate::process::dry_check(c)
 }
+
+/// VI8: the memory of this PC in GB (0: not known).
+pub(crate) fn ram_gb() -> f64 {
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = text.lines().find_map(|line| line.strip_prefix("MemTotal:")?.split_whitespace().next()?.parse::<f64>().ok());
+    kb.map_or(0.0, |kb| kb / 1024.0 / 1024.0)
+}
+
+/// VI8: not asked under Wine and Proton, whose layer answers for the card.
+pub(crate) fn missing(_: &Path) -> Option<Vec<&'static str>> {
+    None
+}

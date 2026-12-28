@@ -2255,4 +2255,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "No se pudo leer el mando. Cambia los botones en el menú del juego.",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "Guiñada con botones superiores (Controles) pone la guiñada en L1/R1, el disparo en Cruz y la rueda de armas en Cuadrado.",
   "Controller's own": "Color del mando",
+  "Fit to this PC": "Ajustar a este PC",
+  "Fit now": "Ajustar ahora",
+  "Fitted: {0}": "Ajustado: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "Esta tarjeta gráfica no puede ejecutar el juego. Le falta: {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "El juego necesita una NVIDIA RTX, una AMD RX 6000 o una tarjeta más reciente.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "En esta tarjeta pueden faltar partes de la imagen. Le falta: {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "Hace 3 vuelos sobre la ciudad, unos 10 minutos, y elige los ajustes que mejor van con este procesador y esta tarjeta. No uses el PC mientras tanto.",
+  "The rounds were not finished. Your settings are as before.": "Las rondas no terminaron. Tus ajustes siguen como antes.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "Después, 3 rondas de la prueba ajustan la configuración a este PC.",
 } satisfies Record<string, string>

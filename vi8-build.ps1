@@ -1,4 +1,4 @@
-# Builds VI8 (personal fork of VODKA 0.9.2, GPL-3.0-or-later) the way the published VODKA builds are made:
+# Builds VI8 (fork of VODKA 0.9.2, GPL-3.0-or-later) the way the published VODKA builds are made:
 # fat LTO, one codegen unit, x86-64-v3, optionally PGO. Everything stays in "At8 Vi\build-vi8".
 #   .\vi8-build.ps1 -Name base                      plain build            -> out\base\vodka.exe
 #   .\vi8-build.ps1 -Name train -Train              PGO training build     -> writes counts to "pgo8\raw"

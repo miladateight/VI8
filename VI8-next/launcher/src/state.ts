@@ -15,6 +15,7 @@ import {
   type Package,
   type PathCheckState,
   type Paths,
+  type PcFacts,
   type RuntimeProgress,
   type SaveSource,
   type SettingsTab,
@@ -37,6 +38,7 @@ class LauncherState {
   subTab = ''
   hardware: Hardware | undefined
   hardwarePending = true
+  pc: PcFacts | undefined
   /** Connected displays, once listed. */
   displays: GameDisplay[] | undefined
   settingsLoaded = false

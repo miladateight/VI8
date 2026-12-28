@@ -12,6 +12,7 @@ mod hardware;
 mod instance;
 mod memory;
 mod mods;
+mod pc;
 mod pcsetup;
 mod platform;
 mod playtime;
@@ -1116,6 +1117,7 @@ fn main() {
             platform::install_compiler_ipc,
             platform::import_launcher_settings,
             hardware_info,
+            pc::pc_facts,
             displays::game_displays,
             check_path,
             is_bundled_shader_dir,

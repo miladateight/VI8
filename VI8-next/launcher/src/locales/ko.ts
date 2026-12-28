@@ -2459,4 +2459,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "컨트롤러를 읽을 수 없습니다. 게임 메뉴에서 버튼을 변경하세요.",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "항공기 범퍼 요 조작(조작)을 켜면 요는 L1/R1, 발사는 X 버튼, 무기 휠은 □ 버튼이 됩니다.",
   "Controller's own": "컨트롤러 기본 색",
+  "Fit to this PC": "이 PC에 맞추기",
+  "Fit now": "지금 맞추기",
+  "Fitted: {0}": "맞춤 완료: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "이 그래픽 카드로는 게임을 실행할 수 없습니다. 없는 기능: {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "게임을 실행하려면 NVIDIA RTX, AMD RX 6000 또는 더 최신 카드가 필요합니다.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "이 카드에서는 화면 일부가 표시되지 않을 수 있습니다. 없는 기능: {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "도시 위를 3번(약 10분) 비행한 뒤 이 프로세서와 카드에 맞는 설정을 고릅니다. 그동안 PC를 사용하지 마세요.",
+  "The rounds were not finished. Your settings are as before.": "측정이 끝나지 않았습니다. 설정은 이전과 같습니다.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "그다음 벤치마크를 3번 실행해 설정을 이 PC에 맞춥니다.",
 } satisfies Record<string, string>

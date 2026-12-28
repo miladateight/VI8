@@ -2411,4 +2411,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "コントローラーを読み取れませんでした。ゲーム内メニューでボタンを変更してください。",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "「航空機のバンパーヨー操作」(操作)では、ヨーが L1/R1、射撃が × ボタン、武器ホイールが □ ボタンになります。",
   "Controller's own": "コントローラー本来の色",
+  "Fit to this PC": "このPCに合わせる",
+  "Fit now": "今すぐ合わせる",
+  "Fitted: {0}": "調整済み: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "このグラフィックカードではゲームを実行できません。不足: {0}。",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "ゲームには NVIDIA RTX、AMD RX 6000 以降のカードが必要です。",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "このカードでは映像の一部が表示されないことがあります。不足: {0}。",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "街の上空を3周(約10分)飛行し、このプロセッサーとカードに合う設定を選びます。その間はPCを操作しないでください。",
+  "The rounds were not finished. Your settings are as before.": "計測が完了しませんでした。設定は元のままです。",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "その後、ベンチマークを3回実行して設定をこのPCに合わせます。",
 } satisfies Record<string, string>

@@ -134,24 +134,22 @@ fn adapter_facts(
 }
 
 #[cfg(windows)]
-pub(crate) fn facts(runner: Option<&Path>) -> Facts {
+pub(crate) fn ram_gb() -> f64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut memory = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
+    if unsafe { GlobalMemoryStatusEx(&mut memory) }.is_ok() { memory.ullTotalPhys as f64 / (1u64 << 30) as f64 } else { 0.0 }
+}
+
+#[cfg(windows)]
+pub(crate) fn facts(runner: Option<&Path>) -> Facts {
     // The game's own D3D12 runtime decides what its host device can do.
     let agility = runner.and_then(super::dxr::agility_dir);
     let fit = |card: &super::hardware::Adapter| {
         super::dxr::host_fit((card.luid.LowPart, card.luid.HighPart), agility.as_deref())
     };
     let mut facts = adapter_facts(super::hardware::adapters(), fit, live_hags);
-    // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
-    unsafe {
-        let mut memory = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-            ..Default::default()
-        };
-        if GlobalMemoryStatusEx(&mut memory).is_ok() {
-            facts.ram_gb = memory.ullTotalPhys as f64 / (1u64 << 30) as f64;
-        }
-    }
+    facts.ram_gb = ram_gb();
     facts
 }
 

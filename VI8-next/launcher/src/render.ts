@@ -28,7 +28,7 @@ import {
 } from './controls'
 import { gameDisplayOptions } from './displays'
 import { getLanguage, t } from './i18n'
-import { frameGenProvider, launchHook, runtimePlan, vendor, warnNeuralRendering } from './runtimePlan'
+import { frameGenProvider, launchHook, runtimePlan, shortCpu, vendor, warnNeuralRendering } from './runtimePlan'
 import { state } from './state'
 import { type Definition, type LaunchOptions, type Paths, type SetupCheck, type Values } from './types'
 import { esc, renderChoices, renderSwitch } from './ui'
@@ -119,6 +119,11 @@ function compactGpuName(gpu: string | null | undefined): string {
     .replace(/\(TM\)|\(R\)/g, '')
     .replace(/\s+/g, ' ')
     .trim()
+}
+
+/** VI8: the processor and the card of this PC. */
+function pcName(): string {
+  return [shortCpu(state.pc?.cpu), compactGpuName(state.hardware?.gpu)].filter(Boolean).join(' · ')
 }
 
 function isNvidiaGpu(): boolean {
@@ -912,6 +917,7 @@ function focusPath(key: string): void {
 export {
   baseName,
   compactGpuName,
+  pcName,
   displayChoice,
   dlssFgStackState,
   el,

@@ -601,6 +601,42 @@ pub(crate) fn host_fit(luid: (u32, i32), agility: Option<&Path>) -> HostFit {
     }
 }
 
+/// VI8: what the title cannot do without, or would show holes without, that this adapter does not have; none if it could not
+/// be asked. `d3d12`, `sm66`, `barriers`, `wave32` and `binding` are needed; without `mesh` things are missing in the
+/// picture, without `rt` there is no ray tracing. (Cards before NVIDIA's RTX and AMD's RX 6000 lack several: an RX 580, say, has
+/// waves of 64 only and no mesh shaders.)
+pub(crate) fn missing(luid: (u32, i32), agility: Option<&Path>) -> Option<Vec<&'static str>> {
+    use windows::Win32::Foundation::LUID;
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
+    /// Whether the device answers `kind` with something that `has` likes.
+    fn has<T: Default>(device: &ID3D12Device, kind: D3D12_FEATURE, mut data: T, has: impl FnOnce(&T) -> bool) -> bool {
+        // SAFETY: the structure of that feature, with its own size.
+        unsafe { device.CheckFeatureSupport(kind, (&raw mut data).cast(), size_of::<T>() as u32) }.is_ok() && has(&data)
+    }
+    // SAFETY: DXGI owns the objects it returns.
+    let adapter = unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>().ok()?;
+        factory.EnumAdapterByLuid::<IDXGIAdapter1>(LUID { LowPart: luid.0, HighPart: luid.1 }).ok()?
+    };
+    let Ok(device) = host_device(&adapter, agility) else { return Some(vec!["d3d12"]) };
+    let checks = [
+        ("sm66", has(&device, D3D12_FEATURE_SHADER_MODEL, D3D12_FEATURE_DATA_SHADER_MODEL { HighestShaderModel: D3D_SHADER_MODEL_6_6 },
+            |d| d.HighestShaderModel.0 >= D3D_SHADER_MODEL_6_6.0)),
+        ("barriers", has(&device, D3D12_FEATURE_D3D12_OPTIONS12, D3D12_FEATURE_DATA_D3D12_OPTIONS12::default(),
+            |d| d.EnhancedBarriersSupported.as_bool())),
+        ("wave32", has(&device, D3D12_FEATURE_D3D12_OPTIONS1, D3D12_FEATURE_DATA_D3D12_OPTIONS1::default(),
+            |d| d.WaveOps.as_bool() && (d.WaveLaneCountMin..=d.WaveLaneCountMax).contains(&32))),
+        ("binding", has(&device, D3D12_FEATURE_D3D12_OPTIONS, D3D12_FEATURE_DATA_D3D12_OPTIONS::default(),
+            |d| d.ResourceBindingTier.0 >= D3D12_RESOURCE_BINDING_TIER_3.0)),
+        ("mesh", has(&device, D3D12_FEATURE_D3D12_OPTIONS7, D3D12_FEATURE_DATA_D3D12_OPTIONS7::default(),
+            |d| d.MeshShaderTier != D3D12_MESH_SHADER_TIER_NOT_SUPPORTED)),
+        ("rt", has(&device, D3D12_FEATURE_D3D12_OPTIONS5, D3D12_FEATURE_DATA_D3D12_OPTIONS5::default(),
+            |d| d.RaytracingTier.0 >= D3D12_RAYTRACING_TIER_1_0.0)),
+    ];
+    Some(checks.into_iter().filter_map(|(name, there)| (!there).then_some(name)).collect())
+}
+
 /// The live driver settings, for the elevated helper only.
 pub(crate) struct LiveDrs;
 

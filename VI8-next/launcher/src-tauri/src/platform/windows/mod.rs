@@ -40,3 +40,14 @@ pub(crate) fn install_compiler(_: bool) -> Result<String> {
 pub(crate) fn host_facts(_: &Path, _: &Config, facts: super::Capabilities) -> super::Capabilities {
     facts
 }
+
+/// VI8: the memory of this PC in GB (0: not known).
+pub(crate) fn ram_gb() -> f64 {
+    checks::ram_gb()
+}
+
+/// VI8: what the card the title would use lacks of what it needs ([`dxr::missing`]).
+pub(crate) fn missing(runner: &Path) -> Option<Vec<&'static str>> {
+    let card = hardware::adapters().into_iter().next()?;
+    dxr::missing((card.luid.LowPart, card.luid.HighPart), dxr::agility_dir(runner).as_deref())
+}

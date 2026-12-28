@@ -28,6 +28,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 
 import './system.css'
+import { shortCpu } from '../runtimePlan'
 
 function renderRuntimeBadgeHtml(status: string): string {
   if (state.runtimeLoading) return tx('Checking…')
@@ -529,7 +530,7 @@ function renderHardware(): string {
     [t('Graphics'), compactGpuName(hw?.gpu)],
     [t('VRAM'), hw?.vramBytes ? t('{0} GB', Math.round(hw.vramBytes / 2 ** 30)) : unknown],
     [t('Driver'), version || (driver?.detail ? backendText(driver.detail) : state.setupLoading ? t('Checking…') : t('Not reported'))],
-    [t('CPU'), hw?.logicalCores ? t('{0} threads', hw.logicalCores) : unknown],
+    [t('CPU'), hw?.logicalCores ? [shortCpu(state.pc?.cpu), t('{0} threads', hw.logicalCores)].filter(Boolean).join(' · ') : unknown],
     [t('OS'), hw?.os || unknown],
   ]
   return `<dl class="system-hardware">${facts.map(([label, value]) =>

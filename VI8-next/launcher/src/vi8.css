@@ -85,3 +85,22 @@
   opacity: 0.4;
   cursor: default;
 }
+/* Fitting the settings to this PC: the one card of the page that glows. */
+.vi8-fit {
+  padding: 18px 20px 14px;
+  border: 1px solid;
+  border-radius: 14px;
+  border-color: color-mix(in srgb, var(--accent), transparent 55%);
+  background: linear-gradient(120deg, color-mix(in srgb, var(--accent), transparent 88%), transparent 55%), var(--panel);
+}
+.vi8-fit .card-head,
+.vi8-fit .bench-body {
+  padding: 0;
+}
+.vi8-fit .bench-body {
+  padding-top: 8px;
+}
+.vi8-fit .card-head > div {
+  flex: 1;
+  min-width: 0;
+}

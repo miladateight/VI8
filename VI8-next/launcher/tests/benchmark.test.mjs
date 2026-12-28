@@ -23,6 +23,7 @@ function fixture(overrides = {}) {
   const api = load('pages/benchmark.ts', {
     resolutionOptions,
     esc: String, t: String, tx: String, formatChoiceLabel: String, getLanguage: () => 'en',
+    listSeparator: () => ', ', pcName: () => 'i5 · RTX', cardLacks: pc => ({ needed: pc?.missing ?? [], wanted: [] }),
     isBusyProcess: () => false, shadersReady: () => true, icons: {}, virageIcon: '',
     config: { paths: { gameDir: 'game', larpExe: 'core', dataDir: 'data', cacheDir: 'cache' }, launch: { console: 'series-x' } },
     values: {}, confirmAction: async () => true,
@@ -31,7 +32,7 @@ function fixture(overrides = {}) {
     benchmarkHistory: async () => idle, updateChrome() {}, definitions: new Map(),
     flushPendingWrites: async () => calls.push('flush'), startBenchmark: async () => calls.push('start'),
     ...overrides,
-  }, '({ page, renderBenchmark, renderDetail, manageRun, refresh, start })')
+  }, '({ page, renderBenchmark, renderDetail, manageRun, refresh, start, fitThisPc })')
   api.page.history = { ...idle }
   return { ...api, calls }
 }
@@ -137,4 +138,35 @@ test('PNG report uses its translated heading and finite chart coordinates for in
   })
   assert.ok(labels.includes('Rapport · Atlantic'))
   assert.ok(labels.some(label => label.startsWith('Avec VIrage')))
+})
+
+test('Fitting flies three rounds, keeps what they show, and gives the old settings back when they fail', async () => {
+  const run = (variant, fps) => ({ id: 'n' + variant, batch: 'new', variant, status: 'complete', warmup: false, summary: { fps_mean: fps }, settings: {}, passes: [] })
+  for (const finished of [true, false]) {
+    const applied = [], requests = []
+    let runs = [{ ...run(0, 10), batch: 'old' }]
+    const { page, fitThisPc, renderBenchmark } = fixture({
+      hardware: { gpu: 'card' }, hardwarePending: false, FIT_TRACK: 'city',
+      benchmarkHistory: async () => ({ active: false, cacheReady: true, runs }),
+      firstFit: () => ({ launch: {}, settings: { upscaler: 'fsr' } }), fitVariants: () => [1, 2],
+      finalFit: (first, all) => finished ? { edit: { launch: {}, settings: { ...first.settings, runs: all.length } }, fps: 30 } : undefined,
+      presetUndo: edit => ({ launch: {}, settings: { undo: Object.keys(edit.settings).join() } }),
+      applyPreset: ({ settings }) => applied.push(JSON.stringify(settings)),
+      startBenchmark: async (_, request) => { requests.push(request); runs = [2, 1, 0].map(i => run(i, 30)).concat(runs) },
+    })
+    assert.match(renderBenchmark(), /data-bench-fit>/)
+    await fitThisPc()
+    assert.deepEqual(requests.map(r => [r.track, r.repeats, r.warmup, r.uncapped, r.keepGoing]), [['city', 1, false, true, true]])
+    assert.deepEqual(applied, ['{"upscaler":"fsr"}', finished ? '{"upscaler":"fsr","runs":3}' : '{"undo":"upscaler,frame_rate"}'])
+    assert.equal(!!page.fitted, finished)
+    assert.equal(page.error === '', finished)
+  }
+})
+
+test('A card that cannot run the game is told so and never flown', async () => {
+  const { fitThisPc, renderBenchmark, calls } = fixture({ hardwarePending: false, pc: { missing: ['Wave32'] } })
+  assert.match(renderBenchmark(), /cannot run the game/)
+  assert.match(renderBenchmark(), /data-bench-fit disabled/)
+  await fitThisPc()
+  assert.ok(!calls.includes('start'))
 })

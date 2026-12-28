@@ -6,7 +6,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | Version | What changed | Build (vodka.exe SHA-256) | Result |
 |---|---|---|---|
 | vodka-0.9.2 | the original, unchanged | `vodka-win64` (286fd48de30c) | 23.7-24.2 / 23.4-24.3 |
-| 0.0.1 | first personal version, read-ahead and thread changes | replaced | slower than the original, given up |
+| 0.0.1 | first version, read-ahead and thread changes | replaced | slower than the original, given up |
 | 0.0.2 | clean fork, PGO training repaired | `out\base` (e5be98ec78e1), `out\pgo1` (b1623803fb5b) | pgo1: 25.1-26.3 / 27.7 |
 | 0.0.3 | freeze log from 180 ms, mark at every picture, trials by turns | | tools, no speed |
 | 0.0.4 | keyboard scanned only after input | | |
@@ -27,6 +27,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.19 | pipelines fetched ahead (no gain), title heaps read in place, C parts with clang-cl, fresh profile | `out\0.0.19` (3d8aa90a8cad) | a step on the way, not released: `fetch-ahead` +0.13 % (error 0.70) |
 | 0.0.20 | 0.0.19 without fetching ahead, profile trained anew; the launcher flies lists of rounds (`VI8_BENCH`) | `out\0.0.20` (46df1e382f6d) | city alone, pacing off, cap 60, Native, five fair rounds each by turns with 0.0.18: **23.1 +-0.2 against 22.2 +-0.4 fps, 4.3 % more (error 1.9)**; 41.6 against 43.3 ms at 4600 draws. With the user's settings (pacing on, Native, cap 40): road 36.9 36.5, city 22.5 22.6, coast 23.7 26.9, Gellhorn 27.0, Jason 25.2, drive 20.4; uneven 1 % (drive 8 %), 1 % low in the city 17.6 and 18.7, longest there 63 and 59 ms |
 | 0.0.21 | NVIDIA's updater of DLSS models (25 copies for two minutes at every start) kept out | `out\0.0.21` (4e899cfefe9d) | mean the same (22.4 against 22.6), 1 % low in the city 17.4 against 16.3, no spikes in four rounds; DLSS as before |
+| 0.0.22 | three draw translators on six threads instead of two; the launcher shows this PC's processor and card, asks the card what it lacks, and fits the settings by three measured rounds; 2 MB pages only with 28 GB or more | `out\0.0.22` (HASH22) | RESULT22 |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -165,3 +166,18 @@ Measured by turns, city alone, the user's settings, 0.0.21 (four rounds each, al
 No difference in the mean; the lows are some 1 fps better (17.4 +-0.4 against 16.3 +-0.5) and there are no spikes. **None of the eight rounds had a picture of several seconds, so that the updater caused those is not shown**, only that they fell into its time, which is also the start of a round.
 - The cap (40 or 60) makes no difference below it: `atlantic-day-night`, pacing on, 23.0 23.3 against 23.5 23.5.
 - The 147 disk errors in Windows' log of 24 December are of an external disk that is gone; the SSD has none.
+
+### Eleven switches nobody had tried here, twelve rounds (2026-12-28, 09:30)
+A Plackett-Burman plan: every round flips half of eleven options of the source, so that twelve rounds judge all of them. City alone, 0.0.21, pacing off, cap 60. Only one stands out: **`LARP_THIN_THREADS=3`, +14 % fps, 15 % less time a picture at 4600 draws.** `LARP_STRIPED_SWEEP=1` and `LARP_DSTORAGE_PRIORITY=match` look harmful (some 8 % fewer fps); `QUEUE_COALESCE`, `SUBRENDER_SKIP_YIELD`, `SUBRENDER_TARGETED_WAKE`, `SUBRENDER_LATE_PRODUCER`, `RECORD_PRIORITY`, `TEXTURE_AT_CACHE`, `CBV_SCRATCH_REUSE` and `UPLOAD_TAILS` do nothing that shows.
+
+Then by turns, nine rounds, the user's settings (pacing on, Native, cap 40), all fair:
+| Translators | fps | 1 % low | uneven | ms at 4600 draws |
+|---|---|---|---|---|
+| 2 (upstream's number for six threads) | 22.0 21.9 22.4 | 17.1 17.1 18.0 | 1 % | 43.9 +-0.35 |
+| **3** | **29.9 25.2 28.0** | 19.1 16.9 16.6 | 2 to 4 % | **36.9 +-1.3** |
+| 4 | 23.0 25.6 27.4 | 15.1 14.7 15.5 | 4 to 5 % | 38.4 +-1.6 |
+
+Some 19 % more at the same number of draws, the lows as before. 0.0.9 had tried a third one in one whole round with an older profile and seen nothing; with 2 MB pages and the profile of 0.0.20 it pays. The default from 0.0.22 on for processors with five to eight threads; four threads keep two.
+
+### Beside the original (2026-12-28, 08:30)
+VODKA 0.9.2 as published against 0.0.21, city, the user's settings, five fair rounds each by turns: 21.1 +-0.35 against 21.8 +-0.15 fps (+3 %, error 1.8), 1 % low 14.8 against 16.2 (+9 %, error 3.5).

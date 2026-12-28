@@ -2497,4 +2497,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "Не удалось прочитать геймпад. Измените кнопки в меню игры.",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "Рыскание бамперами (Управление): рыскание на L1/R1, огонь на кресте, колесо оружия на квадрате.",
   "Controller's own": "Цвет геймпада",
+  "Fit to this PC": "Подстроить под этот ПК",
+  "Fit now": "Подстроить сейчас",
+  "Fitted: {0}": "Подобрано: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "Эта видеокарта не может запустить игру. Не хватает: {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "Для игры нужна NVIDIA RTX, AMD RX 6000 или более новая видеокарта.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "На этой видеокарте часть изображения может пропадать. Не хватает: {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "Выполняет 3 пролёта над городом, около 10 минут, и выбирает настройки, подходящие этому процессору и видеокарте. Не используйте ПК в это время.",
+  "The rounds were not finished. Your settings are as before.": "Пролёты не завершены. Ваши настройки остались прежними.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "Затем 3 прохода теста подстроят настройки под этот ПК.",
 } satisfies Record<string, string>

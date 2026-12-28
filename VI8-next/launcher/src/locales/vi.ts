@@ -2433,4 +2433,13 @@ export default {
   "Controller only. Quadratic softens small moves and keeps the full push.": "Chỉ áp dụng cho tay cầm. Đường cong bậc hai giúp điều khiển nhẹ hơn khi đẩy ít và vẫn giữ nguyên hiệu lực khi đẩy hết cần.",
   "Controller only. Below 100%, a full push turns the camera more slowly.": "Chỉ áp dụng cho tay cầm. Dưới 100%, ngay cả khi đẩy hết cần, camera vẫn xoay chậm hơn.",
   "What this button presses while you play. Menus, the map and F10 stay normal. Prompts on screen still show the original buttons.": "Chức năng của nút này khi chơi. Menu, bản đồ và F10 vẫn hoạt động như cũ. Gợi ý trên màn hình vẫn hiển thị các nút gốc.",
+  "Fit to this PC": "Chỉnh cho máy này",
+  "Fit now": "Chỉnh ngay",
+  "Fitted: {0}": "Đã chỉnh: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "Card đồ họa này không chạy được trò chơi. Còn thiếu: {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "Trò chơi cần card NVIDIA RTX, AMD RX 6000 hoặc mới hơn.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "Một số phần hình ảnh có thể bị thiếu trên card này. Còn thiếu: {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "Bay 3 vòng qua thành phố, khoảng 10 phút, rồi chọn cài đặt hợp với bộ xử lý và card này. Đừng dùng máy trong lúc đó.",
+  "The rounds were not finished. Your settings are as before.": "Các vòng bay chưa hoàn tất. Cài đặt của bạn vẫn như trước.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "Sau đó 3 vòng đo hiệu năng sẽ chỉnh cài đặt cho máy này.",
 } satisfies Record<string, string>

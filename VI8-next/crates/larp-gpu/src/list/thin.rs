@@ -3197,9 +3197,10 @@ fn cap_16t() -> bool {
 fn threads_for(logical: usize, physical: usize, explicit: Option<usize>, cap_16t: bool) -> usize {
     if let Some(n) = explicit.filter(|&n| n != 0) {
         n.min(MOST_THREADS)
-    } else if logical <= 6 || (1..=4).contains(&physical) {
+    } else if logical <= 4 || (1..=4).contains(&physical) {
         2
     } else if logical <= 8 {
+        // VI8: also with six (upstream has 2 there).
         3
     } else if cap_16t && logical <= 16 {
         // @amazedturnip (#3633): leave room beside the 7-8 recording
@@ -5958,7 +5959,7 @@ mod scheduler_tests {
     #[test]
     fn frame_pool_sizing_honours_physical_cores_and_overrides() {
         for (logical, physical, expected, capped) in [
-            (6, 6, 2, 2), (8, 4, 2, 2), (8, 8, 3, 3), (10, 5, 5, 5), (12, 6, 6, 6),
+            (4, 4, 2, 2), (6, 6, 3, 3), (8, 4, 2, 2), (8, 8, 3, 3), (10, 5, 5, 5), (12, 6, 6, 6),
             (14, 7, 7, 6), (15, 0, 7, 6), (16, 8, 8, 6), (16, 4, 2, 2), (17, 0, 8, 8),
             (24, 12, 8, 8), (32, 16, 8, 8),
         ] {

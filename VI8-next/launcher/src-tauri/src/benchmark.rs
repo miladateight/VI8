@@ -107,12 +107,15 @@ pub struct Request {
     warmup: bool,
     uncapped: bool,
     variants: Vec<Variant>,
+    /// VI8: a round that fails does not end the series (the fitting to a PC: its first round makes what is not made yet).
+    #[serde(default)]
+    keep_going: bool,
 }
 
 impl Request {
     /// VI8: one round of `track` as the player has it set, without a warm-up (`VI8_BENCH`).
     pub fn one(track: &str) -> Self {
-        Self { track: track.to_owned(), repeats: 1, warmup: false, uncapped: false, variants: Vec::new() }
+        Self { track: track.to_owned(), repeats: 1, warmup: false, uncapped: false, variants: Vec::new(), keep_going: false }
     }
 }
 
@@ -624,6 +627,8 @@ fn supervise(mut command: Command, cancel: &CancellationToken) -> Result<()> {
         "Resuming VIrage: {}",
         std::io::Error::last_os_error()
     );
+    let mut sampler = false;
+    let mut tick = 0u32;
     loop {
         if cancel.is_cancelled() {
             drop(job);
@@ -634,8 +639,52 @@ fn supervise(mut command: Command, cancel: &CancellationToken) -> Result<()> {
             ensure!(status.success(), "VIrage failed ({status})");
             return Ok(());
         }
+        // (Every three seconds until it is there; the game itself takes longer to come up.)
+        tick += 1;
+        if !sampler && tick.is_multiple_of(20) {
+            sampler = raise_sampler(child.id());
+        }
         thread::sleep(Duration::from_millis(150));
     }
+}
+
+/// VI8: VIrage's load sampler, a PowerShell that the process `runner` or its child starts, gets no turn while the game fills
+/// every core of a small processor, and VIrage then ends the round. It alone goes before the game. Whether it was there.
+#[cfg(windows)]
+fn raise_sampler(runner: u32) -> bool {
+    use windows::Win32::System::{
+        Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+        },
+        Threading::{HIGH_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION, SetPriorityClass},
+    };
+    let mut all = Vec::new();
+    // SAFETY: the snapshot is ours and closed at the end; the entry has its own size.
+    unsafe {
+        let Ok(list) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return false };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(list, &mut entry);
+        while more.is_ok() {
+            let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            all.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..end])));
+            more = Process32NextW(list, &mut entry);
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(list);
+    }
+    let ours = |parent: u32| {
+        parent == runner || all.iter().any(|(id, above, name)| *id == parent && *above == runner && name.eq_ignore_ascii_case("virage.exe"))
+    };
+    let mut found = false;
+    for (id, _, _) in all.iter().filter(|(_, parent, name)| name.eq_ignore_ascii_case("powershell.exe") && ours(*parent)) {
+        // SAFETY: a handle of ours to that process, closed right after.
+        unsafe {
+            if let Ok(process) = OpenProcess(PROCESS_SET_INFORMATION, false, *id) {
+                found |= SetPriorityClass(process, HIGH_PRIORITY_CLASS).is_ok();
+                let _ = windows::Win32::Foundation::CloseHandle(process);
+            }
+        }
+    }
+    found
 }
 
 #[cfg(windows)]
@@ -816,7 +865,7 @@ pub fn run(
             };
             let flown = execute_run(runner, cancel, &dir, &mut meta);
             // VI8: a round that fails does not end a series of trials (its record says that it failed).
-            if std::env::var_os("VI8_SERIES").is_none() {
+            if !request.keep_going && std::env::var_os("VI8_SERIES").is_none() {
                 flown?;
             }
             if meta.warmup {

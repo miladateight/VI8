@@ -91,3 +91,16 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
   const pending = recommended.filter(pkg => pkg.status !== 'Verified')
   return { recommended, optional, pending, verified: recommended.length - pending.length }
 }
+
+/** "Intel(R) Core(TM) i5-9500 CPU @ 3.00GHz" as people say it. */
+export function shortCpu(name: string | null | undefined): string {
+  return (name ?? '')
+    .replace(/\((?:R|TM)\)/gi, '')
+    .replace(/^\d+th Gen\s+/i, '')
+    .replace(/\s+(?:CPU\s*)?@.*$/i, '')
+    .replace(/\s+(?:\w+-Core Processor|Processor|CPU)\b.*$/i, '')
+    .replace(/\s+(?:with|w\/) Radeon.*$/i, '')
+    .replace(/^Intel\s+(?:Core\s+)?|^AMD\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}

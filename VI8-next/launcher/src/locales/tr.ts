@@ -2255,4 +2255,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "Kontrolcü okunamadı. Düğmeleri oyun menüsünden değiştirin.",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "Omuz düğmeleriyle sapma (Kontroller) sapmayı L1/R1'e, ateşi Çarpı'ya ve silah çarkını Kare'ye koyar.",
   "Controller's own": "Kontrolcünün kendi rengi",
+  "Fit to this PC": "Bu PC’ye uyarla",
+  "Fit now": "Şimdi uyarla",
+  "Fitted: {0}": "Uyarlandı: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "Bu ekran kartı oyunu çalıştıramaz. Eksik olan: {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "Oyun için NVIDIA RTX, AMD RX 6000 veya daha yeni bir kart gerekir.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "Bu kartta görüntünün bazı bölümleri eksik olabilir. Eksik olan: {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "Şehrin üzerinde 3 tur uçar, yaklaşık 10 dakika sürer ve bu işlemciyle karta uyan ayarları seçer. Bu sırada PC’yi kullanma.",
+  "The rounds were not finished. Your settings are as before.": "Turlar tamamlanmadı. Ayarların eskisi gibi.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "Ardından 3 test turu ayarları bu PC’ye uyarlar.",
 } satisfies Record<string, string>

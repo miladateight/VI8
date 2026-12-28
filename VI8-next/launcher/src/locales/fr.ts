@@ -2484,4 +2484,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "La manette n’a pas pu être lue. Changez les boutons dans le menu du jeu.",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "Lacet avec les gâchettes supérieures (Commandes) met le lacet sur L1/R1, le tir sur Croix et la roue d’armes sur Carré.",
   "Controller's own": "Couleur de la manette",
+  "Fit to this PC": "Adapter à ce PC",
+  "Fit now": "Adapter maintenant",
+  "Fitted: {0}": "Adapté : {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "Cette carte graphique ne peut pas faire tourner le jeu. Il lui manque : {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "Le jeu demande une NVIDIA RTX, une AMD RX 6000 ou une carte plus récente.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "Des éléments de l’image peuvent manquer avec cette carte. Il lui manque : {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "Effectue 3 survols de la ville, environ 10 minutes, puis choisit les réglages adaptés à ce processeur et à cette carte. N’utilisez pas le PC pendant ce temps.",
+  "The rounds were not finished. Your settings are as before.": "Les passages n’ont pas été terminés. Vos réglages sont inchangés.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "Ensuite, 3 passages du benchmark adaptent les réglages à ce PC.",
 } satisfies Record<string, string>

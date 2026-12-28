@@ -1,16 +1,18 @@
 import { invoke } from '@tauri-apps/api/core'
 import {
   benchmarkHistory, deleteBenchmarkRun, openBenchmarkRun, saveBenchmarkReport, startBenchmark, stopBenchmark,
-  type BenchmarkOverview, type BenchmarkRun, type BenchmarkVariant,
+  type BenchmarkOverview, type BenchmarkRequest, type BenchmarkRun, type BenchmarkVariant,
 } from '../api/benchmark'
 import { backendText } from '../backend-text'
 import { confirmAction } from '../confirm'
 import { icons } from '../controls'
 import { flushPendingWrites } from '../flush'
-import { getLanguage, t } from '../i18n'
-import { el, formatChoiceLabel, isBusyProcess, resolutionOptions, tx } from '../render'
+import { applyPreset, presetUndo, type GraphicsPreset } from '../graphics-presets'
+import { getLanguage, listSeparator, t } from '../i18n'
+import { el, formatChoiceLabel, isBusyProcess, pcName, resolutionOptions, tx } from '../render'
 import { shadersReady } from '../preparation'
 import { state } from '../state'
+import { cardLacks, finalFit, firstFit, FIT_TRACK, fitVariants } from '../tune'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
 import virageIcon from '../assets/virage-icon.png'
@@ -76,6 +78,9 @@ const page = {
   report: undefined as { blob: Blob; canvas: HTMLCanvasElement } | undefined,
   exporting: false,
   reportError: '',
+  // VI8: the fitting to this PC (tune.ts).
+  fitting: false,
+  fitted: undefined as { edit: GraphicsPreset; undo: GraphicsPreset; fps: number } | undefined,
 }
 let timer: number | undefined
 
@@ -405,6 +410,30 @@ function renderHistory(): string {
   </section>`
 }
 
+/** VI8: this PC, what its card lacks, and the button that fits the settings to both. */
+function renderFit(busy: boolean, reason: string): string {
+  const { needed, wanted } = cardLacks(state.pc)
+  const { fitted } = page
+  const result = fitted && !page.fitting
+    ? [tx('Fitted: {0}', ['upscaler', 'upscaler_mode', 'texture_detail', 'frame_rate']
+      .map(key => formatChoiceLabel(fitted.edit.settings[key])).join(listSeparator())), `${number(fitted.fps)} FPS`].join(' · ')
+    : ''
+  return `<section class="card vi8-fit">
+    <div class="card-head">
+      <div><h2 class="card-title">${tx('Fit to this PC')}</h2><bdi class="setting-desc">${esc(pcName())}</bdi></div>
+      ${fitted && !busy ? `<button type="button" class="btn sm ghost" data-bench-fit-undo>${tx('Undo')}</button>` : ''}
+      <button type="button" class="btn sm primary" data-bench-fit${busy || reason || needed.length || state.hardwarePending ? ' disabled' : ''}>${icons.play}${tx('Fit now')}</button>
+    </div>
+    <div class="bench-body">
+      ${needed.length ? `<p class="bench-error" role="alert">${tx('This graphics card cannot run the game. It lacks: {0}.', needed.join(listSeparator()))}
+        ${tx('The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.')}</p>` : ''}
+      ${wanted.length ? `<p class="setting-desc">${tx('Parts of the picture may be missing on this card. It lacks: {0}.', wanted.join(listSeparator()))}</p>` : ''}
+      <p class="setting-desc">${tx('Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.')}</p>
+      ${result ? `<p role="status">${result}</p>` : ''}
+    </div>
+  </section>`
+}
+
 /** Why the benchmark cannot start, beside the options, with the fix when there is one. */
 function renderStatus(reason: string, busy: boolean): string {
   const blockedNote = reason && !busy
@@ -427,7 +456,7 @@ function renderBenchmark(): string {
        <button type="button" class="btn" data-bench-stop${page.stopping ? ' disabled' : ''}>${icons.stop}${tx('Stop')}</button>`
     : `<button type="button" class="btn primary" data-bench-start${reason ? ' disabled' : ''}>${icons.play}${tx('Start benchmark')}</button>`
   const status = renderStatus(reason, busy)
-  const options = renderOptions(busy) + renderVariants(busy)
+  const options = renderFit(busy, reason) + renderOptions(busy) + renderVariants(busy)
   const version = page.history.virageVersion
   const brand = version ? `VIrage ${esc(version)}` : 'VIrage'
   return `<div class="runtimes-stack bench-page">
@@ -445,6 +474,10 @@ function renderBenchmark(): string {
 
 async function start(): Promise<void> {
   if (active() || blocked()) return
+  await fly({ track: page.track, repeats: page.repeats, warmup: page.warmup, uncapped: page.uncapped, variants: page.variants })
+}
+
+async function fly(request: BenchmarkRequest): Promise<void> {
   page.pending = true
   page.stopping = false
   page.error = ''
@@ -452,19 +485,37 @@ async function start(): Promise<void> {
   try {
     await flushPendingWrites()
     if (page.stopping) return
-    await startBenchmark(state.config, {
-      track: page.track,
-      repeats: page.repeats,
-      warmup: page.warmup,
-      uncapped: page.uncapped,
-      variants: page.variants,
-    })
+    await startBenchmark(state.config, request)
   } catch (reason) {
     page.error = String(reason)
   } finally {
     page.pending = false
     await refresh()
   }
+}
+
+/** VI8: sets what suits the card, flies the three rounds and keeps what they show. */
+export async function fitThisPc(): Promise<void> {
+  if (page.historyCacheDir !== state.config.paths.cacheDir) await refresh()
+  if (active() || blocked() || state.hardwarePending || cardLacks(state.pc).needed.length) return
+  const first = firstFit(state.hardware, state.config)
+  const undo = presetUndo({ launch: {}, settings: { ...first.settings, frame_rate: '' } })
+  const before = page.history.runs[0]?.batch
+  page.fitting = true
+  page.fitted = undefined
+  applyPreset(first)
+  await fly({ track: FIT_TRACK, repeats: 1, warmup: false, uncapped: true, variants: fitVariants(first), keepGoing: true })
+  const batch = page.history.runs[0]?.batch
+  const fit = batch === before ? undefined : finalFit(first, page.history.runs.filter(run => run.batch === batch))
+  page.fitting = false
+  if (fit) {
+    applyPreset(fit.edit, 'Fit to this PC')
+    page.fitted = { ...fit, undo }
+  } else {
+    applyPreset(undo)
+    page.error ||= t('The rounds were not finished. Your settings are as before.')
+  }
+  redraw()
 }
 
 async function generate(): Promise<void> {
@@ -571,7 +622,12 @@ function onClick(event: Event): void {
   if (!target || target.disabled) return
   const data = target.dataset
   if ('benchStart' in data) void start()
-  else if ('benchStop' in data) {
+  else if ('benchFit' in data) void fitThisPc()
+  else if ('benchFitUndo' in data) {
+    if (page.fitted) applyPreset(page.fitted.undo, 'Undo')
+    page.fitted = undefined
+    redraw()
+  } else if ('benchStop' in data) {
     page.stopping = true
     redraw()
     stopBenchmark().catch(reason => {

@@ -1,0 +1,71 @@
+import assert from 'node:assert/strict'
+import { registerHooks } from 'node:module'
+import test from 'node:test'
+
+// Resolve the extensionless imports that Vite normally handles.
+registerHooks({
+  resolve(specifier, context, next) {
+    return next(specifier.startsWith('.') && !/\.(ts|json)$/.test(specifier) ? specifier + '.ts' : specifier, context)
+  },
+})
+const { cardLacks, finalFit, firstFit, fitVariants } = await import('../src/tune.ts')
+const { shortCpu } = await import('../src/runtimePlan.ts')
+
+const GB = 2 ** 30
+const config = { launch: { console: 'series-s', resolution: 'default', ultrawide: false, dlssInt8: 'off', dlssPreset: 'default', rrPreset: 'default' }, paths: {} }
+const card = (gpu, vendorId, arch, gb) => ({ gpu, vendorId, arch, vramBytes: gb * GB, displayWidth: 1920, displayHeight: 1080, logicalCores: 6, os: 'Windows 11' })
+const rounds = (light, sharp) => [[0, 5], [1, light], [2, sharp]].map(([variant, fps_mean]) => ({ variant, warmup: false, status: 'complete', summary: { fps_mean } }))
+
+test('processors are named as people name them', () => {
+  for (const [full, short] of [
+    ['Intel(R) Core(TM) i5-9500 CPU @ 3.00GHz', 'i5-9500'],
+    ['12th Gen Intel(R) Core(TM) i7-12700K', 'i7-12700K'],
+    ['Intel(R) Core(TM) Ultra 7 265K', 'Ultra 7 265K'],
+    ['AMD Ryzen 5 5600X 6-Core Processor', 'Ryzen 5 5600X'],
+    ['AMD Ryzen 7 7840HS w/ Radeon 780M Graphics', 'Ryzen 7 7840HS'],
+    ['AMD Ryzen 5 5600G with Radeon Graphics', 'Ryzen 5 5600G'],
+    ['AMD FX(tm)-8350 Eight-Core Processor', 'FX-8350'],
+    [null, ''],
+  ]) assert.equal(shortCpu(full), short)
+})
+
+test('the first fit follows the maker of the card and its memory', () => {
+  const rtx = firstFit(card('NVIDIA GeForce RTX 3070', 0x10de, 'ampere', 8), config).settings
+  assert.deepEqual([rtx.upscaler, rtx.upscaler_mode, rtx.texture_detail], ['dlss', 'native', 'full'])
+  const small = firstFit(card('NVIDIA GeForce RTX 4050 Laptop GPU', 0x10de, 'ada', 6), config).settings
+  assert.equal(small.upscaler, 'dlss')
+  assert.notEqual(small.texture_detail, 'full')
+  const amd = firstFit(card('AMD Radeon RX 6700 XT', 0x1002, 'rdna2', 12), config).settings
+  assert.deepEqual([amd.upscaler, amd.upscaler_mode, amd.texture_detail], ['fsr', 'quality', 'full'])
+  // Crowds, traffic and draw distance stay as the player has them.
+  for (const settings of [rtx, small, amd]) assert.ok(!Object.keys(settings).some(key => /density|draw_scale/.test(key)))
+})
+
+test('the rounds tell a slow processor from a slow card', () => {
+  const native = firstFit(card('NVIDIA GeForce RTX 3070', 0x10de, 'ampere', 8), config)
+  assert.deepEqual(fitVariants(native).map(v => v.upscalerMode), ['performance', 'native'])
+  const fit = (light, sharp, first = native) => finalFit(first, rounds(light, sharp)).edit.settings
+  // The processor: less work for the card does not help.
+  assert.deepEqual([fit(23, 22.5).upscaler_mode, fit(23, 22.5).frame_rate], ['native', '40'])
+  assert.equal(fit(22, 23).upscaler_mode, 'native', 'noise')
+  // The card, more and more of it.
+  assert.equal(fit(40, 30).upscaler_mode, 'quality')
+  assert.equal(fit(50, 20).upscaler_mode, 'performance')
+  // Enough is enough.
+  assert.deepEqual([fit(110, 62).upscaler_mode, fit(110, 62).frame_rate], ['native', '60'])
+  assert.equal(fit(15, 15).frame_rate, '30')
+  // A card that starts at quality never gets sharper.
+  const quality = firstFit(card('AMD Radeon RX 6700 XT', 0x1002, 'rdna2', 12), config)
+  assert.equal(fit(30, 30, quality).upscaler_mode, 'quality')
+})
+
+test('nothing is decided without both rounds', () => {
+  const first = firstFit(card('NVIDIA GeForce RTX 3070', 0x10de, 'ampere', 8), config)
+  assert.equal(finalFit(first, rounds(30, 30).slice(0, 2)), undefined)
+  assert.equal(finalFit(first, rounds(30, 30).map(run => ({ ...run, status: 'cancelled' }))), undefined)
+})
+
+test('what a card lacks is split by what the game cannot run without', () => {
+  assert.deepEqual(cardLacks({ missing: ['wave32', 'mesh', 'rt'] }), { needed: ['Wave32'], wanted: ['Mesh Shaders', 'Ray Tracing'] })
+  for (const facts of [undefined, { missing: null }, { missing: [] }]) assert.deepEqual(cardLacks(facts), { needed: [], wanted: [] })
+})

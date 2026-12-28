@@ -3,11 +3,12 @@ import type { ImportResult } from '../api/saves'
 import { backendText } from '../backend-text'
 import { icons } from '../controls'
 import { renderNoticeActions, setNotice } from '../feedback'
-import { t } from '../i18n'
+import { listSeparator, t } from '../i18n'
 import { saveConfig } from '../persistence'
 import { shadersReady } from '../preparation'
 import { el, isBusyProcess, tx } from '../render'
 import { state } from '../state'
+import { cardLacks } from '../tune'
 import { esc } from '../ui'
 import { views } from '../views'
 import { refineFailureNotice } from './logs'
@@ -186,7 +187,7 @@ function shaderStep(): string {
     state.pathStates.larpExe.state === 'ok' && state.pathStates.dataDir.state === 'ok'
   const process = state.process?.kind === 'shaders' ? state.process : undefined
   const prepared = shadersReady()
-  let detail = `<small>${tx('Recommended to reduce stutter in new areas.')}</small>`
+  let detail = `<small>${tx('Recommended to reduce stutter in new areas.')} ${tx('Then 3 rounds of the benchmark fit the settings to this PC.')}</small>`
   if (process?.active) {
     const message = current ? tx('Preparation continues after setup.')
       : tx('Wait for shader preparation to finish before changing paths or importing saves.')
@@ -212,7 +213,10 @@ function shaderStep(): string {
 function pcNote(): string {
   const optional = state.setupChecks.filter(check => !state.boot?.platform?.requiredChecks?.includes(check.id))
   const issue = optional.find(check => check.status === 'bad') ?? optional.find(check => check.status === 'warn')
-  return `<div class="setup-pc-note" role="note">
+  const { needed } = cardLacks(state.pc)
+  const lacks = needed.length ? `<div class="setup-extra-issue"><small class="bad" role="alert">${tx('This graphics card cannot run the game. It lacks: {0}.', needed.join(listSeparator()))}
+    ${tx('The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.')}</small></div>` : ''
+  return `${lacks}<div class="setup-pc-note" role="note">
     ${icons.setup}
     <span>${issue ? tx('{0} · Review later in System.', t(issue.title)) : tx('PC recommendations are optional.')}</span>
     <button type="button" class="btn sm" id="review-pc" data-tab="System">${tx('Review')}</button>
@@ -233,7 +237,7 @@ export function renderFirstRunSetup(): string {
   </section>`
 }
 
-async function finishSetup(): Promise<void> {
+export async function finishSetup(): Promise<void> {
   if (!state.firstRunPending || finishing || !firstRunReady()) return
   finishing = true
   views.updateChrome()

@@ -4,7 +4,7 @@ import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import { flushPendingWrites } from './pages/settings'
-import { el, formatBytes, isBusyProcess, tx } from './render'
+import { el, formatBytes, isBusyProcess, pcName, tx } from './render'
 import { state } from './state'
 import { type UpdateInfo } from './types'
 import { esc } from './ui'
@@ -38,7 +38,7 @@ function updateMenu(): string {
     <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('VODKA update')}">
       <p>${tx('Installed v{0}', state.boot.appVersion)}</p>
       ${state.boot.platform?.updateMode === 'manual' ? `
-      <p dir="ltr">Made on this PC from VODKA 0.9.2 (GPL-3.0-or-later). It is not updated from the web.</p>` : `
+      <p dir="ltr">VI8, a fork of VODKA 0.9.2 (GPL-3.0-or-later). New versions are on its releases page.</p>` : `
       <button type="button" data-action="review-update" id="menu-update" hidden></button>
       <button type="button" data-action="check-update" id="menu-check">${icons.refresh}${tx('Check for updates')}</button>
       <button type="button" data-action="previous-versions" id="menu-versions">${icons.revert}${tx('Other versions')}</button>
@@ -73,7 +73,7 @@ function drawUpdateUi(): void {
     rail.disabled = state.updateInstalling
     rail.classList.toggle('has-update', !!available && !state.updateInstalling)
     const label = state.updateInstalling ? t('Updating…') : state.updateChecking ? t('Checking…')
-      : available ? t('Update v{0}', available.latestVersion) : state.boot.platform?.updateMode === 'manual' ? 'i5-9500 · RTX 3070' : t('Check for updates')
+      : available ? t('Update v{0}', available.latestVersion) : state.boot.platform?.updateMode === 'manual' ? pcName() : t('Check for updates')
     rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>`
     rail.title = `VODKA v${version} · ${label}`
     rail.setAttribute('aria-label', rail.title)

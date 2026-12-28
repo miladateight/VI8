@@ -1,0 +1,75 @@
+// VI8: fits the settings to the PC the launcher runs on. The card and its memory give the first choice; three rounds of the
+// benchmark then show whether the card or the processor holds the game back, and so how sharp the picture can be
+// and which frame rate the PC can hold.
+import type { BenchmarkRun, BenchmarkVariant } from './api/benchmark'
+import { evaluateConfigFit } from './budget'
+import { allowsNative } from './controls'
+import type { GraphicsPreset } from './graphics-presets'
+import { vendor } from './runtimePlan'
+import type { Config, Hardware, PcFacts, Values } from './types'
+
+/** The heaviest place, and the one where the processor counts most. */
+export const FIT_TRACK = 'vice-city-downtown-1'
+// The share of the output's pixels that each mode draws, sharpest first.
+const MODES: [string, number][] = [['native', 1], ['quality', 4 / 9], ['balanced', 0.336], ['performance', 0.25]]
+// A sharper picture may cost this much of the speed.
+const FREE = 0.9
+
+const NEEDED: Record<string, string> = {
+  d3d12: 'DirectX 12', sm66: 'Shader Model 6.6', barriers: 'Enhanced Barriers', wave32: 'Wave32', binding: 'Resource Binding Tier 3',
+}
+const WANTED: Record<string, string> = { mesh: 'Mesh Shaders', rt: 'Ray Tracing' }
+
+/** What the card lacks: without `needed` the game does not run, without `wanted` parts of the picture are missing. */
+export function cardLacks(facts: PcFacts | undefined): { needed: string[]; wanted: string[] } {
+  const names = (list: Record<string, string>) => (facts?.missing ?? []).flatMap(id => list[id] ?? [])
+  return { needed: names(NEEDED), wanted: names(WANTED) }
+}
+
+/** The settings the rounds start from: no generated frames, even pacing, and textures no larger than the card's memory holds. */
+export function firstFit(hardware: Hardware | undefined, config: Config): GraphicsPreset {
+  const nvidia = vendor(hardware) === 'nvidia'
+  const upscaler = nvidia ? 'dlss' : 'fsr'
+  const { console: profile, resolution, ultrawide } = config.launch
+  const settings: Values = {
+    upscaler,
+    upscaler_mode: allowsNative(profile, resolution, upscaler, nvidia, hardware, ultrawide) ? 'native' : 'quality',
+    texture_detail: 'full',
+    frame_generation: 'default',
+    frame_pacing: 'on',
+  }
+  const over = () => evaluateConfigFit(hardware, config, settings, undefined).verdict === 'over'
+  for (const detail of ['1 level down', '2 levels down']) if (over()) settings.texture_detail = detail
+  if (over()) settings.upscaler_mode = 'quality'
+  return { launch: {}, settings }
+}
+
+/**
+ * The rounds after the first. That one also makes what a new PC has not made yet, so it does not count: the second asks
+ * the card for the least and the third for the most.
+ */
+export function fitVariants(first: GraphicsPreset): BenchmarkVariant[] {
+  return ['performance', first.settings.upscaler_mode].map(upscalerMode => ({
+    resolution: 'current', profile: 'current', upscaler: 'current', textureDetail: 'current', upscalerMode,
+  }))
+}
+
+/** The sharpest mode that is about as fast as the fastest, and a cap the PC can reach; none unless both rounds went through. */
+export function finalFit(first: GraphicsPreset, runs: BenchmarkRun[]): { edit: GraphicsPreset; fps: number } | undefined {
+  const ms = (variant: number) => {
+    const fps = runs.find(run => run.variant === variant && !run.warmup && run.status === 'complete')?.summary?.fps_mean
+    return fps ? 1000 / fps : 0
+  }
+  const [light, sharp] = [ms(1), ms(2)]
+  if (!light || !sharp) return undefined
+  const modes = MODES.slice(MODES.findIndex(([mode]) => mode === first.settings.upscaler_mode))
+  const most = modes[0][1]
+  // Between the two rounds the card's time follows the pixels.
+  const time = (pixels: number) => light + Math.max(0, sharp - light) * (pixels - 0.25) / (most - 0.25)
+  const enough = Math.max(light, 1000 / 60) / FREE
+  const [mode, pixels] = modes.find(([, pixels]) => time(pixels) <= enough) ?? modes[modes.length - 1]
+  const fps = 1000 / time(pixels)
+  // Elsewhere the game runs up to half as fast again as in this place.
+  const cap = ['30', '40', '60'].find(value => Number(value) >= fps * 1.5) ?? '60'
+  return { edit: { launch: {}, settings: { ...first.settings, upscaler_mode: mode, frame_rate: cap } }, fps }
+}

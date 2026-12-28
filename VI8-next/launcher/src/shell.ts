@@ -59,6 +59,7 @@ import {
   el,
   isBusyProcess,
   larpRootDir,
+  pcName,
   replaceContent,
   selectedRuntimes,
   tx,
@@ -205,6 +206,11 @@ function updateSystemBadge(): void {
 }
 
 function updateChrome(): void {
+  const tag = el('vi8-tag')
+  if (tag) {
+    const { displayHeight } = state.hardware ?? {}
+    tag.innerHTML = `Leonida${displayHeight ? `, ${displayHeight}p` : ''}<small>${esc(pcName())}</small>`
+  }
   const profileSelect = el<HTMLSelectElement>('play-profile')
   const profileControls = el<HTMLFieldSetElement>('profile-controls')
   if (profileSelect) profileSelect.disabled = profileEditBlocked()
@@ -1040,7 +1046,7 @@ function mountShell(): void {
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>
-        <div class="vi8-tag" dir="ltr" data-tauri-drag-region>Leonida, 1080p<small>i5-9500 · RTX 3070</small></div>
+        <div class="vi8-tag" id="vi8-tag" dir="ltr" data-tauri-drag-region></div>
       </header>
       <div id="section-tabs" class="tabs" hidden></div>
       <main class="canvas" id="canvas">

@@ -87,9 +87,11 @@ unsafe extern "system" {
     fn AdjustTokenPrivileges(
         token: HANDLE, disable_all: i32, new: *const [u32; 4], length: u32, before: *mut c_void, returned: *mut u32,
     ) -> i32;
+    fn GetPhysicallyInstalledSystemMemory(kilobytes: *mut u64) -> i32;
 }
 
-/// Turns on the right to large pages, if the account has it.
+/// Turns on the right to large pages, if the account has it and the PC 32 GB: such pages are never paged out, and with less
+/// memory the title and the system need the room more.
 pub fn may_use_large_pages() -> bool {
     static MAY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MAY.get_or_init(|| {
@@ -97,6 +99,11 @@ pub fn may_use_large_pages() -> bool {
         const ENABLED: u32 = 2;
         let name: Vec<u16> = "SeLockMemoryPrivilege\0".encode_utf16().collect();
         let (mut token, mut luid) = (std::ptr::null_mut(), [0u32; 2]);
+        let mut installed = 0;
+        // SAFETY: writes the one number it is given.
+        if unsafe { GetPhysicallyInstalledSystemMemory(&mut installed) } == 0 || installed >> 20 < 28 {
+            return false;
+        }
         // SAFETY: this process's token; every pointer is to a live local of the size the call takes
         // (TOKEN_PRIVILEGES with one entry is four dwords).
         unsafe {

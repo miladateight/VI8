@@ -52,6 +52,8 @@ export interface BenchmarkRequest {
   warmup: boolean
   uncapped: boolean
   variants: BenchmarkVariant[]
+  /** VI8: a failed round does not end the series. */
+  keepGoing?: boolean
 }
 
 export const benchmarkHistory = (cacheDir: string) => invoke<BenchmarkOverview>('benchmark_history', { cacheDir })

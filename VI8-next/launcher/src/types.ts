@@ -215,6 +215,14 @@ export interface Hardware {
   os: string
 }
 
+/** What `pc_facts` tells beside `hardware_info`. */
+export interface PcFacts {
+  cpu: string | null
+  threads: number
+  ramGb: number
+  missing: string[] | null
+}
+
 export interface ProcessStatus {
   kind: ProcessKind
   active: boolean

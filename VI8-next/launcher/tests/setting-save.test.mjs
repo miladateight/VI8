@@ -130,7 +130,12 @@ function detecting(tab, saved) {
   const probe = Promise.withResolvers()
   Object.assign(app, {
     tab, probe, config: { paths: { dataDir: 'A' }, launch: {} }, savingCount: 0,
-    invoke(command) { assert.equal(command, 'hardware_info'); return probe.promise },
+    invoke(command) {
+      if (command === 'pc_facts') return Promise.resolve({ cpu: 'Test CPU', threads: 6, ramGb: 32, missing: [] })
+      assert.equal(command, 'hardware_info')
+      return probe.promise
+    },
+    drawUpdateUi() {}, renderPane() {},
     refreshDisplays: async () => {}, updateChrome() {}, updateFactsBar() {}, el() {},
     updateQuickGraphics() { app.drawSettingsTabContent() },
     drawSettingsTabContent() { app.html = app.renderTitleSettingRow(app.definitions.get('frame_generator')) + app.renderTitleSettingRow(app.definitions.get('frame_generation')) },

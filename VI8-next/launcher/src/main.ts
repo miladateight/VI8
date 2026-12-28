@@ -7,7 +7,8 @@ import { dropdownTarget, installDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
-import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
+import { fitThisPc } from './pages/benchmark'
+import { finishSetup, firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
 import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
 import {
   commitCapturedKey,
@@ -61,7 +62,7 @@ import { applyConsoleProfile, applyPreset, smartFrameGeneration } from './graphi
 import { clearTrimUndo } from './vram-fit'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp, shaderFolderIssue } from './render'
-import { beginPreparation, finishPreparation } from './preparation'
+import { beginPreparation, finishPreparation, shadersReady } from './preparation'
 import { applyUiScale, writeUiScale } from './scale'
 import {
   app,
@@ -95,6 +96,7 @@ import {
   type LaunchOptions,
   type LogFilter,
   type Paths,
+  type PcFacts,
   type PresetId,
   type ProcessKind,
   type RuntimeProgress,
@@ -563,6 +565,9 @@ async function refreshSetup(): Promise<void> {
   await Promise.all([checks, refreshSaveSources().then(redraw)])
 }
 
+// VI8: a new PC has not found its settings yet.
+let unfitted = true
+
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
@@ -595,6 +600,15 @@ function handleProcessStatus(payload: DiagnosticStatus): void {
   if (state.firstRunPending && wasActive !== state.process.active) firstRunProcessChanged()
   updateChrome()
   if (autoPlay) void launchProcess('play')
+  // VI8: with the shaders ready, a new PC finds its own settings.
+  else if (wasActive && !state.process.active && state.process.kind === 'shaders' && state.boot.firstRun && unfitted && shadersReady()) {
+    unfitted = false
+    void finishSetup().then(() => {
+      if (state.firstRunPending) return
+      selectTab('Benchmark')
+      return fitThisPc()
+    })
+  }
 }
 
 async function main(): Promise<void> {
@@ -673,16 +687,21 @@ async function main(): Promise<void> {
 
 async function detectHardware(): Promise<void> {
   try {
-    state.hardware = await invoke<Hardware>('hardware_info')
+    ;[state.hardware, state.pc] = await Promise.all([
+      invoke<Hardware>('hardware_info'),
+      invoke<PcFacts>('pc_facts', { larpExe: state.config.paths.larpExe }).catch(() => undefined),
+    ])
     await refreshDisplays()
   } finally {
     state.hardwarePending = false
+    drawUpdateUi()
     if (state.tab === 'Play') {
+      if (state.firstRunPending) renderPane()
       updateFactsBar()
       updateQuickGraphics()
     } else if (state.tab === 'Settings') {
       drawSettingsTabContent()
-    } else if (state.tab === 'System') renderPane()
+    } else if (state.tab === 'System' || state.tab === 'Benchmark') renderPane()
     updateChrome()
     const meta = el('topbar-meta')
     if (meta && state.tab === 'Play') meta.textContent = getTopbarSubtitle()

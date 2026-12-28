@@ -2255,4 +2255,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "تعذرت قراءة وحدة التحكم. غيّر الأزرار من قائمة اللعبة بدلًا من ذلك.",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "انعراج الطائرة بأزرار الكتف (عناصر التحكم) يضع الانعراج على L1/R1 وإطلاق النار على Cross وعجلة الأسلحة على Square.",
   "Controller's own": "لون وحدة التحكم",
+  "Fit to this PC": "الملاءمة مع هذا الحاسوب",
+  "Fit now": "لائم الآن",
+  "Fitted: {0}": "تمت الملاءمة: {0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "لا تستطيع بطاقة الرسوميات هذه تشغيل اللعبة. ينقصها: {0}.",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "تحتاج اللعبة إلى بطاقة NVIDIA RTX أو AMD RX 6000 أو أحدث.",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "قد تغيب أجزاء من الصورة على هذه البطاقة. ينقصها: {0}.",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "يحلّق 3 جولات فوق المدينة، نحو 10 دقائق، ثم يختار الإعدادات المناسبة لهذا المعالج وهذه البطاقة. لا تستخدم الحاسوب أثناء ذلك.",
+  "The rounds were not finished. Your settings are as before.": "لم تكتمل الجولات. إعداداتك كما كانت.",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "بعد ذلك تلائم 3 جولات من اختبار الأداء الإعدادات مع هذا الحاسوب.",
 } satisfies Record<string, string>

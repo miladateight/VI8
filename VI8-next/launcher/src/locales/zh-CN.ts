@@ -2444,4 +2444,13 @@ export default {
   "The controller could not be read. Change buttons in the game menu instead.": "无法读取手柄。请在游戏菜单中更改按键。",
   "Aircraft bumper yaw (Controls) puts yaw on L1/R1, fire on Cross and the weapon wheel on Square.": "肩键控制飞行器偏航（操作设置）会把偏航放在 L1/R1，开火放在 × 键，武器轮盘放在 □ 键。",
   "Controller's own": "手柄自身颜色",
+  "Fit to this PC": "适配这台电脑",
+  "Fit now": "立即适配",
+  "Fitted: {0}": "已适配：{0}",
+  "This graphics card cannot run the game. It lacks: {0}.": "此显卡无法运行游戏。缺少：{0}。",
+  "The game needs an NVIDIA RTX, an AMD RX 6000 or a newer card.": "游戏需要 NVIDIA RTX、AMD RX 6000 或更新的显卡。",
+  "Parts of the picture may be missing on this card. It lacks: {0}.": "此显卡上画面的部分内容可能缺失。缺少：{0}。",
+  "Flies 3 rounds over the city, about 10 minutes, and picks the settings that suit this processor and card. Leave the PC alone meanwhile.": "在城市上空飞行 3 圈（约 10 分钟），然后选择适合此处理器和显卡的设置。期间请不要使用电脑。",
+  "The rounds were not finished. Your settings are as before.": "测试未完成。你的设置保持不变。",
+  "Then 3 rounds of the benchmark fit the settings to this PC.": "之后进行 3 轮基准测试，让设置适配这台电脑。",
 } satisfies Record<string, string>
