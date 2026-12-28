@@ -536,7 +536,7 @@ export async function fitThisPc(): Promise<void> {
   }
   await fly({ track: FIT_TRACK, repeats: 1, warmup: false, uncapped: false, variants: fitVariants(first), keepGoing: true })
   const batch = page.history.runs[0]?.batch
-  const fit = batch === earlier ? undefined : finalFit(first, page.history.runs.filter(run => run.batch === batch))
+  const fit = batch === earlier ? undefined : finalFit(first, page.history.runs.filter(run => run.batch === batch), state.hardware?.vramBytes ?? 0)
   page.fitting = false
   if (fit) {
     applyPreset(fit.edit, 'Fit to this PC')

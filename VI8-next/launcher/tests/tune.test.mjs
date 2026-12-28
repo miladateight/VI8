@@ -55,6 +55,9 @@ test('the rounds tell a slow processor from a slow card', () => {
   // The card, more and more of it.
   assert.equal(fit(40, 30).upscaler_mode, 'quality')
   assert.equal(fit(50, 20).upscaler_mode, 'performance')
+  // How much is drawn follows the card: less on one that cannot follow, more on one that waits and has the memory.
+  const drawn = (light, sharp, gb) => finalFit(native, rounds(light, sharp), gb * GB).edit.settings.directional_shadow_quality
+  assert.deepEqual([drawn(50, 20, 8), drawn(23, 23, 12), drawn(23, 23, 8), drawn(40, 30, 12)], ['low', 'high', undefined, undefined])
   // Enough is enough.
   assert.deepEqual([fit(110, 62).upscaler_mode, fit(110, 62).frame_rate], ['native', '60'])
   assert.equal(fit(15, 15).frame_rate, '30')

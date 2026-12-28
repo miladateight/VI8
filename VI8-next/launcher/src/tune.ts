@@ -62,8 +62,19 @@ export function fitVariants(first: GraphicsPreset): BenchmarkVariant[] {
   }))
 }
 
+/** What the title draws by its own measure is left alone, but on a card that cannot follow or has much to spare. */
+const LIGHT: Values = {
+  directional_shadow_quality: 'low', local_shadow_quality: 'low', shadow_alpha_shadow_quality: 'low', reflection_quality: 'low',
+  volumetrics_quality: 'low', tessellation: 'low', particle_quality: 'low',
+}
+const RICH: Values = {
+  directional_shadow_quality: 'high', local_shadow_quality: 'high', reflection_quality: 'high', lighting_quality: 'high',
+  tessellation: 'high', particle_quality: 'high',
+}
+const RICH_VRAM = 10 * 2 ** 30
+
 /** The sharpest mode that is about as fast as the fastest, and a cap the PC can reach; none unless both rounds were flown. */
-export function finalFit(first: GraphicsPreset, runs: BenchmarkRun[]): { edit: GraphicsPreset; fps: number } | undefined {
+export function finalFit(first: GraphicsPreset, runs: BenchmarkRun[], vram = 0): { edit: GraphicsPreset; fps: number } | undefined {
   const ms = (variant: number) => {
     const flown = runs.filter(run => run.variant === variant && !run.warmup)
     const fps = flown.find(run => run.status === 'complete')?.summary?.fps_mean ?? flown.find(run => run.partialFps)?.partialFps
@@ -87,5 +98,8 @@ export function finalFit(first: GraphicsPreset, runs: BenchmarkRun[]): { edit: G
     draw_scale: reach >= 50 ? '100%' : reach >= 40 ? '90%' : reach >= 30 ? '80%' : '70%',
   }
   if (reach < 18) settings.crowd_density = settings.traffic_density = '75%'
+  // The round with the most pixels is as fast as the one with the least: the card waits. Or it is slow even with the least.
+  if (sharp <= light * 1.05 && first.settings.upscaler_mode === 'native' && vram >= RICH_VRAM) Object.assign(settings, RICH)
+  else if (mode === 'performance' && sharp > light * 1.3) Object.assign(settings, LIGHT)
   return { edit: { launch: {}, settings }, fps }
 }
