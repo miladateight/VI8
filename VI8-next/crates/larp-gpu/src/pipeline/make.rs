@@ -1015,51 +1015,6 @@ pub(crate) fn peek(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.drawn.get().or_else(|| p.made.get()).and_then(Option::as_ref)
 }
 
-/// VI8: has the processor fetch what binding these pipelines will read, while it works on something else.
-///
-/// Each draw of a city binds another of thousands of pipelines, and what a bind reads of one (some thirty cache
-/// lines, five pointers deep) is seldom in the caches: a translator waited for memory at each step. Here all the
-/// pipelines of a chunk take each step together, so their waits lie over one another. Only hints: nothing is
-/// changed, asked for or made, and a pipeline that is not made yet is passed over.
-///
-/// `these` are pipelines the title's list holds, as `super::bound` takes them, none null.
-#[cfg(target_arch = "x86_64")]
-pub(crate) fn fetch_ahead(these: &[crate::object::This]) {
-    #[inline(always)]
-    fn fetch<T: ?Sized>(what: &T) {
-        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-        let (from, bytes) = (std::ptr::from_ref(what).cast::<i8>(), size_of_val(what).min(512));
-        for at in (0..bytes).step_by(64) {
-            // SAFETY: inside a live value; a hint reads nothing by itself.
-            unsafe { _mm_prefetch::<_MM_HINT_T0>(from.add(at)) };
-        }
-    }
-    for &this in these {
-        fetch(&super::pipeline(this).host);
-    }
-    for &this in these {
-        fetch(&*super::pipeline(this).host);
-    }
-    let made: smallvec::SmallVec<[&HostPipeline; 16]> =
-        these.iter().filter_map(|&this| peek(&super::pipeline(this).host)).inspect(|p| fetch(*p)).collect();
-    for p in &made {
-        p.stages.iter().for_each(fetch);
-    }
-    for stage in made.iter().flat_map(|p| p.stages.iter()) {
-        fetch(&*stage.plan);
-        fetch(&stage.shader.compile_started);
-        fetch(&stage.promoted_cbvs[..]);
-        fetch(&stage.promoted_srvs[..]);
-        fetch(&stage.promoted_table_srvs[..]);
-    }
-    for stage in made.iter().flat_map(|p| p.stages.iter()) {
-        fetch(&stage.plan.tables[..]);
-        if let Some(Some(t)) = stage.shader.compile_started.translation.get() {
-            fetch(&t.stores);
-        }
-    }
-}
-
 /// Where the quad mask variant of a title pipeline stands
 /// (`super::quad_pipeline`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

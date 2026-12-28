@@ -12,7 +12,7 @@ $settings = [ordered]@{
     # Same as Final.
     hdr = 'off'; frame_rate = '30'; upscaler = 'dlss'
     upscaler_sharpening = '0.2'; upscaler_sharpener = 'cas'
-    frame_generation = '2x'; frame_generator = 'dlss'; reflex = 'boost'; frame_pacing = 'off'
+    frame_generation = 'off'; frame_generator = 'dlss'; reflex = 'boost'; frame_pacing = 'on'
     first_person = 'off'; first_person_key = 'f7'; panel_key = 'f11'; perf_alerts = 'auto'
     motion_blur = 'on'; aim_vignette = 'on'; dark_edges = 'on'; depth_of_field = 'on'; vignette = 'on'; heat_haze = 'on'
     texture_detail = 'full'; texture_sharpness = 'sharp'; anisotropic_filtering = 'on'; full_reflections = 'on'
@@ -23,7 +23,7 @@ $settings = [ordered]@{
     directional_shadow_quality = 'medium'; local_shadow_quality = 'low'; shadow_alpha_shadow_quality = 'low'
     particle_quality = 'medium'
     # Less VRAM (Final: native).
-    upscaler_mode = 'ultra quality'
+    upscaler_mode = 'native'
 }
 $config = Get-Content -LiteralPath $own -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($config.activeProfile -eq 'Final Smooth') { throw 'Final Smooth is active. Pick another profile first.' }

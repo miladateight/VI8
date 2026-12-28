@@ -109,6 +109,13 @@ pub struct Request {
     variants: Vec<Variant>,
 }
 
+impl Request {
+    /// VI8: one round of `track` as the player has it set, without a warm-up (`VI8_BENCH`).
+    pub fn one(track: &str) -> Self {
+        Self { track: track.to_owned(), repeats: 1, warmup: false, uncapped: false, variants: Vec::new() }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Variant {

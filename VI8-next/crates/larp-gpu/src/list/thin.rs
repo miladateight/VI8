@@ -5163,37 +5163,11 @@ fn at_slice<T>(w: &[u64], from: usize, count: usize) -> &[T] {
     unsafe { std::slice::from_raw_parts(w[from..].as_ptr().cast::<T>(), count) }
 }
 
-/// VI8 (`VI8_OFF=fetch-ahead` takes it back): fetches what the calls of `stream` will read elsewhere: their
-/// pipelines (`crate::pipeline::headroom::fetch_ahead`) and the records of their tables, which another processor wrote.
-#[cfg(target_arch = "x86_64")]
-fn fetch_ahead(stream: &[u64]) {
-    use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
-    let mut pipelines: smallvec::SmallVec<[This; 16]> = smallvec::SmallVec::new();
-    for (op, w) in commands(stream) {
-        if op == plain_op::SET_PIPELINE {
-            let pipeline = word(w, 0) as This;
-            if !pipeline.is_null() && pipelines.len() < pipelines.inline_size() && !pipelines.contains(&pipeline) {
-                pipelines.push(pipeline);
-            }
-        } else if op == TABLE {
-            for line in 0..4 {
-                // SAFETY: a hint, which reads nothing by itself and faults nowhere.
-                unsafe { _mm_prefetch::<_MM_HINT_T0>((word(w, 1) as *const i8).wrapping_add(line * 64)) };
-            }
-        }
-    }
-    crate::pipeline::headroom::fetch_ahead(&pipelines);
-}
-
 /// Makes the calls of a stream on `list`: how many, and whether the last
 /// one closed it. A recording let go of passes its calls over (all but
 /// its reset and close, and the upload blocks it took).
 fn translate(list: This, stream: &[u64], recording: &Recording) -> (u64, bool) {
     let mut progress = Progress { calls: 0, skip: recording.abandoned.load(Acquire), counts: ChunkCounts::default() };
-    #[cfg(target_arch = "x86_64")]
-    if !progress.skip && larp_core::ab!("fetch-ahead") {
-        fetch_ahead(stream);
-    }
     let mut commands = commands(stream);
     let mut closed = false;
     let outer = recording.called.as_ref().map(|called| TRANSLATING.replace(Some(called.clone())));

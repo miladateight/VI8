@@ -126,8 +126,23 @@ Left for later: the sound decoder (4 % of the processor) is built with cl and no
 - The PC itself does not get slower: `tools\vi8-ram` (arithmetic, memory latency 71 ns at 32 MB, 37 GB/s) is healthy after ten hours, the clock stays at 4.08 GHz, and the title gets all its 2 MB pages in every round.
 - `camera_not_on_route` at the end of the drive is the benchmark's own: 51 rounds, the original among them.
 - `pipeline.rs` is part of the shader cache's identity (`inline_v2.rs`): a changed line there would have every shader made anew. A test catches it.
-- The translators' time has no hot spot. What a bind reads of its pipeline is some thirty cache lines, five pointers deep, and seldom in the caches: `fetch-ahead` has all pipelines of a chunk fetched together before the chunk is translated.
+- The translators' time has no hot spot. What a bind reads of its pipeline is some thirty cache lines, five pointers deep. Having all pipelines of a chunk fetched together before the chunk is translated (`fetch-ahead`, 0.0.19) gives **nothing**: +0.13 % of a picture (error 0.70) over 220 pairs, switched on and off in one round. Taken out again in 0.0.20.
 - The title's heaps in 2 MB pages were read through the kernel (`ReadProcessMemory`), as the layer did not know them to be readable for good. Now in place.
 - `clang-cl` for the C parts, as the source prefers: sound decoder 60 -> 53 ms (one channel), 196 -> 182 ms (two), samples the same to the last bit. AVX2 for the whole decoder alone gives nothing.
 - Taken out, as measured without gain (they stay in the history up to v0.0.18): `list3`, `demand-highest`, `demand-critical`, `no-boost`, `ds-behind`, `ds-soft`, `even-workers`, `title-floor`, `stream-pages`, `data-pages`, `arena-keep`, the decoded cache over 2 GB.
 - Some tests of the storage cache want 16 GB free on the drive of the temporary folder.
+- The crash at the jump: always 0.6 to 4.7 s after the second jump (road to city) and without a freeze before it (15 rounds). The 6.0 s freeze of vg4LCX ended 3 s before the guard stepped in: not its doing, seen once in 120 rounds.
+
+### Smooth frame pacing: off since the first day, by my own profile script (2026-12-28, 03:35)
+`frame_pacing` holds each picture so that they come evenly while the game cannot reach its cap: the city is just that. The source has it on; `final-smooth.ps1` had switched it off, and all 130 rounds before were flown without it. City alone (`vice-city-downtown-1`), 0.0.19, DLSS Native, by turns:
+
+| Pacing | Cap | Round | fps | 1 % low | uneven | spikes a minute |
+|---|---|---|---|---|---|---|
+| on | 60 | GLDTx3, KgFBWK | 21.0, 20.3 | 16.8, 14.8 | 1 %, 2 % | 0, 1 |
+| on | 30 | cbqqsI | 20.9 | 14.1 | 3 % | 1 |
+| off | 60 | 5H7IJM | 21.7 | 11.5 | 28 % | 12 |
+| off | 30 | 2GKU3R, m09Lxn | 22.2, 21.3 | 12.0, 12.9 | 34 %, 21 % | 9, 4 |
+
+Some 4 % of the mean for a city without steps. On in the user's profile from now on. The cap matters no more for evenness.
+- DLSS Native (1920x1080 drawn) against Ultra Quality in the city: 21.7, 22.2, 21.3 against 21.4 fps, the card 53 % busy: free there. The user wants it so for good.
+- `VI8_BENCH=FILE` has the launcher fly a list of rounds by itself (`build\tmp\fly.sh PLAN`), the city alone in 2.5 minutes a round.

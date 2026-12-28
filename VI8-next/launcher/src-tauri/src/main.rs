@@ -1007,8 +1007,50 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
     app.manage(Launcher::new(base));
     instance::enter(app)?;
     if platform::UPDATES { updater::cleanup_old_launcher(); }
+    fly_asked(&app.state::<Launcher>());
     let play = std::env::args_os().nth(1).is_some_and(|arg| arg == quick_play::ARG);
     quick_play::start(app, play)
+}
+
+/// VI8: with `VI8_BENCH=FILE` the launcher flies the rounds the file asks for by itself, one line each, parted by tabs: the
+/// track, then variables for that round alone (`VI8_CAP=30`, `VI8_SET=frame_pacing=on`), `CORE=PATH` for the core to put in first.
+/// For comparisons by turns, with nobody at the mouse.
+fn fly_asked(state: &Launcher) {
+    let Some(file) = std::env::var_os("VI8_BENCH") else { return };
+    let state = state.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        for line in fs::read_to_string(file).unwrap_or_default().lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let mut words = line.split('\t').map(str::trim);
+            let track = words.next().unwrap_or_default();
+            let set: Vec<_> = words.filter_map(|w| w.split_once('=')).collect();
+            let flown = fly(&state, track, &set);
+            eprintln!("VI8_BENCH {line}: {flown:?}");
+        }
+    });
+}
+
+fn fly(state: &Launcher, track: &str, set: &[(&str, &str)]) -> Result<()> {
+    let config = Config::load(&state.base)?;
+    for (name, value) in set {
+        if *name == "CORE" {
+            fs::copy(value, &config.paths.larp_exe).context("Putting the core in")?;
+        } else {
+            // SAFETY: Windows guards its environment itself, and only this thread starts rounds.
+            unsafe { std::env::set_var(name, value) };
+        }
+    }
+    let request = benchmark::Request::one(track);
+    let cancel = state.benchmark.reset();
+    state.benchmark.active.store(true, Ordering::Release);
+    let active = ActiveBenchmark(&state.benchmark);
+    let flown = benchmark::run(&state.base, &config, &request, &cancel);
+    drop(active);
+    for (name, _) in set.iter().filter(|(name, _)| *name != "CORE") {
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(name) };
+    }
+    flown
 }
 
 fn main() {
