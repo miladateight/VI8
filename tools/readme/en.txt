@@ -1,0 +1,86 @@
+@nav
+what=What it does
+speed=How fast
+download=Download
+start=First start
+pc=Will it run?
+how=How it works
+@intro
+**VI8 runs an Xbox Series title you own on a Windows PC.** It is no emulator: the title's own code runs directly on your processor, and VI8 answers for the console around it, from graphics to sound, storage and controllers. It is written in Rust and built for one thing above all: **pictures that come evenly**.
+@important
+No game files, game code, assets or saves are in here. You need your own copy of the title. VI8 is independent of the game's developer and publisher.
+@what_title
+✨ What it does for you
+@what
+| | |
+|---|---|
+| 🎯 **Fits itself to your PC** | Flies three rounds over the city, measures, and writes a profile for your processor, card and memory |
+| 🌊 **Keeps pictures even** | Smooth pacing brings each picture at a steady beat, also below the frame cap |
+| ⚡ **Uses every core it has** | Several threads translate the title's draw calls at once, as many as your processor carries |
+| 🧊 **Avoids stalls** | Pipelines are ready in memory before they are needed |
+| 🧠 **Puts spare memory to work** | With 32 GB the title's code and heaps lie in large pages, which spares the processor |
+| 🛟 **Survives a known crash** | The title's crash at a jump to another area is caught, and the game goes on |
+| 🖼️ **Modern upscaling** | DLSS, FSR and XeSS, at native resolution where the card has room |
+| 🔄 **Keeps itself up to date** | Finds new versions, checks their sum, installs them on one click and opens again |
+| 🎛️ **A launcher you will like** | Every setting explained, profiles, mods, saves and health checks, in 15 languages |
+@speed_title
+🌆 How fast
+@speed
+Frames a second, place by place. The bright number is the average, the one inside the bar the slowest hundredth of the pictures. No generated frames.
+@speed_note
+<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS at native resolution, cap 40, full crowds and traffic. Mean of two rounds for each place with 0.0.22; rounds differ by some 2 to 3 frames.</sub>
+@download_title
+🌴 Download
+@download
+| | On the [releases page](https://github.com/miladateight/VI8/releases/latest) | |
+|---|---|---|
+| **Setup** | `VI8-…-Setup.exe` | Installs for you alone, without administrator rights |
+| **Portable** | `VI8-…-portable.zip` | Unpack it anywhere and start `VI8.exe` |
+
+The programs are not signed, so Windows may ask before the first start. `SHA256SUMS.txt` on the same page tells whether a download is whole. From 0.0.22 on VI8 updates itself.
+@start_title
+🌅 First start
+@start
+1. **Choose your game folder.** The rest of VI8 is already in its place.
+2. **Bring your saves**, or skip it.
+3. **Prepare the shaders.** This takes a while, once.
+4. **Lean back.** VI8 flies its three rounds, about ten minutes, and picks upscaler, sharpness, textures, draw distance and frame cap from what it measured. Leave the PC alone meanwhile.
+
+Step 4 can be done again at any time: **System → Benchmark → Fit to this PC**. It writes a profile of its own, and *Undo* brings yours back.
+@pc_title
+🛣️ Will it run on my PC?
+@pc
+| | Needed | Good |
+|---|---|---|
+| **Card** | NVIDIA RTX, or AMD RX 6000 and newer | 8 GB of its own memory or more |
+| **Processor** | 64 bits with AVX2 | 6 cores or more: in the city the processor is what counts |
+| **Memory** | 16 GB | 32 GB |
+| **Disk** | SSD | NVMe |
+| **System** | Windows 10 or 11, 64 bits | A new graphics driver |
+
+- Cards with 6 GB, such as the RTX 4050, get smaller textures.
+- AMD cards get FSR in place of DLSS. Support for them is experimental.
+- Older cards, such as the RX 580, **cannot run it**: they lack things the title's shaders are made of. VI8 asks your card and names what is missing.
+
+**Tested on** a Core i5-9500 with an RTX 3070 (8 GB), 32 GB of memory and Windows 11. Other PCs should work and are not proven yet: tell how it goes in an [issue](https://github.com/miladateight/VI8/issues).
+@how_title
+🔬 How it works
+@diagram
+  T["The title's code<br/>on your processor"] --> C["Calls to the console"]
+  C --> G["Graphics: written down,<br/>translated by several threads"]
+  C --> S["Sound, storage, input, saves"]
+  G --> D["Direct3D 12"] --> U["DLSS · FSR · XeSS"] --> P["Even pacing"] --> M["Your screen"]
+@how
+- **The title is not emulated.** Console and PC share the same kind of processor, so its code runs as it is.
+- **A draw call is only written down** when the title makes it. Threads of VI8 translate it beside the title, so that the title's own threads go on.
+- **Shaders are translated once**, kept on disk and made ready before play.
+- **The core is compiled from what it really does in play**, with a profile taken in the game.
+- **Nothing is kept on faith.** A change stays only if rounds flown by turns show that it helps. What did *not* work is written down too, in [VERSIONS.md](VERSIONS.md).
+@build_title
+🛠️ Building it yourself
+@build
+Rust (stable, MSVC), the Windows SDK and Node.js are needed; see [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md). `VI8-next/` holds the source, `tools/` the measuring tools, `rejected/` ideas that did not help. The core:
+@thanks_title
+🌙 Licence and thanks
+@thanks
+GNU General Public License v3, see [LICENSE](LICENSE). VI8 is a fork of [VODKA](https://vodka.build/) 0.9.2 by **skuza** and its contributors, changed since December 2026; every change is in this repository's history. Thank you to them, to everyone who worked on `larp` before, and to The VIrage Team for the benchmark.
