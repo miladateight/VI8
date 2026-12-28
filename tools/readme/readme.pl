@@ -79,4 +79,6 @@ cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-ms
 
 @{[$T->('thanks')]}$close
 X
+  # Without a measurement (art/speed.svg) there is no word of speed.
+  unless (-e "art/speed.svg") { $out =~ s{<p align="center"><img src="art/line.svg"[^\n]*\n\n<a id="speed">.*?(?=<p align="center"><img src="art/line.svg")}{}s; $out =~ s{<a href="#speed">.*?</a> &nbsp;·&nbsp; }{} }
   $out =~ s/\n+\z/\n/; open my $o, '>:raw:utf8', $file{$l}; print $o $out; my $v = () = $out =~ /VODKA/g; print "$file{$l}: ", length $out, " characters, VODKA $v time(s)\n" }

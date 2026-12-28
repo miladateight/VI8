@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-ffc15e?style=for-the-badge&labelColor=170d26&color=ffc15e" alt="GPL-3.0"></a>
 </p>
 
-<p align="center"><b><a href="#what">Was es kann</a> &nbsp;·&nbsp; <a href="#speed">Wie schnell</a> &nbsp;·&nbsp; <a href="#download">Download</a> &nbsp;·&nbsp; <a href="#start">Erster Start</a> &nbsp;·&nbsp; <a href="#pc">Läuft es bei mir?</a> &nbsp;·&nbsp; <a href="#how">So funktioniert es</a></b></p>
+<p align="center"><b><a href="#what">Was es kann</a> &nbsp;·&nbsp; <a href="#download">Download</a> &nbsp;·&nbsp; <a href="#start">Erster Start</a> &nbsp;·&nbsp; <a href="#pc">Läuft es bei mir?</a> &nbsp;·&nbsp; <a href="#how">So funktioniert es</a></b></p>
 
 **VI8 bringt einen Xbox-Series-Titel, den du besitzt, auf deinen Windows-PC.** Es ist kein Emulator: Der Code des Titels läuft direkt auf deinem Prozessor, und VI8 antwortet an Stelle der Konsole, von der Grafik bis zu Ton, Speicher und Controllern. Es ist in Rust geschrieben und hat vor allem ein Ziel: **Bilder, die gleichmäßig kommen**.
 
@@ -38,18 +38,6 @@
 | 🖼️ **Modernes Upscaling** | DLSS, FSR und XeSS, in nativer Auflösung, wenn die Karte Luft hat |
 | 🔄 **Hält sich aktuell** | Findet neue Versionen, prüft ihre Prüfsumme, installiert sie mit einem Klick und öffnet sich wieder |
 | 🎛️ **Ein Launcher, der Spaß macht** | Jede Einstellung erklärt, Profile, Mods, Spielstände und Systemprüfung, in 15 Sprachen |
-
-<p align="center"><img src="art/line.svg" alt="" width="100%"></p>
-
-<a id="speed"></a>
-
-## 🌆 Wie schnell
-
-Bilder pro Sekunde, Ort für Ort. Die helle Zahl ist der Durchschnitt, die Zahl im Balken das langsamste Hundertstel der Bilder. Ohne erzeugte Zwischenbilder.
-
-<p align="center"><img src="art/speed.svg" alt="FPS" width="100%"></p>
-
-<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS in nativer Auflösung, Grenze 40, volle Menschenmengen und voller Verkehr. Mittel aus zwei Runden je Ort mit 0.0.22; Runden weichen um etwa 2 bis 3 Bilder voneinander ab.</sub>
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 

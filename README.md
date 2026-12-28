@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-ffc15e?style=for-the-badge&labelColor=170d26&color=ffc15e" alt="GPL-3.0"></a>
 </p>
 
-<p align="center"><b><a href="#what">What it does</a> &nbsp;·&nbsp; <a href="#speed">How fast</a> &nbsp;·&nbsp; <a href="#download">Download</a> &nbsp;·&nbsp; <a href="#start">First start</a> &nbsp;·&nbsp; <a href="#pc">Will it run?</a> &nbsp;·&nbsp; <a href="#how">How it works</a></b></p>
+<p align="center"><b><a href="#what">What it does</a> &nbsp;·&nbsp; <a href="#download">Download</a> &nbsp;·&nbsp; <a href="#start">First start</a> &nbsp;·&nbsp; <a href="#pc">Will it run?</a> &nbsp;·&nbsp; <a href="#how">How it works</a></b></p>
 
 **VI8 runs an Xbox Series title you own on a Windows PC.** It is no emulator: the title's own code runs directly on your processor, and VI8 answers for the console around it, from graphics to sound, storage and controllers. It is written in Rust and built for one thing above all: **pictures that come evenly**.
 
@@ -38,18 +38,6 @@
 | 🖼️ **Modern upscaling** | DLSS, FSR and XeSS, at native resolution where the card has room |
 | 🔄 **Keeps itself up to date** | Finds new versions, checks their sum, installs them on one click and opens again |
 | 🎛️ **A launcher you will like** | Every setting explained, profiles, mods, saves and health checks, in 15 languages |
-
-<p align="center"><img src="art/line.svg" alt="" width="100%"></p>
-
-<a id="speed"></a>
-
-## 🌆 How fast
-
-Frames a second, place by place. The bright number is the average, the one inside the bar the slowest hundredth of the pictures. No generated frames.
-
-<p align="center"><img src="art/speed.svg" alt="FPS" width="100%"></p>
-
-<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS at native resolution, cap 40, full crowds and traffic. Mean of two rounds for each place with 0.0.22; rounds differ by some 2 to 3 frames.</sub>
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
