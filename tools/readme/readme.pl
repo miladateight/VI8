@@ -27,8 +27,7 @@ for my $l (qw(en fa de ar)) { open my $h, '<:utf8', "tools/readme/$l.txt" or die
 
 $open@{[$T->('intro')]}
 
-> [!IMPORTANT]
-> @{[$T->('important')]}
+@{[$open ? '> ⚠️ ' : "> [!IMPORTANT]\n> "]}@{[$T->('important')]}
 
 <p align="center"><img src="art/launcher.jpg" alt="VI8" width="92%"></p>
 
