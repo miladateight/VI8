@@ -10,7 +10,7 @@ use crate::config;
 use crate::{Reply, reply};
 use quick_xml::{Reader, events::Event};
 
-#[path = "../../../crates/larp-game/src/manifest.rs"]
+#[path = "../../../crates/vi8-game/src/manifest.rs"]
 mod manifest;
 
 // Called under the settings lock before Config::load can migrate a saved config.
@@ -47,7 +47,7 @@ fn inspect(path: &Path) -> Reply<Option<String>> {
     Ok(image_version(&file).or_else(|| manifest_version(&folder)))
 }
 
-// Same PE TimeDateStamp and SizeOfImage pair as larp-ultrawide's BUILDS.
+// Same PE TimeDateStamp and SizeOfImage pair as vi8-ultrawide's BUILDS.
 // This is a display hint, not a substitute for the loader's full build check.
 fn image_version(path: &Path) -> Option<String> {
     let mut exe = File::open(path).ok()?;

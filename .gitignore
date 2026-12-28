@@ -4,6 +4,8 @@
 !/README*.md
 !/LICENSE
 !/VERSIONS.md
+!/LAB.md
+!/CREDITS.md
 !/*.ps1
 !/VI8-next/
 !/tools/

@@ -37,7 +37,7 @@ pub struct Hardware {
 
 /// The display size that Ultrawide fills when Resolution is Auto. Without a
 /// requested size the game reads the display it opens on itself, accepting the
-/// range of `auto_res` in larp-ultrawide's options.rs.
+/// range of `auto_res` in vi8-ultrawide's options.rs.
 pub(crate) fn ultrawide_display(ultrawide: bool, display: Option<(u32, u32)>) -> Option<(u32, u32)> {
     display.filter(|(width, height)| {
         ultrawide && (640..=7680).contains(width) && (360..=4320).contains(height)
@@ -136,7 +136,7 @@ pub(crate) fn architecture(name: Option<&str>) -> String {
     adapter_family(name.unwrap_or_default()).into()
 }
 
-// Keep this classifier in sync with larp-gpu's overlay/advisor.rs.
+// Keep this classifier in sync with vi8-gpu's overlay/advisor.rs.
 fn adapter_family(adapter: &str) -> &'static str {
     let lower = adapter.trim_end_matches('\0').to_ascii_lowercase();
     // Workstation model numbers overlap multiple GeForce generations.

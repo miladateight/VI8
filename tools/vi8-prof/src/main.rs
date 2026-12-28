@@ -1,4 +1,4 @@
-//! Sampling CPU profiler for vodka.exe: which threads and functions use the processor.
+//! Sampling CPU profiler for vi8-runtime.exe: which threads and functions use the processor.
 //! Reads instruction pointers and cycle counts only, never the title's memory.
 //! vi8-prof PDB_DIR SECONDS OUT.txt [PROCESS]
 use std::collections::HashMap;
@@ -134,7 +134,7 @@ unsafe fn walk(process: HANDLE, ctx: &Ctx, stack: Vec<u8>) -> [u64; 7] {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (dir, secs, out) = (&a[1], a[2].parse::<u64>().unwrap(), &a[3]);
-    let exe = a.get(4).map_or("vodka.exe", |s| s.as_str());
+    let exe = a.get(4).map_or("vi8-runtime.exe", |s| s.as_str());
     let pid = find(exe).expect("process not found");
     unsafe {
         timeBeginPeriod(1);
@@ -149,7 +149,7 @@ fn main() {
         let mut ok = Module32FirstW(snap, &mut e);
         while ok != 0 { mods.push((e.modBaseAddr as u64, e.modBaseSize as u64, wide(&e.szModule))); ok = Module32NextW(snap, &mut e); }
         let mut ts: HashMap<u32, T> = HashMap::new();
-        // vodka.exe and the runtime below it: samples below it also name who called, from the return addresses on the stack.
+        // vi8-runtime.exe and the runtime below it: samples below it also name who called, from the return addresses on the stack.
         let (lo, hi) = image(pid, exe);
         SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
         let path = std::ffi::CString::new(dir.as_str()).unwrap();

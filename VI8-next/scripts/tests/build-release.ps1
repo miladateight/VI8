@@ -46,17 +46,17 @@ try {
     [void][IO.Directory]::CreateDirectory((Split-Path -Parent $packager))
     # Keep the native probe distinct from the game in process listings.
     $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\build-release.ps1'))
-    [IO.File]::WriteAllText($packager, $source.Replace('\release\vodka.exe', '\release\ManifestFixture.exe'))
-    foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/larp-ultrawide/CREDITS.txt',
-        'crates/larp-gpu/d3d12ma/LICENSE.txt', 'crates/larp-gpu/d3d12ma/NOTICES.txt')) {
+    [IO.File]::WriteAllText($packager, $source.Replace('\release\vi8-runtime.exe', '\release\ManifestFixture.exe'))
+    foreach ($file in @('LICENSE', 'README.md', 'scripts/get-runtimes.ps1', 'crates/vi8-ultrawide/CREDITS.txt',
+        'crates/vi8-gpu/d3d12ma/LICENSE.txt', 'crates/vi8-gpu/d3d12ma/NOTICES.txt')) {
         Set-FixtureFile $file 'fixture'
     }
-    $archivoLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../crates/larp-overlay/assets/OFL.txt'))
-    Set-FixtureFile 'crates/larp-overlay/assets/OFL.txt' $archivoLicense
-    $nisLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../crates/larp-gpu/src/nis/LICENSE.txt'))
-    Set-FixtureFile 'crates/larp-gpu/src/nis/LICENSE.txt' $nisLicense
+    $archivoLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../crates/vi8-overlay/assets/OFL.txt'))
+    Set-FixtureFile 'crates/vi8-overlay/assets/OFL.txt' $archivoLicense
+    $nisLicense = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../crates/vi8-gpu/src/nis/LICENSE.txt'))
+    Set-FixtureFile 'crates/vi8-gpu/src/nis/LICENSE.txt' $nisLicense
     $package = 'name = "larp-launcher"' + "`n" + 'version = "1.2.3"'
-    Set-FixtureFile 'apps/larp/Cargo.toml' @'
+    Set-FixtureFile 'apps/vi8-runtime/Cargo.toml' @'
 [package]
 name = "larp"
 version = "1.2.3-rc.1"
@@ -73,7 +73,7 @@ version = "1.2.3"
     foreach ($file in $linux) { Set-FixtureFile $file 'fixture' }
     Set-FixtureFile 'linux/build.sh' 'source only'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\linux\package.py') -Destination (Join-Path $fixture 'linux\package.py')
-    $rust = 'crates/larp-gpu/src/retired_shaders.rs'
+    $rust = 'crates/vi8-gpu/src/retired_shaders.rs'
     $list = 'const RETIRED: &[&str] = &['
     Set-FixtureFile $rust ($list + " // ignored`n" + '"aaaaaaaaaaaaaaaa.pixel",];')
     $shadow = '191ecaed66eea3b1.compute'
@@ -123,7 +123,7 @@ version = "1.2.3"
     Set-FixtureShaderPackHash ''
     $id = 'VODKA-BUILD-ID:aaaaaaaaaaaa-20260101000000;'
     $runtime = 'target/x86_64-pc-windows-msvc/release/ManifestFixture.exe'
-    $pdb = 'target/x86_64-pc-windows-msvc/release/vodka.pdb'
+    $pdb = 'target/x86_64-pc-windows-msvc/release/vi8_runtime.pdb'
     $symbols = "Cs1234Abcd_8larp_hle`0Cs0123456789abcdef_11larp_loader"
     Set-FixtureFile $pdb $symbols
     Set-FixtureFile $runtime $id
@@ -294,9 +294,9 @@ public class ManifestFixture {
                 Remove-Item -LiteralPath (Join-Path $fixture $pdb)
                 Assert-PackageFailure 'Cannot verify PGO symbols: missing .*vodka\.pdb' $pgo -Fresh
                 Set-FixtureFile $pdb 'Cs1234Abcd_8larp_hle'
-                Assert-PackageFailure 'PGO symbol mismatch.*larp_loader' $pgo -Fresh
-                foreach ($crate in 'larp_hle', 'larp_loader') {
-                    $bad = if ($crate -eq 'larp_hle') {
+                Assert-PackageFailure 'PGO symbol mismatch.*vi8_loader' $pgo -Fresh
+                foreach ($crate in 'vi8_hle', 'vi8_loader') {
+                    $bad = if ($crate -eq 'vi8_hle') {
                         $symbols.Replace('Abcd', 'abcd') # Case is significant.
                     } else {
                         $symbols.Replace('abcdef', 'aaaaaa')
@@ -304,7 +304,7 @@ public class ManifestFixture {
                     Set-FixtureFile $pdb $bad
                     $calls.Clear()
                     Assert-PackageFailure "PGO symbol mismatch.*$crate" $pgo -Fresh
-                    if ($calls.Count -ne 1 -or $calls[0] -notmatch '-p larp ' -or [IO.File]::ReadAllText($zip) -ne 'old zip') {
+                    if ($calls.Count -ne 1 -or $calls[0] -notmatch '-p vi8-runtime ' -or [IO.File]::ReadAllText($zip) -ne 'old zip') {
                         throw "PGO symbol check ran at the wrong stage for $crate."
                     }
                 }
@@ -330,7 +330,7 @@ public class ManifestFixture {
                     $path = (Join-Path $bin $profileName).Replace('\', '/')
                     $flags = @('-C', 'target-cpu=x86-64-v3', '-C', "profile-use=$path")
                     $expected = if ($path -match '\s') { '|' + ($flags -join [char]31) } else { ($flags -join ' ') + '|' }
-                    if ($calls.Count -ne 2 -or $calls[0] -cne "+stable build --release --locked -p larp --target x86_64-pc-windows-msvc|$expected" -or
+                    if ($calls.Count -ne 2 -or $calls[0] -cne "+stable build --release --locked -p vi8-runtime --target x86_64-pc-windows-msvc|$expected" -or
                         $calls[1] -cne 'build --release --locked||') { throw "Unexpected Cargo calls: $calls" }
                     if ($record.Count -ne 2 -or $record[0] -cne 'Verified PGO profile with stable (123 functions).') {
                         throw "Unexpected PGO verification or runtime input record: $record"

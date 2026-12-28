@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use tauri::async_runtime;
 
-#[path = "../../../crates/larp-gpu/src/gamedisplay.rs"]
+#[path = "../../../crates/vi8-gpu/src/gamedisplay.rs"]
 mod gamedisplay;
 use gamedisplay::{Attached, Choice, pick};
 

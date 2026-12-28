@@ -1261,7 +1261,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            Command::new("vodka.exe").env("LARP_XESS_FG", "3"),
+            Command::new("vi8-runtime.exe").env("LARP_XESS_FG", "3"),
             &config,
             &values,
             &overrides,
@@ -1280,7 +1280,7 @@ mod tests {
         let mut runner = Command::new("virage.exe");
         let snapshot = settings_for_run(
             &mut runner,
-            &Command::new("vodka.exe"),
+            &Command::new("vi8-runtime.exe"),
             &config,
             &values,
             &overrides,
@@ -1293,7 +1293,7 @@ mod tests {
 
     #[test]
     fn the_core_arguments_reach_virage_without_the_title_arguments() {
-        let mut play = Command::new("vodka.exe");
+        let mut play = Command::new("vi8-runtime.exe");
         play.args([
             "run",
             "game.exe",

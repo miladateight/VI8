@@ -33,7 +33,7 @@ pub(crate) fn primary_display() -> Option<(u32, u32)> {
 }
 
 /// The connected displays by number, with the ids the runtime knows them by
-/// (larp-gpu's windowplace.rs).
+/// (vi8-gpu's windowplace.rs).
 pub(crate) fn displays() -> Vec<Screen> {
     let monitors = monitors();
     let mut all: Vec<Screen> = (0..)

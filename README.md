@@ -105,7 +105,7 @@ flowchart LR
 - **A draw call is only written down** when the title makes it. Threads of VI8 translate it beside the title, so that the title's own threads go on.
 - **Shaders are translated once**, kept on disk and made ready before play.
 - **The core is compiled from what it really does in play**, with a profile taken in the game.
-- **Nothing is kept on faith.** A change stays only if rounds flown by turns show that it helps. What did *not* work is written down too, in [VERSIONS.md](VERSIONS.md).
+- **Nothing is kept on faith.** A change stays only if rounds flown by turns show that it helps. What did *not* work is written down too, in [LAB.md](LAB.md).
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
@@ -116,7 +116,7 @@ flowchart LR
 Rust (stable, MSVC), the Windows SDK and Node.js are needed; see [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md). `VI8-next/` holds the source, `tools/` the measuring tools, `rejected/` ideas that did not help. The core:
 
 ```powershell
-cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-msvc
+cargo build --release --locked -p vi8-runtime --bin vi8-runtime --target x86_64-pc-windows-msvc
 ```
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
@@ -125,4 +125,4 @@ cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-ms
 
 ## 🌙 Licence and thanks
 
-GNU General Public License v3, see [LICENSE](LICENSE). VI8 is a fork of [VODKA](https://vodka.build/) 0.9.2 by **skuza** and its contributors, changed since December 2026; every change is in this repository's history. Thank you to them, to everyone who worked on `larp` before, and to The VIrage Team for the benchmark.
+GNU General Public License v3, see [LICENSE](LICENSE). VI8 is a fork of [VODKA](https://vodka.build/) 0.9.2 by **skuza** and its contributors, changed since December 2026; every change is in this repository's history. Everyone whose work is in it: [CREDITS.md](CREDITS.md). Thank you to them, to everyone who worked on `larp` before, and to The VIrage Team for the benchmark.

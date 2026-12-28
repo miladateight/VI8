@@ -3,7 +3,7 @@ use crate::{Config, hardware::Hardware, settings::Values};
 use serde::Serialize;
 
 const VRAM_MODEL: &str = include_str!("../../src/vram-model.json");
-#[path = "../../../crates/larp-gpu/src/vram.rs"]
+#[path = "../../../crates/vi8-gpu/src/vram.rs"]
 pub(crate) mod vram;
 
 #[derive(Debug, PartialEq, Serialize)]

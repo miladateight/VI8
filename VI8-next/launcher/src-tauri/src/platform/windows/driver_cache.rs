@@ -1,7 +1,7 @@
 //! How much NVIDIA's driver keeps of finished shaders for the game: an
 //! estimate, and read only. Other programs' files are in the same folder,
 //! under names that do not tell whose they are. The game lists the files it
-//! had mapped (`crates/larp-gpu`'s `drivercache.rs`), which shows that it used
+//! had mapped (`crates/vi8-gpu`'s `drivercache.rs`), which shows that it used
 //! them, not that no one else does. So nothing here opens or deletes one.
 
 use crate::pcsetup::{Check, Facts, Status};

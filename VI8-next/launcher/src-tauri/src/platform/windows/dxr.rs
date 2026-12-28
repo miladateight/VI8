@@ -14,7 +14,7 @@
 //! NVAPI is loaded once per process, only from System32, and initialized
 //! once ([`api`]); it stays loaded until the process exits.
 //!
-//! The NVAPI structures and function numbers match `crates/larp-gpu`'s
+//! The NVAPI structures and function numbers match `crates/vi8-gpu`'s
 //! nvprofile.rs and NVIDIA's public `nvapi.h` / `nvapi_interface.h`.
 
 use crate::pcsetup::dxr::{
@@ -474,7 +474,7 @@ pub(crate) fn load_backup() -> Result<Option<DxrBackup>, u32> {
     super::pagefile::load_record(DXR_BACKUP)
 }
 
-/// The `D3D12SDKVersion` that `vodka.exe` exports (`apps/larp/src/agility.rs`):
+/// The `D3D12SDKVersion` that `vi8-runtime.exe` exports (`apps/vi8-runtime/src/agility.rs`):
 /// the version of the Agility SDK runtime it loads from `D3D12\` beside it.
 pub(crate) const AGILITY_SDK_VERSION: u32 = 620;
 
@@ -531,7 +531,7 @@ fn host_device(
 
 /// Usable as the runtime's host device would find the adapter: a D3D12
 /// device at feature level 12.0 with Shader Model 6.6 and enhanced
-/// barriers, as `crates/larp-gpu`'s `checked_device` requires. Enhanced
+/// barriers, as `crates/vi8-gpu`'s `checked_device` requires. Enhanced
 /// barriers there also need the device as `ID3D12Device10` and its direct
 /// lists as `ID3D12GraphicsCommandList7` (`host.rs` `enhanced_barriers`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -664,14 +664,14 @@ mod tests {
 
     #[test]
     fn the_agility_version_is_the_one_the_runner_exports() {
-        let agility = include_str!("../../../../../apps/larp/src/agility.rs");
+        let agility = include_str!("../../../../../apps/vi8-runtime/src/agility.rs");
         assert!(agility.contains(&format!("pub static D3D12SDKVersion: u32 = {AGILITY_SDK_VERSION};")));
     }
 
     #[test]
     fn the_agility_folder_is_d3d12_beside_the_runner_with_its_runtime() {
         let dir = tempfile::tempdir().unwrap();
-        let runner = dir.path().join("vodka.exe");
+        let runner = dir.path().join("vi8-runtime.exe");
         assert_eq!(agility_dir(&runner), None);
         std::fs::create_dir(dir.path().join("D3D12")).unwrap();
         assert_eq!(agility_dir(&runner), None, "a folder without D3D12Core.dll");
@@ -713,13 +713,13 @@ mod tests {
         let backup = DxrBackup {
             version: 1,
             operation: "op".into(),
-            exe: r"D:\VODKA\vodka.exe".into(),
+            exe: r"D:\VODKA\vi8-runtime.exe".into(),
             profile: "larp".into(),
             prior: Prior::Inherited,
             state: DxrBackupState::Applied,
         };
         assert!(backup.outstanding(|_| missing.clone()));
-        assert!(!backup.restored(r"D:\VODKA\vodka.exe", &missing));
+        assert!(!backup.restored(r"D:\VODKA\vi8-runtime.exe", &missing));
 
         let mut info = zeroed::<Profile>();
         info.name[..4].copy_from_slice(&"larp".encode_utf16().collect::<Vec<_>>());
@@ -734,6 +734,6 @@ mod tests {
         info.is_predefined = 1;
         let predefined = app_profile(Ok(&info), false, on, || Metadata::Unknown, false);
         assert!(matches!(&predefined, Drs::Profile(p) if p.predefined && !p.can_delete));
-        assert!(!backup.restorable(r"D:\VODKA\vodka.exe", &predefined));
+        assert!(!backup.restorable(r"D:\VODKA\vi8-runtime.exe", &predefined));
     }
 }

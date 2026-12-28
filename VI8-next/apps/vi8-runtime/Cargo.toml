@@ -1,0 +1,56 @@
+[package]
+name = "vi8-runtime"
+description = "Command-line front end: inspect, census, convert, run."
+version = "0.9.2"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "vi8-runtime"
+path = "src/main.rs"
+
+[dependencies]
+vi8-core.workspace = true
+vi8-pe.workspace = true
+vi8-loader.workspace = true
+vi8-hle.workspace = true
+vi8-shader = { workspace = true, features = ["host"] }
+vi8-game.workspace = true
+# Only for the diagnostics build's counting allocator (`main.rs` `HEAP`).
+vi8-gpu.workspace = true
+mimalloc.workspace = true
+anyhow.workspace = true
+blake3.workspace = true
+memchr.workspace = true
+clap.workspace = true
+walkdir.workspace = true
+vi8-tracy.workspace = true
+vi8-ultrawide.workspace = true
+tracing.workspace = true
+
+[features]
+replay = ["vi8-gpu/replay"]
+# Debug-level logs and the debugging switches (frame capture, stack dumps,
+# the host debug layer, scripted keys). Off in a plain release build.
+diagnostics = [
+    "vi8-core/diagnostics",
+    "vi8-gpu/diagnostics",
+    "vi8-hle/diagnostics",
+    "vi8-loader/diagnostics",
+    "vi8-shader/diagnostics",
+]
+# A Tracy profiler client (`vi8-tracy`): zones, frame marks, plots and
+# thread names for `tracy-profiler` or `tracy-capture` to read. Off in the
+# release and diag builds.
+tracy = ["vi8-tracy/tracy"]
+# NVIDIA's Aftermath on Windows (`vi8-gpu` `aftermath.rs`, `LARP_AFTERMATH`): built only
+# when asked for (`--features aftermath`).
+aftermath = ["vi8-hle/aftermath"]
+# Periodically flush LLVM PGO counters during -Cprofile-generate training runs
+# (VODKA exits via TerminateProcess so atexit handlers do not run).
+pgo-flush = []
+
+[lints]
+workspace = true

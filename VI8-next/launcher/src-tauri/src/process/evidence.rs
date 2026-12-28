@@ -128,7 +128,7 @@ const LOW_HEAP_BREAKPOINT: u64 = 0x19f4f58;
 /// time.
 pub(super) fn low_memory_refused(trace: &str) -> bool {
     let Some(fields) =
-        trace.strip_prefix("warn larp_hle::modules::xmem: xmemvirtualalloc: failed size=")
+        trace.strip_prefix("warn vi8_hle::modules::xmem: xmemvirtualalloc: failed size=")
     else {
         return false;
     };
@@ -473,13 +473,13 @@ impl Diagnostics {
             return;
         }
         self.terminal = if trace.starts_with(
-            "error larp_gpu::host: host device: no d3d12 device; command lists will not run error=",
+            "error vi8_gpu::host: host device: no d3d12 device; command lists will not run error=",
         ) {
             self.sdk = (self.fault.is_empty() && trace.ends_with("(0x887e0003)"))
                 .then_some(SdkFailure::Host);
             self.sdk.is_some().then_some(StartupError::Agility)
         } else {
-            if trace.starts_with("info larp_gpu::host: host device: d3d12 device made")
+            if trace.starts_with("info vi8_gpu::host: host device: d3d12 device made")
                 || trimmed.starts_with("error:")
             {
                 self.sdk = None;
@@ -500,7 +500,7 @@ impl Diagnostics {
 
     fn observe_card_wait(&mut self, trace: &str) {
         const KEPT: usize = 16;
-        let Some(said) = trace.strip_prefix("warn larp_gpu::host::cardwait: card wait ") else {
+        let Some(said) = trace.strip_prefix("warn vi8_gpu::host::cardwait: card wait ") else {
             return;
         };
         let number = |text: &str| text.split(' ').next()?.parse::<u64>().ok();
@@ -540,7 +540,7 @@ impl Diagnostics {
         // Only fail_with_read reports a terminal zlib failure. A retry can
         // succeed, and the request's free-form name is not the file identity.
         if let Some(reason) =
-            trace.strip_prefix("warn larp_hle::modules::dstorage: dstorage: request failed: ")
+            trace.strip_prefix("warn vi8_hle::modules::dstorage: dstorage: request failed: ")
         {
             if let Some(failure) = ArchiveFailure::parse(reason, self.stderr_lines) {
                 self.archive_failures = [self.archive_failures[1].take(), Some(failure)];
@@ -548,7 +548,7 @@ impl Diagnostics {
                 self.archive_failures = [None, None];
             }
         } else if let Some(fields) = trace.strip_prefix(
-            "warn larp_hle::modules::dstorage::inflate_cache: dstorage: retried archive read \
+            "warn vi8_hle::modules::dstorage::inflate_cache: dstorage: retried archive read \
              with zlib-rs archive=\"",
         ) {
             // Multiple streaming requests can be in flight for the same archive.

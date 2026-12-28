@@ -20,7 +20,7 @@ unsafe fn title() -> Option<(u32, u64)> {
     e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
     let (mut ok, mut pid) = (Process32FirstW(snap, &mut e), 0);
     while ok != 0 {
-        if wide(&e.szExeFile).eq_ignore_ascii_case("vodka.exe") { pid = e.th32ProcessID; }
+        if wide(&e.szExeFile).eq_ignore_ascii_case("vi8-runtime.exe") { pid = e.th32ProcessID; }
         ok = Process32NextW(snap, &mut e);
     }
     CloseHandle(snap);

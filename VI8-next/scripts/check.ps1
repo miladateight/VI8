@@ -43,15 +43,15 @@ try {
     if ($Scope -ne 'Launcher') {
         Invoke-Check $cargo @(
             'test', '--locked', '--lib',
-            '-p', 'larp-core', '-p', 'larp-loader', '-p', 'larp-pipeline', '-p', 'larp-formats',
-            '-p', 'larp-deflate', '-p', 'larp-opus',
-            '-p', 'larp-gpu', '-p', 'larp-shader', '-p', 'larp-hle', '-p', 'larp-game', '-p', 'larp-ultrawide'
+            '-p', 'vi8-core', '-p', 'vi8-loader', '-p', 'vi8-pipeline', '-p', 'vi8-formats',
+            '-p', 'vi8-deflate', '-p', 'vi8-opus',
+            '-p', 'vi8-gpu', '-p', 'vi8-shader', '-p', 'vi8-hle', '-p', 'vi8-game', '-p', 'vi8-ultrawide'
         )
         Invoke-Check $cargo @('test', '--locked', '-p', 'larp')
 
         # The CLI build normally populates target/shader-replace. Skip only
         # absent outputs, never a partial tree or an explicit package path.
-        $compat = @('test', '--locked', '-p', 'larp-gpu', '--test', 'v072_cache_compat')
+        $compat = @('test', '--locked', '-p', 'vi8-gpu', '--test', 'v072_cache_compat')
         if ($env:VODKA_SHADER_REPLACE_DIR -or (Test-Path -LiteralPath 'target\shader-replace')) {
             Invoke-Check $cargo $compat
         } else {

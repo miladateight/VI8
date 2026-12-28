@@ -38,8 +38,8 @@ pub(super) struct FrameGenChoice<'a> {
 }
 
 impl<'a> FrameGenChoice<'a> {
-    /// Reads `inherited` the way the game does (`settings::env` in larp-hle,
-    /// `xefg::asked` in larp-gpu): numbers work as well as names, and a value
+    /// Reads `inherited` the way the game does (`settings::env` in vi8-hle,
+    /// `xefg::asked` in vi8-gpu): numbers work as well as names, and a value
     /// it cannot read leaves the saved choice in place.
     pub(super) fn resolve<'e>(
         inherited: impl Fn(&str) -> Option<&'e std::ffi::OsStr>,

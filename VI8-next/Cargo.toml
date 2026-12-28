@@ -11,19 +11,19 @@ publish = false
 
 [workspace.dependencies]
 # Internal crates
-larp-core = { path = "crates/larp-core" }
-larp-pe = { path = "crates/larp-pe" }
-larp-loader = { path = "crates/larp-loader" }
-larp-hle = { path = "crates/larp-hle" }
-larp-gpu = { path = "crates/larp-gpu" }
-larp-shader = { path = "crates/larp-shader" }
-larp-formats = { path = "crates/larp-formats" }
-larp-pipeline = { path = "crates/larp-pipeline" }
-larp-game = { path = "crates/larp-game" }
-larp-tracy = { path = "crates/larp-tracy" }
-larp-ultrawide = { path = "crates/larp-ultrawide" }
-larp-deflate = { path = "crates/larp-deflate" }
-larp-opus = { path = "crates/larp-opus" }
+vi8-core = { path = "crates/vi8-core" }
+vi8-pe = { path = "crates/vi8-pe" }
+vi8-loader = { path = "crates/vi8-loader" }
+vi8-hle = { path = "crates/vi8-hle" }
+vi8-gpu = { path = "crates/vi8-gpu" }
+vi8-shader = { path = "crates/vi8-shader" }
+vi8-formats = { path = "crates/vi8-formats" }
+vi8-pipeline = { path = "crates/vi8-pipeline" }
+vi8-game = { path = "crates/vi8-game" }
+vi8-tracy = { path = "crates/vi8-tracy" }
+vi8-ultrawide = { path = "crates/vi8-ultrawide" }
+vi8-deflate = { path = "crates/vi8-deflate" }
+vi8-opus = { path = "crates/vi8-opus" }
 
 # External crates
 # BCPack, AVX2 with scalar fallback (MIT OR Apache-2.0). Verify cache parity before updating.
@@ -73,7 +73,7 @@ opt-level = 2
 
 [profile.release]
 debug = "line-tables-only"
-# Whole-program Fat LTO across crates (`larp-hle` <-> `larp-gpu` hot path).
+# Whole-program Fat LTO across crates (`vi8-hle` <-> `vi8-gpu` hot path).
 lto = "fat"
 codegen-units = 1
 

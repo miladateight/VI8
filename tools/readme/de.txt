@@ -75,7 +75,7 @@ Schritt 4 geht jederzeit noch einmal: **System → Benchmark → An diesen PC an
 - **Ein Zeichenbefehl wird nur aufgeschrieben**, wenn der Titel ihn gibt. Threads von VI8 übersetzen ihn nebenher, damit der Titel weiterarbeiten kann.
 - **Shader werden einmal übersetzt**, auf der Platte behalten und vor dem Spielen bereitgemacht.
 - **Der Kern wird nach dem gebaut, was er im Spiel wirklich tut**, mit einem im Spiel aufgenommenen Profil.
-- **Nichts bleibt auf Verdacht.** Eine Änderung bleibt nur, wenn abwechselnd geflogene Runden zeigen, dass sie hilft. Was *nicht* half, steht ebenfalls in [VERSIONS.md](VERSIONS.md).
+- **Nichts bleibt auf Verdacht.** Eine Änderung bleibt nur, wenn abwechselnd geflogene Runden zeigen, dass sie hilft. Was *nicht* half, steht ebenfalls in [LAB.md](LAB.md).
 @build_title
 🛠️ Selbst bauen
 @build
@@ -83,4 +83,4 @@ Nötig sind Rust (stable, MSVC), das Windows SDK und Node.js, siehe [CONTRIBUTIN
 @thanks_title
 🌙 Lizenz und Dank
 @thanks
-GNU General Public License v3, siehe [LICENSE](LICENSE). VI8 ist ein Fork von [VODKA](https://vodka.build/) 0.9.2 von **skuza** und Mitwirkenden, verändert seit Dezember 2026; jede Änderung steht im Verlauf dieses Repositorys. Danke an sie, an alle, die zuvor an `larp` gearbeitet haben, und an das VIrage-Team für den Benchmark.
+GNU General Public License v3, siehe [LICENSE](LICENSE). VI8 ist ein Fork von [VODKA](https://vodka.build/) 0.9.2 von **skuza** und Mitwirkenden, verändert seit Dezember 2026; jede Änderung steht im Verlauf dieses Repositorys. Alle, deren Arbeit darin steckt: [CREDITS.md](CREDITS.md). Danke an sie, an alle, die zuvor an `larp` gearbeitet haben, und an das VIrage-Team für den Benchmark.

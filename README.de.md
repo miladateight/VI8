@@ -105,7 +105,7 @@ flowchart LR
 - **Ein Zeichenbefehl wird nur aufgeschrieben**, wenn der Titel ihn gibt. Threads von VI8 übersetzen ihn nebenher, damit der Titel weiterarbeiten kann.
 - **Shader werden einmal übersetzt**, auf der Platte behalten und vor dem Spielen bereitgemacht.
 - **Der Kern wird nach dem gebaut, was er im Spiel wirklich tut**, mit einem im Spiel aufgenommenen Profil.
-- **Nichts bleibt auf Verdacht.** Eine Änderung bleibt nur, wenn abwechselnd geflogene Runden zeigen, dass sie hilft. Was *nicht* half, steht ebenfalls in [VERSIONS.md](VERSIONS.md).
+- **Nichts bleibt auf Verdacht.** Eine Änderung bleibt nur, wenn abwechselnd geflogene Runden zeigen, dass sie hilft. Was *nicht* half, steht ebenfalls in [LAB.md](LAB.md).
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
@@ -116,7 +116,7 @@ flowchart LR
 Nötig sind Rust (stable, MSVC), das Windows SDK und Node.js, siehe [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md). In `VI8-next/` liegt der Quellcode, in `tools/` die Messwerkzeuge, in `rejected/` Ideen, die nicht halfen. Der Kern:
 
 ```powershell
-cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-msvc
+cargo build --release --locked -p vi8-runtime --bin vi8-runtime --target x86_64-pc-windows-msvc
 ```
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
@@ -125,4 +125,4 @@ cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-ms
 
 ## 🌙 Lizenz und Dank
 
-GNU General Public License v3, siehe [LICENSE](LICENSE). VI8 ist ein Fork von [VODKA](https://vodka.build/) 0.9.2 von **skuza** und Mitwirkenden, verändert seit Dezember 2026; jede Änderung steht im Verlauf dieses Repositorys. Danke an sie, an alle, die zuvor an `larp` gearbeitet haben, und an das VIrage-Team für den Benchmark.
+GNU General Public License v3, siehe [LICENSE](LICENSE). VI8 ist ein Fork von [VODKA](https://vodka.build/) 0.9.2 von **skuza** und Mitwirkenden, verändert seit Dezember 2026; jede Änderung steht im Verlauf dieses Repositorys. Alle, deren Arbeit darin steckt: [CREDITS.md](CREDITS.md). Danke an sie, an alle, die zuvor an `larp` gearbeitet haben, und an das VIrage-Team für den Benchmark.

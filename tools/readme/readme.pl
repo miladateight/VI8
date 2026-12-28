@@ -71,7 +71,7 @@ flowchart LR
 @{[$T->('build')]}
 
 ```powershell
-cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-msvc
+cargo build --release --locked -p vi8-runtime --bin vi8-runtime --target x86_64-pc-windows-msvc
 ```
 
 @{[$head->('thanks', 'thanks_title')]}

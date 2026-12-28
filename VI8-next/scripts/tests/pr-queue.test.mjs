@@ -9,7 +9,7 @@ const suite = (conclusion, databaseId = 5, workflow = 1, event = 'pull_request')
 function pr(number, ...nodes) {
   return {
     number, headRefOid: 'abc', changedFiles: 1, isDraft: false,
-    files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'crates/larp-game/src/prompts.rs' }] },
+    files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'crates/vi8-game/src/prompts.rs' }] },
     closingIssuesReferences: { pageInfo: {}, nodes: [
       { number: 42, repository: { nameWithOwner: repo }, state: 'OPEN' },
       { number: 17, repository: { nameWithOwner: 'other/repo' }, state: 'OPEN' },

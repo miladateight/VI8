@@ -106,7 +106,7 @@ flowchart LR
 - **دستور رسم فقط نوشته می‌شود** و رشته‌های <span dir="ltr">VI8</span> کنار بازی ترجمه‌اش می‌کنند تا کار خود بازی نایستد.
 - **شیدرها یک بار ترجمه می‌شوند**، روی دیسک می‌مانند و پیش از بازی آماده‌اند.
 - **هسته از روی کار واقعی‌اش در بازی کامپایل می‌شود**، با پروفایلی که داخل خود بازی گرفته شده.
-- **هیچ چیز روی حدس نمی‌ماند.** تغییری می‌ماند که پروازهای یکی‌درمیان سودش را نشان بدهند. چیزهایی که جواب ندادند هم در [VERSIONS.md](VERSIONS.md) نوشته شده‌اند.
+- **هیچ چیز روی حدس نمی‌ماند.** تغییری می‌ماند که پروازهای یکی‌درمیان سودش را نشان بدهند. چیزهایی که جواب ندادند هم در [LAB.md](LAB.md) نوشته شده‌اند.
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
@@ -117,7 +117,7 @@ flowchart LR
 به Rust (نسخه‌ی stable با MSVC)، Windows SDK و Node.js نیاز داری؛ راهنما در [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md) است. سورس در `VI8-next/`، ابزارهای اندازه‌گیری در `tools/` و ایده‌هایی که جواب ندادند در `rejected/` هستند. ساخت هسته:
 
 ```powershell
-cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-msvc
+cargo build --release --locked -p vi8-runtime --bin vi8-runtime --target x86_64-pc-windows-msvc
 ```
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
@@ -126,6 +126,6 @@ cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-ms
 
 ## 🌙 مجوز و تشکر
 
-مجوز GNU GPL نسخه‌ی ۳، در [LICENSE](LICENSE). <span dir="ltr">VI8</span> فورکی از [VODKA](https://vodka.build/) نسخه‌ی 0.9.2 ساخته‌ی **skuza** و همکارانش است که از دسامبر ۲۰۲۶ تغییر کرده و همه‌ی تغییرها در تاریخچه‌ی همین ریپو هست. ممنون از آن‌ها، از همه‌ی کسانی که پیش‌تر روی `larp` کار کردند و از تیم VIrage برای بنچمارک.
+مجوز GNU GPL نسخه‌ی ۳، در [LICENSE](LICENSE). <span dir="ltr">VI8</span> فورکی از [VODKA](https://vodka.build/) نسخه‌ی 0.9.2 ساخته‌ی **skuza** و همکارانش است که از دسامبر ۲۰۲۶ تغییر کرده و همه‌ی تغییرها در تاریخچه‌ی همین ریپو هست. نام همه‌ی کسانی که کارشان در آن است در [CREDITS.md](CREDITS.md) آمده. ممنون از آن‌ها، از همه‌ی کسانی که پیش‌تر روی `larp` کار کردند و از تیم VIrage برای بنچمارک.
 
 </div>

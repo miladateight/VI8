@@ -23,7 +23,7 @@ import importlib
 from statistics import mean, median
 
 MANIFESTS = {
-    "apps/larp/Cargo.toml": "larp", "Cargo.lock": "larp",
+    "apps/vi8-runtime/Cargo.toml": "larp", "Cargo.lock": "larp",
     "launcher/src-tauri/Cargo.toml": "larp-launcher",
     "launcher/src-tauri/Cargo.lock": "larp-launcher",
     "launcher/package.json": None, "launcher/src-tauri/tauri.conf.json": None
@@ -128,7 +128,7 @@ def provenance(build, pkg):
 def translation(dist, manifest):
     # Compare the checked private shader-manifest output with the embedded table.
     # The shader-key subcommand verifies table checksums and the source digest.
-    exe = dist / "vodka-win64/vodka.exe"
+    exe = dist / "vodka-win64/vi8-runtime.exe"
     with tempfile.TemporaryDirectory() as temp:
         out = native([exe, "shader-key", "--diff", manifest.parent, "--require-equal"], cwd=temp)
     require(re.search(r"key manifest [0-9a-f]{16} profiles \S+ programs [1-9]\d*", out),
@@ -192,10 +192,10 @@ def tests(dist, results):
         require(re.search(marker, out), name + " incomplete")
         results.append(dict(name=name, discovered=1, executed=1, failed=0))
     for name, target, wanted, exact in [
-        ("v072_cache_compat", ["-p", "larp-gpu", "--test", "v072_cache_compat"], PINS, False),
-        ("vendor", ["-p", "larp-gpu", "--lib"], VENDOR, True),
-        ("key", ["-p", "larp-shader", "--test", "key"], KEY, False),
-        ("shader_cache", ["-p", "larp-gpu", "--lib"], CACHE, True)]:
+        ("v072_cache_compat", ["-p", "vi8-gpu", "--test", "v072_cache_compat"], PINS, False),
+        ("vendor", ["-p", "vi8-gpu", "--lib"], VENDOR, True),
+        ("key", ["-p", "vi8-shader", "--test", "key"], KEY, False),
+        ("shader_cache", ["-p", "vi8-gpu", "--lib"], CACHE, True)]:
         suite_env = env
         if name == "v072_cache_compat":
             suite_env = dict(env, VODKA_SHADER_REPLACE_DIR=str(dist / "vodka-win64/shader-replace"))

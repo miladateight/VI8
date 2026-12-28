@@ -17,12 +17,12 @@ fn clarify_umu_probe(line: &mut Line, core: &Path) {
     if line.source == "stderr"
         && let Some(path) = line.text.strip_prefix("WARNING: Executable not found: Z:")
         && core.is_absolute()
-        && core.file_name().is_some_and(|name| name == "vodka.exe")
+        && core.file_name().is_some_and(|name| name == "vi8-runtime.exe")
         && core.to_str().is_some_and(|native| native.replace('/', "\\") == path)
         && core.symlink_metadata().is_ok_and(|m| m.is_file())
         && File::open(core).is_ok()
     {
-        line.text = "umu could not check the Wine path. The launcher verified vodka.exe on Linux.".into();
+        line.text = "umu could not check the Wine path. The launcher verified vi8-runtime.exe on Linux.".into();
     }
 }
 
@@ -492,7 +492,7 @@ impl Runner {
         }
         if report.diagnostics.preparation.console_rejected {
             anyhow::bail!(
-                "The selected vodka.exe is from an older release that does not support --console. Choose the bundled vodka.exe in Settings → Launcher → Folders → VODKA core."
+                "The selected vi8-runtime.exe is from an older release that does not support --console. Choose the bundled vi8-runtime.exe in Settings → Launcher → Folders → VODKA core."
             );
         }
         if report.unknown_prepare {
@@ -588,7 +588,7 @@ impl Runner {
                 if crate::platform::WRAPPED
                     && !guest_started
                     && output.status.kind == Kind::Play
-                    && (lower.contains("larp_gpu::") || lower.contains("larp_loader::"))
+                    && (lower.contains("vi8_gpu::") || lower.contains("vi8_loader::"))
                 {
                     guest_started = true;
                     if let Some(session) = &mut playtime {
@@ -685,7 +685,7 @@ fn umu_probe_requires_the_exact_readable_proton_core() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("Games & Tools");
     fs::create_dir(&root).unwrap();
-    let core = root.join("vodka.exe");
+    let core = root.join("vi8-runtime.exe");
     let mut command = Command::new("bash");
     command.env("VODKA_EXPECTED_CORE", &core).env("VODKA_RUNNER", "wine");
     assert!(proton_core(&command).is_none());
@@ -702,7 +702,7 @@ fn umu_probe_requires_the_exact_readable_proton_core() {
     };
     assert_eq!(check("stderr", &warning), warning);
     fs::write(&core, b"fixture").unwrap();
-    assert!(check("stderr", &warning).contains("verified vodka.exe"));
+    assert!(check("stderr", &warning).contains("verified vi8-runtime.exe"));
     assert_eq!(check("stdout", &warning), warning);
     for other in [
         warning.replace("Games", "Other"),

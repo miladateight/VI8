@@ -80,9 +80,9 @@ impl<'a> LogEvent<'a> {
                 first,
                 "PROGRESS" | "programs" | "containers" | "DXIL" | "replaced"
             )
-            || target.starts_with("larp_shader")
-            || target.starts_with("larp_gpu::shader")
-            || target.starts_with("larp_gpu::pipeline")
+            || target.starts_with("vi8_shader")
+            || target.starts_with("vi8_gpu::shader")
+            || target.starts_with("vi8_gpu::pipeline")
         {
             Category::Shaders
         } else {

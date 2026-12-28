@@ -432,7 +432,7 @@ fn native_mods(folders: &[ModFolder], warnings: &mut Vec<String>) -> Vec<ModEntr
                 continue;
             }
         };
-        // As in apps/larp/src/mods.rs, a shadowed host cannot claim ASIs here.
+        // As in apps/vi8-runtime/src/mods.rs, a shadowed host cannot claim ASIs here.
         let host = !seen.contains("vicehook.dll")
             && items
                 .iter()
@@ -872,7 +872,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("runner");
             let mut config = Config::default();
-            config.paths.larp_exe = root.join("vodka.exe");
+            config.paths.larp_exe = root.join("vi8-runtime.exe");
             config.paths.mods_dir = temp.path().join("user mods");
             config.paths.game_dir = temp.path().join("game");
             for dir in [&root, &config.paths.mods_dir, &config.paths.game_dir] {

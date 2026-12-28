@@ -80,7 +80,11 @@ Function .onInit
       FileOpen $3 "$INSTDIR\VI8.exe" a
       ${IfNot} ${Errors}
         FileClose $3
-        FileOpen $3 "$INSTDIR\vodka.exe" a
+        StrCpy $4 "$INSTDIR\vi8-runtime.exe"
+        ${If} ${FileExists} "$INSTDIR\vodka.exe"
+          StrCpy $4 "$INSTDIR\vodka.exe"
+        ${EndIf}
+        FileOpen $3 "$4" a
         ${IfNot} ${Errors}
           FileClose $3
           ${ExitDo}
@@ -98,6 +102,11 @@ FunctionEnd
 
 Section "Install" SecInstall
   SetOutPath "$INSTDIR"
+
+  ; The core's name up to 0.0.22, in a folder of VI8 alone.
+  ${If} ${FileExists} "$INSTDIR\VI8.exe"
+    Delete "$INSTDIR\vodka.exe"
+  ${EndIf}
 
   ; Copy only the release payload; never delete user-downloaded runtimes
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.

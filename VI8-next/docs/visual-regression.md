@@ -122,8 +122,8 @@ Stop on any failed collection. The collector prints the exact child path on succ
 $run = './scripts/virage/run-vodka-virage.ps1'
 $common = @{Profile=$profile; SuiteRoot=$suite; VirageDir=$virage; GameExe=$game; RunsDir=$private;
             CacheDir=$seed; TitleSettingsDir=$settings; DlssDir=$runtime; RuntimeSha256=$runtimePin}
-$a = @{Executable=(Join-Path $stageA 'vodka.exe'); Inventory=$inventoryA}
-$b = @{Executable=(Join-Path $stageB 'vodka.exe'); Inventory=$inventoryB}
+$a = @{Executable=(Join-Path $stageA 'vi8-runtime.exe'); Inventory=$inventoryA}
+$b = @{Executable=(Join-Path $stageB 'vi8-runtime.exe'); Inventory=$inventoryB}
 $scored = 'vodka-gate'
 $visual = 'vodka-visual-all-zones'
 $A1 = & $run @common @a -Role A -Track $scored
@@ -253,7 +253,7 @@ data. Do not sample the world clock, weather simulation or changing render size.
 | --- | --- |
 | width, height | Use LARP_RESOLUTION when valid, otherwise use the resolved startup output size. Emit integer pixels before upscaling. |
 | internalScale | Resolve upscalerScale from LARP_UPSCALER_SCALE (raw f64), then upscaler_mode in settings.ini, then dlss::default_scale(profile). Use the resolved ratio before tile rounding. Emit round(100 * ratio). Quality is 2/3 (0.6666666666666666), encoded as 67. Performance is 0.5, encoded as 50. |
-| quality | Match that same ratio to the lowercase upscaler_mode choice in larp-game settings.rs before rounding. Emit "custom" for an unmatched ratio. A raw 0.67 cannot claim "quality". |
+| quality | Match that same ratio to the lowercase upscaler_mode choice in vi8-game settings.rs before rounding. Emit "custom" for an unmatched ratio. A raw 0.67 cannot claim "quality". |
 | preset | Use the graphics_quality_preset choice in settings.ini as a decimal string ("0" through "3"), or "default" for no override. |
 | profile | Use the console selected by run --console ("series-x" or "series-s"). The current collector omits --console and uses the "series-x" default for both Full and Play. A nondefault launcher plan must carry its launch.console through to Full as well. |
 | upscaler | LARP_UPSCALER or upscaler in settings.ini. Emit the resolved backend's lowercase choice, including "off" for the title upscaler. Resolve auto on the selected device. |

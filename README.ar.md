@@ -106,7 +106,7 @@ flowchart LR
 - **أمر الرسم يُدوَّن فقط** حين تصدره اللعبة، وتترجمه خيوط <span dir="ltr">VI8</span> إلى جانبها كي لا تتوقف خيوط اللعبة.
 - **تُترجم المظلّلات مرة واحدة**، وتبقى على القرص وتُجهَّز قبل اللعب.
 - **تُبنى النواة وفق ما تفعله حقًا أثناء اللعب**، بملف قياس أُخذ داخل اللعبة.
-- **لا يبقى شيء بالظن.** يبقى التغيير فقط إن أظهرت جولات متناوبة أنه مفيد. وما *لم* ينجح مكتوب أيضًا في [VERSIONS.md](VERSIONS.md).
+- **لا يبقى شيء بالظن.** يبقى التغيير فقط إن أظهرت جولات متناوبة أنه مفيد. وما *لم* ينجح مكتوب أيضًا في [LAB.md](LAB.md).
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
@@ -117,7 +117,7 @@ flowchart LR
 تحتاج إلى Rust (الإصدار المستقر مع MSVC) وWindows SDK وNode.js، انظر [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md). المصدر في `VI8-next/` وأدوات القياس في `tools/` والأفكار التي لم تنجح في `rejected/`. النواة:
 
 ```powershell
-cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-msvc
+cargo build --release --locked -p vi8-runtime --bin vi8-runtime --target x86_64-pc-windows-msvc
 ```
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
@@ -126,6 +126,6 @@ cargo build --release --locked -p larp --bin vodka --target x86_64-pc-windows-ms
 
 ## 🌙 الرخصة والشكر
 
-رخصة GNU GPL الإصدار 3، انظر [LICENSE](LICENSE). <span dir="ltr">VI8</span> تفرّع (fork) من [VODKA](https://vodka.build/) 0.9.2 لصاحبه **skuza** والمساهمين فيه، وقد غُيّر منذ ديسمبر 2026، وكل تغيير موجود في سجل هذا المستودع. شكرًا لهم، ولكل من عمل على `larp` من قبل، ولفريق VIrage على أداة القياس.
+رخصة GNU GPL الإصدار 3، انظر [LICENSE](LICENSE). <span dir="ltr">VI8</span> تفرّع (fork) من [VODKA](https://vodka.build/) 0.9.2 لصاحبه **skuza** والمساهمين فيه، وقد غُيّر منذ ديسمبر 2026، وكل تغيير موجود في سجل هذا المستودع. وأسماء كل من أسهم عمله فيه في [CREDITS.md](CREDITS.md). شكرًا لهم، ولكل من عمل على `larp` من قبل، ولفريق VIrage على أداة القياس.
 
 </div>

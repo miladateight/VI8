@@ -57,5 +57,5 @@ fn this_pc_has_a_name_memory_and_an_answer_about_its_card() {
     assert!(name.len() > 5 && !name.contains("  ") && !name.contains('\0'), "{name}");
     assert!(crate::platform::ram_gb() > 1.0);
     // (A build server without a card gives none; a card that runs the title lacks nothing.)
-    println!("{name}, {:.1} GB, lacks {:?}", crate::platform::ram_gb(), crate::platform::missing(std::path::Path::new("vodka.exe")));
+    println!("{name}, {:.1} GB, lacks {:?}", crate::platform::ram_gb(), crate::platform::missing(std::path::Path::new("vi8-runtime.exe")));
 }

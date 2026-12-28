@@ -1,4 +1,4 @@
-//! Waits for a frozen picture of vodka.exe and then looks at everything at once:
+//! Waits for a frozen picture of vi8-runtime.exe and then looks at everything at once:
 //! every thread of the game with its callers, what every program of the PC used
 //! meanwhile, and the time the processors spent in interrupts. Between freezes it
 //! reads one shared word (`mark_present` in the game) and little else, so that it
@@ -270,7 +270,7 @@ fn main() {
         };
         let present: *const i64 = MapViewOfFile(map, 4, 0, 0, 8).Value.cast();
         CloseHandle(map);
-        let pid = processes().into_iter().find(|p| p.1.eq_ignore_ascii_case("vodka.exe")).expect("the game").0;
+        let pid = processes().into_iter().find(|p| p.1.eq_ignore_ascii_case("vi8-runtime.exe")).expect("the game").0;
         let game = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
         assert!(!game.is_null());
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);

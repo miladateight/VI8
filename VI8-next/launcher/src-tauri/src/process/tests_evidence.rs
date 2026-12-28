@@ -1,6 +1,6 @@
 use super::*;
 
-const HOST: &str = "2026-12-12T10:41:33.655710Z ERROR larp_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
+const HOST: &str = "2026-12-12T10:41:33.655710Z ERROR vi8_gpu::host: host device: no D3D12 device; command lists will not run error=Fehler (0x887E0003)";
 const SDK: &str = "Error: The D3D12 SDK version configuration of the host exe is invalid.";
 const INIT: &str = "Error: VODKA could not initialize Direct3D 12 (0x80004005).";
 const BARRIERS: &str = "Error: VODKA requires Direct3D 12 enhanced barriers (0x887A0004).";
@@ -29,8 +29,8 @@ fn recovery(kind: Kind, code: i32, stderr: &[&str]) -> Option<StartupError> {
     d.startup_error(kind, Some(code), &d.fault.join("\n"))
 }
 
-const PACKS_FAILURE: &str = "2026-12-12T12:06:13.169408Z  WARN larp_hle::modules::dstorage: dstorage: request failed: zlib (invalid stored block lengths) options=0x1 archive=\"packs.rpf\" offset=4166680592 source_size=426 read=426 destination_size=672 intermediate_size=0 tag=0 name=\"\" hr=0x8007000d";
-const RETRY: &str = "WARN larp_hle::modules::dstorage::inflate_cache: dstorage: retried archive read with zlib-rs archive=\"packs.rpf\" offset=4166680592 requested=426 read=426 trailer_read=0 digest=abcd changed=false written=672 recovered=true";
+const PACKS_FAILURE: &str = "2026-12-12T12:06:13.169408Z  WARN vi8_hle::modules::dstorage: dstorage: request failed: zlib (invalid stored block lengths) options=0x1 archive=\"packs.rpf\" offset=4166680592 source_size=426 read=426 destination_size=672 intermediate_size=0 tag=0 name=\"\" hr=0x8007000d";
+const RETRY: &str = "WARN vi8_hle::modules::dstorage::inflate_cache: dstorage: retried archive read with zlib-rs archive=\"packs.rpf\" offset=4166680592 requested=426 read=426 trailer_read=0 digest=abcd changed=false written=672 recovered=true";
 const BREAK: &str =
     "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x4da6315";
 const BREAK_EXIT: Option<i32> = Some(0x8000_0003_u32 as i32);
@@ -368,7 +368,7 @@ fn offline_adapter_error_keeps_only_the_matching_host_recovery() {
         vec![&other, ADAPTER],
         vec![
             HOST,
-            "INFO larp_gpu::host: host device: D3D12 device made",
+            "INFO vi8_gpu::host: host device: D3D12 device made",
             ADAPTER,
         ],
         vec![HOST, "Error: missing file", ADAPTER],
@@ -425,7 +425,7 @@ fn sdk_recovery_correlates_the_current_host_failure_with_the_final_xdxr_throw() 
         vec![HOST, XDXR, THROW],
         vec![
             HOST,
-            "INFO larp_gpu::host: host device: D3D12 device made",
+            "INFO vi8_gpu::host: host device: D3D12 device made",
             THROW,
             XDXR,
         ],
@@ -461,7 +461,7 @@ fn tile_layout_failure_surfaces_the_repair_instead_of_a_crash_card() {
     #[cfg(windows)]
     use std::os::windows::process::ExitStatusExt;
 
-    let guidance = "Incompatible lighting-tile shaders: restore vodka.exe and shader-replace/ together.";
+    let guidance = "Incompatible lighting-tile shaders: restore vi8-runtime.exe and shader-replace/ together.";
     let error = format!("Error: {guidance} Folder path. Affected files: example.compute.dxil");
     for kind in [Kind::Play, Kind::Shaders] {
         let mut report = RunReport {
@@ -519,7 +519,7 @@ fn release_preflight_pairs_the_actual_pack_with_the_selected_core() {
     config.paths.shader_replace.clear();
     config.paths.larp_exe.clear();
     assert!(shader_pack_warning(&config, root, launcher).is_none());
-    config.paths.larp_exe = temp.path().join("vodka.exe");
+    config.paths.larp_exe = temp.path().join("vi8-runtime.exe");
     for (stamp, expected) in [
         (launcher, None),
         ("da4549a76632-20261219050901", Some("v0.8.1")),
@@ -606,7 +606,7 @@ fn breakpoint_hints_require_the_actual_game_fault_site() {
 fn crash_record_is_scoped_to_this_process_and_launch() {
     let log = format!(
         "unix time 17, process 42\nlarp: panic on thread \"worker\": os error 1455\n\
-         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at vodka.exe+0x28589f\n{}\
+         unix time 19, process 42\nlarp: unhandled exception 0xc000001d at vi8-runtime.exe+0x28589f\n{}\
          unix time 20, process 142\nlarp: host GPU failure: device removed\n",
         "  #1  other.dll+0x1\n".repeat(40)
     );
@@ -620,9 +620,9 @@ fn crash_record_is_scoped_to_this_process_and_launch() {
 #[test]
 fn illegal_instruction_only_reports_a_matching_site() {
     let code = Some(0xC000_001D_u32 as i32);
-    let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+    let tail = "larp: unhandled exception 0xc000001d at vi8-runtime.exe+0x28589f (code 07 85 e9)";
     let message = diagnose_run(Kind::Play, code, None, tail);
-    assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
+    assert!(message.contains("illegal instruction (0xC000001D) at vi8-runtime.exe+0x28589f"));
     assert!(!message.contains("07 85"));
     for invalid in [
         String::new(),
@@ -890,7 +890,7 @@ fn import_trap_ignores_stdout_warnings_and_quoted_or_malformed_lines() {
     d.observe(Kind::Play, &line, &line.text.to_ascii_lowercase());
     assert!(d.fault.is_empty());
     for text in [
-        "WARN larp_loader::thunks: unimplemented import: called, returning 0 dll=x.dll symbol=f",
+        "WARN vi8_loader::thunks: unimplemented import: called, returning 0 dll=x.dll symbol=f",
         "title said: larp: unimplemented import x.dll!f called",
         "unimplemented import x.dll!f called",
         "larp: unimplemented import x.dll! called",
@@ -1036,7 +1036,7 @@ fn panics_are_not_reported_as_vram_problems() {
     let text = diagnose_panic(
         Kind::Shaders,
         Some(101),
-        "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
+        "panicked at crates\\vi8-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
     );
     assert!(text.contains("internal VODKA error (0x00000065)"));
     assert!(text.contains("opt.rs:4211"));
@@ -1044,7 +1044,7 @@ fn panics_are_not_reported_as_vram_problems() {
 }
 
 // Nothing left below 4 GB for the title's 185 MB block.
-const LOW_REFUSED: &str = "2026-01-02T03:04:05.000000Z  WARN larp_hle::modules::xmem: XMemVirtualAlloc: failed size=193986560 kind=0x202000 flags=0x7 constrained=true error=8";
+const LOW_REFUSED: &str = "2026-01-02T03:04:05.000000Z  WARN vi8_hle::modules::xmem: XMemVirtualAlloc: failed size=193986560 kind=0x202000 flags=0x7 constrained=true error=8";
 const LOW_BREAK: &str =
     "larp: unhandled exception 0x80000003 at larp-image-b99f876b74d4a77f.dll+0x19f4f58";
 
@@ -1063,7 +1063,7 @@ fn exit_card(d: Diagnostics, code: i32) -> (String, String, Vec<&'static str>) {
 #[test]
 fn no_room_below_4_gb_is_explained_instead_of_blaming_the_game_files() {
     let code = BREAK_EXIT.unwrap();
-    let before = "WARN larp_hle::modules::xmem: xmem: could not reserve low address space before device creation";
+    let before = "WARN vi8_hle::modules::xmem: xmem: could not reserve low address space before device creation";
     let between = "  INFO title: BacktraceBreakpad";
     let (id, message, steps) =
         exit_card(diagnostics(&[before, LOW_REFUSED, between, LOW_BREAK, "  #0  larp-image-b99f876b74d4a77f.dll+0x19f4f58"]), code);
@@ -1122,7 +1122,7 @@ fn other_crashes_keep_their_own_explanation() {
 /// The launcher reads the runtime's own line: both must stay the same.
 #[test]
 fn the_refusal_is_read_as_the_runtime_writes_it() {
-    let source = include_str!("../../../../crates/larp-hle/src/modules/xmem.rs");
+    let source = include_str!("../../../../crates/vi8-hle/src/modules/xmem.rs");
     let from = source.find("                size,\n                kind = format_args!(\"{kind:#x}\"),\n                flags = format_args!(\"{flags:#x}\"),\n                constrained,\n                error,\n                \"XMemVirtualAlloc: failed\"");
     assert!(from.is_some());
     assert!(source.contains("const ADDRESS_32BIT: u64 = 4;"));
@@ -1141,7 +1141,7 @@ const RTSS_AV: &[&str] = &[
     "  #5  sl.dlss_g.dll+0x4fd25",
     "  #6  sl.dlss_g.dll+0x550ab",
     "  #7  sl.interposer.dll+0x29158",
-    "  #8  vodka.exe+0xd38bef",
+    "  #8  vi8-runtime.exe+0xd38bef",
 ];
 
 #[test]
@@ -1228,7 +1228,7 @@ fn rtss_play_advice_preserves_unmapped_site_and_real_codes() {
             assert!(card["exceptionCode"].is_null());
         }
         assert!(card["faultingModule"].is_null() && card["faultingOffset"].is_null());
-        assert!(message.contains("RTSS") && message.contains("vodka.exe"));
+        assert!(message.contains("RTSS") && message.contains("vi8-runtime.exe"));
         assert!(
             message.contains("MSI Afterburner") && message.contains("disabling Frame Generation")
         );

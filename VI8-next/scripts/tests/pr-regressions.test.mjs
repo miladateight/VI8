@@ -24,8 +24,8 @@ test('stable entries point at source, crate and exact target', () => {
 })
 
 test('CLI exact slash-normalized path lookup stays read-only', () => {
-  const path = 'crates/larp-shader/src/emit/lower.rs'
-  const args = [path, '.\\' + path.replaceAll('/', '\\'), 'crates/larp-game/src/settings.rs']
+  const path = 'crates/vi8-shader/src/emit/lower.rs'
+  const args = [path, '.\\' + path.replaceAll('/', '\\'), 'crates/vi8-game/src/settings.rs']
   const output = cli(args)
   const list = JSON.parse(cli(['--list', '--json', ...args]))
   assert.equal(output.match(/cargo test/g).length, list.length)
@@ -33,7 +33,7 @@ test('CLI exact slash-normalized path lookup stays read-only', () => {
   for (const text of ['CS_SortRayTiles', 'Related only', '#902', '#931']) assert.ok(output.includes(text))
   assert.deepEqual(JSON.parse(cli(['--list', '--json'])), regressions)
   assert.equal(lookup().match(/cargo test/g).length, regressions.length)
-  assert.match(lookup(['crates/larp-core/src/policy.rs.bak', '$(echo unexpected)']), /No indexed regression/)
+  assert.match(lookup(['crates/vi8-core/src/policy.rs.bak', '$(echo unexpected)']), /No indexed regression/)
 })
 
 const entry = regressions.find(r => r.test === 'disk_formats')
@@ -49,7 +49,7 @@ test('discovery is shared only by package and target, execution is exact and har
     return result(args.includes('--list') ? list : ok(args.at(-4)))
   }
   const report = runChecks([entry, other], { invoke, verified: new Set([entry.id]) })
-  const prefix = ['test', '--locked', '-p', 'larp-gpu', '--test', 'v072_cache_compat', '--']
+  const prefix = ['test', '--locked', '-p', 'vi8-gpu', '--test', 'v072_cache_compat', '--']
   assert.deepEqual(calls, [[...prefix, '--list', '--format', 'terse'],
     ...[entry, other].map(r => [...prefix, r.test, '--exact', '--format', 'pretty'])])
   assert.equal(report.status, 'unverified')
@@ -76,7 +76,7 @@ test('zero, wrong, duplicate, ignored, malformed, unavailable and nonzero transc
 test('lib target and optional DXIL validation never manufacture hardware proof', () => {
   const r = regressions[0]
   const invoke = args => {
-    assert.deepEqual(args.slice(0, 6), ['test', '--locked', '-p', 'larp-shader', '--lib', '--'])
+    assert.deepEqual(args.slice(0, 6), ['test', '--locked', '-p', 'vi8-shader', '--lib', '--'])
     return result(args.includes('--list') ? r.test + ': test' : ok(r.test))
   }
   const verified = new Set([r.id])

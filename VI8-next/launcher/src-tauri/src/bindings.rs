@@ -363,7 +363,7 @@ pub fn normalize_key(token: &str) -> Result<String> {
     if let Some(code) = punctuation_vk(&upper) {
         return Ok(format!("0x{code:02X}"));
     }
-    // Every name the game reads (crates/larp-hle gameinput/mnk.rs `key`).
+    // Every name the game reads (crates/vi8-hle gameinput/mnk.rs `key`).
     let named = match upper.as_str() {
         "MOUSE1" | "LMB" | "LEFTMOUSE" => "Mouse1",
         "MOUSE2" | "RMB" | "RIGHTMOUSE" => "Mouse2",
@@ -1426,7 +1426,7 @@ mod tests {
     #[test]
     fn legacy_focus_does_not_take_an_existing_key() {
         // The game reads a file that has actions but no Focus line as
-        // Focus = CapsLock only (crates/larp-hle gameinput/mnk.rs
+        // Focus = CapsLock only (crates/vi8-hle gameinput/mnk.rs
         // `decode_bindings`: `focus: vec![0x14]`), so a Mouse4 that such a
         // file gives to another action does one thing in game. Saving writes
         // the Focus line, so loading must not add Mouse4 to it.
@@ -1601,7 +1601,7 @@ mod tests {
 
     #[test]
     fn settings_a_file_leaves_out_keep_the_games_defaults() {
-        // The game (crates/larp-hle gameinput/mnk.rs `parse_bindings`) reads a
+        // The game (crates/vi8-hle gameinput/mnk.rs `parse_bindings`) reads a
         // missing Sensitivity as 0.045 and a missing SprintMode as tap. Saving
         // writes both lines, so loading must not turn them into other values.
         let parsed = parse("MoveUp = W\nSprint = Shift\n").unwrap();

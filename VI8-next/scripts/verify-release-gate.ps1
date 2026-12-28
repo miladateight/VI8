@@ -14,9 +14,9 @@ Virage requires -VirageBaselineRun and the repository collector inputs in -Virag
 .EXAMPLE
 .\scripts\verify-release-gate.ps1 -Base $shippedSha -TargetDir F:\DevCaches\vodka-gate
 .EXAMPLE
-.\scripts\verify-release-gate.ps1 -Base $shippedSha -Mode Full -ExePath F:\Build\vodka.exe -BenchScript F:\Tools\Run-Bench.ps1 -CacheSeed F:\Seeds\shipped
+.\scripts\verify-release-gate.ps1 -Base $shippedSha -Mode Full -ExePath F:\Build\vi8-runtime.exe -BenchScript F:\Tools\Run-Bench.ps1 -CacheSeed F:\Seeds\shipped
 .EXAMPLE
-.\scripts\verify-release-gate.ps1 -Base $shippedSha -Mode Full -ExePath F:\Build\vodka.exe -Virage -VirageInputs $inputs -CacheSeed F:\Seeds\shipped -VirageBaselineRun F:\Runs\reference
+.\scripts\verify-release-gate.ps1 -Base $shippedSha -Mode Full -ExePath F:\Build\vi8-runtime.exe -Virage -VirageInputs $inputs -CacheSeed F:\Seeds\shipped -VirageBaselineRun F:\Runs\reference
 #>
 [CmdletBinding()]
 param(
@@ -264,8 +264,8 @@ function Assert-Repository {
     if (-not $Base) { throw 'Specify the shipped base using -Base.' }
     $Base = Invoke-Checked 'git' @('rev-parse', '--verify', '--end-of-options', "$Base^{commit}")
     Invoke-Checked 'git' @('diff', '--check', $Base, '--')
-    $guarded = @('shaders/', 'crates/larp-shader/', 'crates/larp-gpu/src/shader_cache.rs',
-                 'crates/larp-gpu/tests/v072_cache_compat.rs')
+    $guarded = @('shaders/', 'crates/vi8-shader/', 'crates/vi8-gpu/src/shader_cache.rs',
+                 'crates/vi8-gpu/tests/v072_cache_compat.rs')
     if ($AllowShaderRebuild) {
         Write-Warning 'Skipping the shader source guard (-AllowShaderRebuild).'
     } else {
@@ -379,12 +379,12 @@ try {
     New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 
     Invoke-Suite 'larp' @('--bin', 'vodka') 'rain::'
-    Invoke-Suite 'larp-gpu' @('--test', 'v072_cache_compat') ''
+    Invoke-Suite 'vi8-gpu' @('--test', 'v072_cache_compat') ''
     foreach ($filter in @('barriers::', 'descriptor::', 'framewarp::', 'overlay::', 'pipeline::', 'vendor::', 'list::', 'draw::')) {
-        Invoke-Suite 'larp-gpu' @('--lib') $filter
+        Invoke-Suite 'vi8-gpu' @('--lib') $filter
     }
     foreach ($filter in @('runtime::', 'apu::', 'dstorage::', 'placement::', 'gameinput::', 'settings::')) {
-        Invoke-Suite 'larp-hle' @('--lib') $filter
+        Invoke-Suite 'vi8-hle' @('--lib') $filter
     }
 
     $npm = (Get-Command npm -ErrorAction Stop).Source

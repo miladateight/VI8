@@ -10,8 +10,8 @@ $nsis = Get-Command makensis -EA 0 | Select-Object -First 1 -Expand Source
 if (-not $nsis) { $nsis = "$(Split-Path -Qualifier $PSScriptRoot)\Works\Tools\windows\nsis\makensis.exe" }
 if (Test-Path $dist) { throw "$dist exists already" }
 New-Item -ItemType Directory "$load\licenses", "$load\scripts" -Force | Out-Null
-Copy-Item -LiteralPath $Core "$load\vodka.exe"; Copy-Item -LiteralPath $Launcher "$load\VI8.exe"
-Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\README.md", "$PSScriptRoot\VERSIONS.md" $load
+Copy-Item -LiteralPath $Core "$load\vi8-runtime.exe"; Copy-Item -LiteralPath $Launcher "$load\VI8.exe"
+Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\README.md", "$PSScriptRoot\VERSIONS.md", "$PSScriptRoot\CREDITS.md" $load
 Copy-Item "$src\scripts\get-runtimes.ps1" "$load\scripts"
 $own = @{ 'Archivo-OFL' = 'crates\larp-overlay\assets\OFL.txt'; 'D3D12MA-LICENSE' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
     'D3D12MA-NOTICES' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'; 'NIS-LICENSE' = 'crates\larp-gpu\src\nis\LICENSE.txt'
@@ -20,7 +20,7 @@ $own = @{ 'Archivo-OFL' = 'crates\larp-overlay\assets\OFL.txt'; 'D3D12MA-LICENSE
 foreach ($n in $own.Keys) { Copy-Item -LiteralPath "$src\$($own[$n])" "$load\licenses\$n.txt" }
 Copy-Item -LiteralPath $Shaders "$load\shader-replace" -Recurse
 $files = Get-ChildItem $load -Recurse -File
-$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^(vodka\.exe|VI8\.exe|LICENSE|(README|VERSIONS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|shader-replace\\(nvidia-od\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
+$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^(vi8-runtime\.exe|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|shader-replace\\(nvidia-od\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
 if ($odd) { throw "not on the list: $($odd.FullName -join ', ')" }
 $latin = [Text.Encoding]::GetEncoding(28591)
 foreach ($f in $files) {

@@ -10,6 +10,6 @@ $commit = git rev-parse HEAD
 & "$PSScriptRoot\build\tmp\build.ps1" $Version
 $log = Get-Content "$PSScriptRoot\build\tmp\$Version.log" -Tail 1
 if ($log -notmatch "^built $([regex]::Escape($Version)) ") { throw "not built, not tagged: $log" }
-$hash = (Get-FileHash "$PSScriptRoot\out\$Version\vodka.exe").Hash.Substring(0, 12).ToLower()
-git tag -a "v$Version" $commit -m "$What (vodka.exe $hash)"
+$hash = (Get-FileHash "$PSScriptRoot\out\$Version\vi8-runtime.exe").Hash.Substring(0, 12).ToLower()
+git tag -a "v$Version" $commit -m "$What (vi8-runtime.exe $hash)"
 "v$Version $hash"

@@ -1,13 +1,13 @@
 use std::{env, fs, path::PathBuf};
 
-include!("../../crates/larp-gpu/src/retired_shaders.rs");
+include!("../../crates/vi8-gpu/src/retired_shaders.rs");
 
 const PACK_EXTENSIONS: &[&str] = &["dxil", "views", "interface", "cbvs", "srvs", "tsrvs", "tuavs"];
 
 fn emit_shipped_shaders() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let shaders_dir = manifest_dir.join("../../shaders/replace");
-    println!("cargo:rerun-if-changed=../../crates/larp-gpu/src/retired_shaders.rs");
+    println!("cargo:rerun-if-changed=../../crates/vi8-gpu/src/retired_shaders.rs");
     println!("cargo:rerun-if-changed={}", shaders_dir.display());
 
     let mut names: Vec<String> = Vec::new();
@@ -71,7 +71,7 @@ fn limit_imports_to_system32() {
 fn main() {
     println!("cargo:rerun-if-changed=icons/icon.ico");
     println!("cargo:rerun-if-changed=icons/icon.png");
-    // Release identity checked by scripts/build-release.ps1 (see apps/larp/build.rs).
+    // Release identity checked by scripts/build-release.ps1 (see apps/vi8-runtime/build.rs).
     println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
     let id = env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty());
     println!("cargo:rustc-env=VODKA_BUILD_ID={}", id.as_deref().unwrap_or("dev"));

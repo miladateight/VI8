@@ -2,7 +2,7 @@
 // road of the bridge decks, with its normal maps read at the level the render size calls for.
 //
 // Why: the title gives its material samplers a bias of log2(render / output) - 1 for its upscaler (word 12,
-// crates/larp-gpu/src/sampler.rs), -1.58 at Quality. The grooves of this concrete are in the layers' normal
+// crates/vi8-gpu/src/sampler.rs), -1.58 at Quality. The grooves of this concrete are in the layers' normal
 // maps, a few texels wide; at that bias they alias at a grazing view, and what a headlight makes of the aliased
 // normals is curved rings on the road that move with the car. Ray Reconstruction keeps them, DLSS less so
 // (#4431, #5267). A normal's highlight is not linear in it, so no upscaler averages that aliasing away as it does
@@ -23,7 +23,7 @@
 // upscaler 1706 -1.5 (0.09 of a level less than the formula). They changed together. Sizes that cannot be are
 // taken as no bias.
 //
-// The host uses this file only where it is right (ROADS, crates/larp-gpu/src/shader_replace.rs): the view heap of
+// The host uses this file only where it is right (ROADS, crates/vi8-gpu/src/shader_replace.rs): the view heap of
 // 1,000,000 slots, whose fixed slots are constants here, and texture_sharpness sharp with no level bias by hand.
 // Otherwise the translation draws the road. The interface matches the translation's, the code is not identical.
 //

@@ -1,4 +1,4 @@
-//! The layout of the running vodka.exe's address space: which allocations there are, how
+//! The layout of the running vi8-runtime.exe's address space: which allocations there are, how
 //! large, committed, in memory, and in pages of which size. No byte of their content is read.
 //! vi8-map [MIN_MB]
 use std::collections::BTreeMap;
@@ -19,10 +19,10 @@ fn main() {
         let (mut ok, mut pid) = (Process32FirstW(snap, &mut e), 0);
         while ok != 0 {
             let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
-            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("vodka.exe") { pid = e.th32ProcessID; }
+            if String::from_utf16_lossy(&e.szExeFile[..n]).eq_ignore_ascii_case("vi8-runtime.exe") { pid = e.th32ProcessID; }
             ok = Process32NextW(snap, &mut e);
         }
-        assert!(pid != 0, "vodka.exe does not run");
+        assert!(pid != 0, "vi8-runtime.exe does not run");
         let p = OpenProcess(PROCESS_QUERY_INFORMATION, 0, pid);
         assert!(!p.is_null(), "cannot open the process");
         let mut all: BTreeMap<u64, A> = BTreeMap::new();

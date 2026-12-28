@@ -46,7 +46,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
             rel.display()
         );
         remaining -= bytes.len() as u64;
-        if rel == Path::new("vodka.exe")
+        if rel == Path::new("vi8-runtime.exe")
             || rel == Path::new("larp.exe")
             || rel == Path::new("vodka-launcher.exe")
         {
@@ -59,7 +59,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         if rel == Path::new("vodka-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
+            if rel == Path::new("vi8-runtime.exe") {
                 installed_vodka_exe = true;
             }
             entries.push((rel, bytes));
@@ -78,10 +78,10 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
         "Downloaded VODKA release is missing vodka-launcher.exe"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
+    // Replace vi8-runtime.exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
     let core = if installed_vodka_exe {
-        "vodka.exe"
+        "vi8-runtime.exe"
     } else {
         "larp.exe"
     };
@@ -106,7 +106,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
 
 include!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../crates/larp-gpu/src/retired_shaders.rs"
+    "/../../crates/vi8-gpu/src/retired_shaders.rs"
 ));
 
 fn linked(meta: &fs::Metadata) -> bool {
@@ -406,19 +406,19 @@ impl<'a> Journal<'a> {
     }
 }
 
-// Older packages always install vodka.exe. With a custom runner name they
+// Older packages always install vi8-runtime.exe. With a custom runner name they
 // would leave the configured runtime unchanged and downgrade only the launcher.
 // Read the saved path without Config::load, which may migrate and rewrite it.
 pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Result<PathBuf> {
     let core = if selected.as_os_str().is_empty() {
-        current.with_file_name("vodka.exe")
+        current.with_file_name("vi8-runtime.exe")
     } else {
         selected.to_owned()
     };
     ensure!(
         core.file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("vodka.exe")),
-        "Select the VODKA executable (vodka.exe)"
+            .is_some_and(|n| n.eq_ignore_ascii_case("vi8-runtime.exe")),
+        "Select the VODKA executable (vi8-runtime.exe)"
     );
     crate::config::validate_path("larpExe", &core)?;
     let file = base.join("launcher-config.json");
@@ -439,7 +439,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
     // With no saved path only the adjacent runner is implied. In particular,
     // losing a previously verified external selection must cancel the install.
     let expected = if saved.as_os_str().is_empty() {
-        current.with_file_name("vodka.exe")
+        current.with_file_name("vi8-runtime.exe")
     } else {
         saved
     };
@@ -510,7 +510,7 @@ mod tests {
     fn package() -> Package {
         Package {
             entries: vec![
-                ("vodka.exe".into(), b"new core".to_vec()),
+                ("vi8-runtime.exe".into(), b"new core".to_vec()),
                 ("scripts/get-runtimes.ps1".into(), b"new script".to_vec()),
                 (
                     "shader-replace/0123456789abcdef.pixel.dxil".into(),
@@ -527,8 +527,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let current = base.join("vodka-launcher.exe");
-        let sibling = base.join("vodka.exe");
-        let chosen = base.join("separate/vodka.exe");
+        let sibling = base.join("vi8-runtime.exe");
+        let chosen = base.join("separate/vi8-runtime.exe");
         let other = base.join("game.exe");
         fs::create_dir(base.join("separate")).unwrap();
         for path in [&sibling, &chosen, &other] {
@@ -536,7 +536,7 @@ mod tests {
         }
         assert_eq!(rollback_root(base, &current, Path::new("")).unwrap(), base);
         assert!(rollback_root(base, &current, &other).is_err());
-        assert!(rollback_root(base, &current, Path::new("vodka.exe")).is_err());
+        assert!(rollback_root(base, &current, Path::new("vi8-runtime.exe")).is_err());
         let file = base.join("launcher-config.json");
         let mut before = b"\xef\xbb\xbf".to_vec();
         serde_json::to_writer(
@@ -595,7 +595,7 @@ mod tests {
         let root = dir.path();
         let current = root.join("portable.exe");
         let canonical = root.join("vodka-launcher.exe");
-        let core = root.join("vodka.exe");
+        let core = root.join("vi8-runtime.exe");
         let shaders = root.join("shader-replace");
         fs::write(&current, b"portable").unwrap();
         fs::write(&canonical, b"installed").unwrap();
@@ -609,7 +609,7 @@ mod tests {
         assert!(error.to_string().contains("Not a directory"));
         assert_eq!(fs::read(&shaders).unwrap(), b"obstruction");
         fs::remove_file(&shaders).unwrap();
-        assert!(attempt().unwrap_err().to_string().contains("vodka.exe"));
+        assert!(attempt().unwrap_err().to_string().contains("vi8-runtime.exe"));
         assert_eq!(fs::read(&core).unwrap(), b"original");
         drop(locked);
 
@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn missing_staged_file_after_backup_restores_the_original() {
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("vodka.exe");
+        let dest = dir.path().join("vi8-runtime.exe");
         fs::write(&dest, b"original").unwrap();
         let mut journal = Journal {
             backups: tempfile::tempdir_in(dir.path()).unwrap(),
@@ -720,7 +720,7 @@ mod tests {
         let current = root.join("vodka-launcher.exe");
         fs::write(&current, b"old").unwrap();
         let err = apply(package(), root, Some(&current), |_| {
-            fs::remove_file(root.join("vodka.exe"))?;
+            fs::remove_file(root.join("vi8-runtime.exe"))?;
             bail!("launch failed")
         })
         .unwrap_err();
@@ -742,7 +742,7 @@ mod tests {
     fn check_blocked_restore(separate: bool, lock_original: bool) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let core = root.join("vodka.exe");
+        let core = root.join("vi8-runtime.exe");
         let portable = tempfile::tempdir().unwrap();
         let launcher_dir = if separate { portable.path() } else { root };
         let current = launcher_dir.join("vodka-launcher.exe");
@@ -791,7 +791,7 @@ mod tests {
             let current = root.join("renamed.exe");
             let old = append_suffix(&current, ".old");
             let original = [
-                "vodka.exe",
+                "vi8-runtime.exe",
                 "renamed.exe",
                 "vodka-launcher.exe",
                 "shader-replace/adc5c689b0552cc2.mesh.dxil",
@@ -887,7 +887,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let current = root.join("vodka-launcher.exe");
-        let core = root.join("vodka.exe");
+        let core = root.join("vi8-runtime.exe");
         fs::write(&current, b"previous launcher").unwrap();
         fs::write(&core, b"previous runtime").unwrap();
         let config = root.join("launcher-config.json");

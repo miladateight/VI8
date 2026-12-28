@@ -165,7 +165,7 @@ pub fn install(app: &AppHandle, core: &Path, tag: Option<&str>) -> Result<Update
     let here = std::env::current_exe()?.parent().context("Missing launcher folder")?.to_owned();
     let same = |a: &Path, b: &Path| fs::canonicalize(a).ok().zip(fs::canonicalize(b).ok()).is_some_and(|(a, b)| a == b);
     ensure!(
-        core.file_name().is_some_and(|name| name.eq_ignore_ascii_case("vodka.exe")) && core.parent().is_some_and(|dir| same(dir, &here)),
+        core.file_name().is_some_and(|name| name.eq_ignore_ascii_case("vi8-runtime.exe")) && core.parent().is_some_and(|dir| same(dir, &here)),
         "The chosen core lies outside the launcher's folder. Choose the one beside VI8.exe before updating."
     );
     let info = match tag {

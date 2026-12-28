@@ -31,7 +31,7 @@ $workers = [Math]::Min(4, $run.captured_threads)
 if ($workers -gt 1) {
     & $exe replay-tables "$work\tables.vkt" --out "$work\parallel" --workers $workers
 }
-cargo test --locked -p larp-gpu --features replay --lib tablefill::
+cargo test --locked -p vi8-gpu --features replay --lib tablefill::
 ```
 
 The VKTABLE1 format stores the layout fields used by the decoder, slot index bits, table kind, anonymized thread and ordinal, and the complete expected output. The reader checks the BLAKE3 digest, count, record boundaries and order. Entries past the slot count follow the same filtering as live calls. Duplicate entries stay in order. The reference checks before and after measurement cover every decoded output. A mismatch invalidates the run.

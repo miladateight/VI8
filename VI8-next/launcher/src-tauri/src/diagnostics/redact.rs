@@ -269,11 +269,11 @@ mod tests {
     fn preserve_module_paths_timestamps_and_other_colon_separated_values() {
         let s = scrubber();
         for line in [
-            "12:34:56.789 ERROR larp_gpu::host: device lost 0x887A0005",
-            "larp_gpu::cache::add failed in foo::dead_code",
+            "12:34:56.789 ERROR vi8_gpu::host: device lost 0x887A0005",
+            "vi8_gpu::cache::add failed in foo::dead_code",
             "frame <T as core::ops::Add>::add in Foo<T>::{closure#0}",
             "WARN adapter 10:20:30:40:50:60",
-            "larp_gpu::d3d12::device::create: step 1",
+            "vi8_gpu::d3d12::device::create: step 1",
             "info std::thread::Builder video::decoder::ffmpeg",
             "0xC0000005 amdxc64.dll+0x1234",
         ] {
@@ -329,8 +329,8 @@ mod tests {
             "WARN 0xC0000005 amdxc64.dll+0x1234"
         );
         assert_eq!(
-            s.line("ERROR larp_gpu::host: device lost"),
-            "ERROR larp_gpu::host: device lost"
+            s.line("ERROR vi8_gpu::host: device lost"),
+            "ERROR vi8_gpu::host: device lost"
         );
     }
 }

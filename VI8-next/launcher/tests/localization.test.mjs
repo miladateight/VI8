@@ -33,7 +33,7 @@ globalThis.document = { documentElement: {} }
 test('the RTSS crash notice uses the translated Play card text', async () => {
   const lines = [
     'RivaTuner Statistics Server (RTSS) hooked into DLSS Frame Generation and caused the crash.',
-    'Close RTSS or set Application detection level to None for vodka.exe, then restart the game. MSI Afterburner can stay open without its overlay.',
+    'Close RTSS or set Application detection level to None for vi8-runtime.exe, then restart the game. MSI Afterburner can stay open without its overlay.',
     'If the game still crashes, try disabling Frame Generation.',
   ]
   for (const lang of languages) {
@@ -140,16 +140,16 @@ test('the driver cache row is translated in every locale', async () => {
 })
 
 test('lighting tile warnings preserve the release IDs and the repair in every locale', async () => {
-  const pack = 'shader-replace matches launcher build 123456789abc-20261220123456 (9-bit wide-tile format). The selected vodka.exe '
-  const old = pack + 'is VODKA v0.8.1 (build da4549a76632-20261219050901). Mixing tile formats across releases causes horizontal shadow striping and broken lighting. Select vodka.exe and shader-replace from the same release.'
-  const custom = pack + 'has no matching release stamp (custom/dev build). A core based on v0.8.1 or older causes horizontal shadow striping with this pack. If shadows or lighting look wrong, restore the official vodka.exe from this release.'
-  const error = 'Incompatible lighting-tile shaders: pre-v0.9.0 shaders use an 8-bit tile layout. This v0.9.0+ vodka.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal shadow striping and broken lighting. Restore vodka.exe and shader-replace/ together from the same complete VODKA release.'
+  const pack = 'shader-replace matches launcher build 123456789abc-20261220123456 (9-bit wide-tile format). The selected vi8-runtime.exe '
+  const old = pack + 'is VODKA v0.8.1 (build da4549a76632-20261219050901). Mixing tile formats across releases causes horizontal shadow striping and broken lighting. Select vi8-runtime.exe and shader-replace from the same release.'
+  const custom = pack + 'has no matching release stamp (custom/dev build). A core based on v0.8.1 or older causes horizontal shadow striping with this pack. If shadows or lighting look wrong, restore the official vi8-runtime.exe from this release.'
+  const error = 'Incompatible lighting-tile shaders: pre-v0.9.0 shaders use an 8-bit tile layout. This v0.9.0+ vi8-runtime.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal shadow striping and broken lighting. Restore vi8-runtime.exe and shader-replace/ together from the same complete VODKA release.'
   for (const lang of languages) {
     await setLanguage(lang, null)
     for (const text of [old, custom, error]) {
       const message = backendText(text)
       assert.notEqual(message, text, lang)
-      assert.ok(message.includes('vodka.exe'), lang)
+      assert.ok(message.includes('vi8-runtime.exe'), lang)
       if (text !== error) {
         assert.ok(message.includes('123456789abc-20261220123456'), lang)
         assert.equal(backendText('Warning: ' + text), message, lang)
@@ -216,7 +216,7 @@ test('a start stopped by old shader files names the folder in use and the way ba
 })
 
 test('native shader warnings keep the affected paths and point to the localized controls', async () => {
-  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected vodka.exe: restore it from the matching VODKA release, or select the vodka.exe of the new release in Settings → Launcher → Folders → VODKA core. Missing files: test.dxil'
+  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected vi8-runtime.exe: restore it from the matching VODKA release, or select the vi8-runtime.exe of the new release in Settings → Launcher → Folders → VODKA core. Missing files: test.dxil'
   const foreign = 'Warning: found 2 foreign file(s) in shader-replace. Foreign shader packs can cause missing pipelines or a black 3D world. Open System → Health → Remove foreign shaders to clean it.'
   for (const lang of languages) {
     await setLanguage(lang, null)
@@ -258,7 +258,7 @@ test('Windows display language, regional aliases and manual overrides', async ()
 
 test('Vietnamese covers the native descriptions used when the launcher has no shorter copy', async () => {
   const vi = (await import('../src/locales/vi.ts')).default
-  const settings = read('../../crates/larp-game/src/settings.rs')
+  const settings = read('../../crates/vi8-game/src/settings.rs')
   const descriptions = new Set()
   for (const [, literal] of settings.matchAll(/(?:about: |untested\("[^"]+", "[^"]+", )("(?:[^"\\]|\\.)*")/g)) {
     descriptions.add(JSON.parse(literal))
@@ -596,7 +596,7 @@ test('Raw reflections name their needs and what they hold in every locale', asyn
 test('frame pacing is translated and described the same way in F10 and the launcher', async () => {
   const { label, description } = settingCopy.frame_pacing
   assert.equal(friendlyDescriptions.frame_pacing, description)
-  const f10 = read('../../crates/larp-hle/src/settings/menu/catalog.rs')
+  const f10 = read('../../crates/vi8-hle/src/settings/menu/catalog.rs')
   const [, name, about] = f10.match(/"frame_pacing" => row\("([^"]+)",\s*"([^"]+)"\)/)
   assert.deepEqual([name, about], [label, description])
   for (const code of languages) {
@@ -855,7 +855,7 @@ function requiredMessages() {
       if (key !== 'gameLanguage' || value === 'auto') required.add(label)
     }
   }
-  const settings = read('../../crates/larp-game/src/settings.rs')
+  const settings = read('../../crates/vi8-game/src/settings.rs')
   for (const label of titleChoiceLabels(settings)) required.add(label)
   for (const root of modules) {
     function scan(node) {
@@ -894,8 +894,8 @@ function requiredMessages() {
     "Enabled in Windows settings. The current state could not be checked.",
     "Disabled in Windows settings. The current state could not be checked.",
     "Check pending. Recheck when the installation is no longer in use.",
-    "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets).",
-    "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
+    "The driver's shader heap is raised for vi8-runtime.exe (fewer 0x887A0005 device resets).",
+    "Missing shader-replace folder next to vi8-runtime.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
     "Downloading official archive",
     "Verifying archive files",
     "Installing verified files",
@@ -919,7 +919,7 @@ function requiredMessages() {
   const finished = completion.match(/format!\("([^"]+)", kind\.label\(\)\)/)[1]
   const kindLabels = processSource.match(/fn label\(self\).*?match self \{([^}]+)}/s)[1]
   for (const [, label] of kindLabels.matchAll(/Self::\w+ => "([^"]+)"/g)) required.add(finished.replace('{}', label))
-  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NIS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
+  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NIS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vi8-runtime\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
 
@@ -956,7 +956,7 @@ test('startup recovery renders localized notices and opens only the relevant des
     commitCapturedKey: token => calls.push(['binding', token]),
     t, esc, backendText, tx: (...args) => esc(t(...args)), icons: {}, notice: undefined,
     setupChecks: [{ fix: true }], isBulkSetupFix: () => true,
-    config: { paths: { gameDir: 'F:/old', larpExe: 'F:/vodka.exe' } },
+    config: { paths: { gameDir: 'F:/old', larpExe: 'F:/vi8-runtime.exe' } },
     pathFields: [{ key: 'gameDir', label: 'Game Folder' }], updateInstalling: false, updateRevision: 0,
     tab: 'Play', capturingBind: {}, runtimeBusy: false, runtimeRequest: 0, renderPane() {},
     el(id) {
@@ -1223,7 +1223,7 @@ test('Map / View stays rebindable and explains the camera shortcuts in every lan
   assert.equal(view.label, 'Map / View')
   assert.equal(view.pad, 'View')
   assert.match(view.description, /Opens the map.*D-Pad Down.*Space.*cycle cameras/)
-  const runtime = read('../../crates/larp-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
+  const runtime = read('../../crates/vi8-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
   for (const [row, binding] of [[view, 'V'], [down, 'Down']]) {
     const meta = runtime.split('\n').find(line => line.includes('ControlMeta { key: "' + row.key + '"'))
     assert.ok(meta.includes(row.label) && meta.includes('default_text: "' + binding + '"'))
@@ -1305,7 +1305,7 @@ test('conflict buttons name the binding they remove and distinguish multiple key
 })
 
 test('aircraft bindings match F10 defaults and have translated controls', async () => {
-  const runtime = read('../../crates/larp-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
+  const runtime = read('../../crates/vi8-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
   const aircraft = keybindGroups.find(group => group.title === 'Vehicles and aircraft').actions
   const html = keyboardFixture().renderKeybindsTab()
   for (const key of ['aircraftBumperYaw', 'aircraftTenkeyless']) {
@@ -1339,7 +1339,7 @@ test('aircraft bindings match F10 defaults and have translated controls', async 
 test('all 14 catalogs and English fallback cover the stick messages', async () => {
   globalThis.document = { documentElement: {} }
   const stickKeys = ['left_stick_sensitivity', 'right_stick_sensitivity', 'left_stick_curve', 'right_stick_curve']
-  const title = read('../../crates/larp-game/src/settings.rs')
+  const title = read('../../crates/vi8-game/src/settings.rs')
   const messages = new Set(stickKeys.flatMap(key => [
     title.split('key: "' + key + '"')[1].match(/label: "([^"]+)"/)[1],
     friendlyDescriptions[key],
@@ -1428,7 +1428,7 @@ test('PC Setup guides and reviewed-change details are translated in every catalo
   const samples = [
     ['System managed, but only 7 GB free on C:. Windows needs about 20 GB free to grow the pagefile, or the game can crash with os error 1455.', ['7', 'C:']],
     ['Configured with a system-managed pagefile on D:. Restart Windows to apply it.', ['D:']],
-    ['The NVIDIA driver profile "Example Profile" turns DXR off for vodka.exe, so the game cannot use ray tracing.', ['Example Profile', 'vodka.exe']],
+    ['The NVIDIA driver profile "Example Profile" turns DXR off for vi8-runtime.exe, so the game cannot use ray tracing.', ['Example Profile', 'vi8-runtime.exe']],
     ['Could not be checked (feature query: 0x887A0004).', ['887A0004']],
   ]
   for (const code of languages) {
@@ -1475,11 +1475,11 @@ test('Bindings: saving a stale edit explains how to recover in each language', a
 })
 
 test('Play: the missing shader-replace launch error is localized and keeps its path', async () => {
-  const literal = /"(Missing 'shader-replace' folder next to vodka\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
+  const literal = /"(Missing 'shader-replace' folder next to vi8-runtime\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
   assert.ok(literal, 'The launch environment no longer sends this message')
   const path = 'F:\\Games (SSD)\\VODKA\\shader-replace'
   const message = literal.replace('{}', path)
-  const key = 'Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
+  const key = 'Missing shader-replace folder next to vi8-runtime.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
   await setLanguage('en', null)
   assert.equal(backendText(message), message)
   for (const code of languages) {
@@ -1490,7 +1490,7 @@ test('Play: the missing shader-replace launch error is localized and keeps its p
 })
 
 test('Play: the first shader scan line is not shown as raw tool output', async () => {
-  const sent = /println!\("(containers\s+scanning for shaders)"\)/.exec(read('../../apps/larp/src/translate/prepare.rs'))?.[1]
+  const sent = /println!\("(containers\s+scanning for shaders)"\)/.exec(read('../../apps/vi8-runtime/src/translate/prepare.rs'))?.[1]
   assert.ok(sent, 'prepare.rs no longer prints this line')
   for (const code of [...languages, 'en']) {
     await setLanguage(code, null)

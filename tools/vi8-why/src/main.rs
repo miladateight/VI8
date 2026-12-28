@@ -163,7 +163,7 @@ unsafe fn states(pid: u32, buffer: &mut Vec<u64>) -> HashMap<u32, (u32, u32, i32
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let (dir, secs, want) = (&a[1], a[2].parse::<u64>().unwrap(), &a[3]);
-    let pid = processes().into_iter().find(|p| p.1.eq_ignore_ascii_case("vodka.exe")).expect("the game does not run").0;
+    let pid = processes().into_iter().find(|p| p.1.eq_ignore_ascii_case("vi8-runtime.exe")).expect("the game does not run").0;
     unsafe {
         timeBeginPeriod(1);
         SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);

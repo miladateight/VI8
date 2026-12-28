@@ -1,183 +1,39 @@
 # VI8 versions
 
-Every version is a git tag (`git tag`, `git show v0.0.7`, `git diff v0.0.6 v0.0.7`). The program is in `out\<build>`.
-fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 fps, so a single number proves nothing.
+## Where VI8 stands
 
-| Version | What changed | Build (vodka.exe SHA-256) | Result |
+Frames a second, each place flown twice, in turn with the program VI8 started from. Both as a player has them: that one as it installs itself, VI8 with the profile it makes for the PC (upscaling at native resolution, all crowds and traffic). Core i5-9500, RTX 3070, 1920×1080, no generated frames.
+
+| Place | Before | VI8 0.0.22 | |
 |---|---|---|---|
-| vodka-0.9.2 | the original, unchanged | `vodka-win64` (286fd48de30c) | 23.7-24.2 / 23.4-24.3 |
-| 0.0.1 | first version, read-ahead and thread changes | replaced | slower than the original, given up |
-| 0.0.2 | clean fork, PGO training repaired | `out\base` (e5be98ec78e1), `out\pgo1` (b1623803fb5b) | pgo1: 25.1-26.3 / 27.7 |
-| 0.0.3 | freeze log from 180 ms, mark at every picture, trials by turns | | tools, no speed |
-| 0.0.4 | keyboard scanned only after input | | |
-| 0.0.5 | decoded data in up to 7 GB of RAM | | |
-| 0.0.6 | all pipelines made at the start | | no more shader stalls of that kind |
-| 0.0.7 | shader files packed | | start from 2-2.5 min to 55 s |
-| 0.0.8 | trials: storage readers' priority | | open, off |
-| 0.0.9 | trials: third draw translator | | no gain in a whole round with PGO (run-bzu67n); off |
-| 0.0.10 | trial: no priority boost | | 2 to 3 % slower with PGO (run-5lri5x); off |
-| 0.0.11 | all of the above, PGO trained anew | `out\next11` (e1876076563c) | not measured by itself |
-| 0.0.12 | freed streaming memory kept in RAM, version shown | `out\0.0.12` (c8e47981716f) | cap 60: 22.3-23.4 / 26.1-29.3 (4 rounds); meant for the crash, did not stop it (see 0.0.13) |
-| 0.0.13 | guard: the title's workers make way for a late picture | `out\0.0.13` (6d0bff8629cc) | hand-made freeze 129-214 ms -> 78-91 ms; open. 3 rounds of 4 crashed at the jump to the city, but the original crashed there too that night (run-ydnu2K), so this version is not the cause |
-| 0.0.14 | the title's workers no longer spin while they wait for their turn in a ring (title+0x2426c3) | built only as part of 0.0.15 | no measurable speed; 5 whole rounds without a picture over 120 ms, but the round with it off had none either |
-| 0.0.15 | 2 MB pages for the title's code (92 MB), its general heap (1.6 GB) and 3 GB of ours | `out\0.0.15` (26cdb31f821a) | cap 60, one whole round: 37.9 / 23.0 / 26.9 / 27.9 / 25.5 / 26.4 (road, city, coast, Gellhorn, Jason, drive), longest picture 97 ms; the original an hour later 38.0 / 23.3 / 26.5 / 26.7 / 25.7 / 28.5, longest 175 ms: level in speed. The second round crashed at the jump to the city like the original. In quick builds, one round each, the pages gave 4 to 8 % in every part (run-1hmNu6 on, run-dtaz8u off) |
-| 0.0.16 | frame caps 25 and 35 as settings | `out\0.0.16` (91e36460ac06) | cap 25: display off 22.0 in the city and 28 % uneven, display on 22.5 and 9 %. Cap 60, display on, minutes apart: with little memory (S9vlIN) 39.3 road, **28.3 city**, 28.7 coast, 31.2 Gellhorn, 25.5 Jason; as built (lmxgO4) 35.3 road, 23.9 city |
-| 0.0.17 | the 7 GB cache and the 3 GB of kept blocks taken back; two faults of the large pages mended | `out\0.0.17` (263d5fe1696e) | cap 60: 37.5 road, 25.8 coast, 26.9 Gellhorn, 25.8 Jason (its 30.0 in the city does not count: 1846 draws, the city had not loaded). With frames generated 2x, shown a second: cap 25 50.0 / 43.7 / 48.3 / 49.6 / 47.5 / 45.4, cap 30 59.7 / 42.3 / 48.8 |
-| 0.0.18 | guard for the crash at the jump to another area (`jump_guard.rs`); connections refused to the title are in the log | `out\0.0.18` (43e7673c4246) | frame generation saved as off, cap 60, four whole rounds: road 39.4 39.2 38.4 36.6, city 25.0 25.1 24.2 22.7 (loaded, 4200 to 5000 draws), coast 27.2 to 27.6, Gellhorn 27.3 to 27.8, Jason 25.7 to 26.5, drive 30.1 24.3 24.3 21.6. **The guard caught the crash once (run-vg4LCX) and the round went on to its end** |
-| 0.0.19 | pipelines fetched ahead (no gain), title heaps read in place, C parts with clang-cl, fresh profile | `out\0.0.19` (3d8aa90a8cad) | a step on the way, not released: `fetch-ahead` +0.13 % (error 0.70) |
-| 0.0.20 | 0.0.19 without fetching ahead, profile trained anew; the launcher flies lists of rounds (`VI8_BENCH`) | `out\0.0.20` (46df1e382f6d) | city alone, pacing off, cap 60, Native, five fair rounds each by turns with 0.0.18: **23.1 +-0.2 against 22.2 +-0.4 fps, 4.3 % more (error 1.9)**; 41.6 against 43.3 ms at 4600 draws. With the user's settings (pacing on, Native, cap 40): road 36.9 36.5, city 22.5 22.6, coast 23.7 26.9, Gellhorn 27.0, Jason 25.2, drive 20.4; uneven 1 % (drive 8 %), 1 % low in the city 17.6 and 18.7, longest there 63 and 59 ms |
-| 0.0.21 | NVIDIA's updater of DLSS models (25 copies for two minutes at every start) kept out | `out\0.0.21` (4e899cfefe9d) | mean the same (22.4 against 22.6), 1 % low in the city 17.4 against 16.3, no spikes in four rounds; DLSS as before |
-| 0.0.22 | three draw translators on six threads instead of two; the launcher shows this PC's processor and card, asks the card what it lacks, fits the settings by three measured rounds and updates itself from our releases; a settings folder of its own; 2 MB pages only with 28 GB or more | `out\0.0.22` (d1c53c41035f) | open road 38.8 and 38.5 fps, coast 28.2 and 28.5, city 22.9 and 26.3; see "Eleven switches" for the translators |
+| Open road | 30.0 29.9 (held at 30) | **38.8 38.5** | +29 % |
+| Coast | 23.7 25.5 | **28.2 28.5** | +15 % |
+| Port Gellhorn | 26.5 | **30.2** | +14 % |
+| Jason's house | 22.9 23.0 | **27.0 26.9** | +17 % |
+| City | 23.5 20.6 | **22.9 26.3** | +12 %, the rounds overlap |
+| Fast drive | 20.5 20.4 | **22.2 23.8** | +12 % |
 
-With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
+VI8 draws more than twice as many pixels here (native against two thirds a side); its profile draws small things 70 % as far, which spares the processor. Port Gellhorn counts one round each, the others broke off. The city is the hardest place, and the one being worked on.
 
-0.0.1, 0.0.2 and 0.0.11 are the exact sources of their builds. 0.0.3 to 0.0.10 were put together afterwards, one subject
-each: git was only started at 0.0.11, and the builds of that day (next1 to next10) held mixtures of them:
-next1 26.5 / 28.1, next2 23.9 / 26.5, next4 23.6 / 25.3 (with PGO); next6 24.0 / 27.2, next7 25.0-25.2 / 26.4-27.0,
-next8 to next10 21.9-23.1 / 20.0-22.7 (PGO silently lost). The original also has the 0.4 s freezes.
+Beyond speed: the title's crash at a jump to another area is caught; the stalls of 0.3 to 0.5 seconds from pipelines made in play are gone; starting takes under a minute once the shaders are ready, instead of two and a half.
 
-## Learned on 2026-12-27, morning
-- `build\tmp\thin.sh NAME` builds with the profile in 6 minutes instead of 47, but its frame rate is some 5 % lower: compare such builds only with each other. `quick.sh` takes 1 to 3 minutes and is slower still.
-- The processor is full to the last bit in the city (idle 0.00 of 6 cores, 4.08 GHz, no power limit), the card waits for nothing. More frames come only from less work.
-- Late pictures wait for our draw translators (half the picture's time and more), and these are ready without a processor 29 % of the time. Putting them above the title's workers does not help: `demand-highest` -2.4 % of a frame (error 1.6), `demand-critical` 5 % worse, `list-early` doubled the steps. Off or taken out.
-- `stream-pages`, `data-pages` (more memory in 2 MB pages): no more speed in one round (run-PRpjtr). Off.
-- Rounds of any version, the original too, are now even, now uneven (steps over 10 ms 15 to 56 %): never judge evenness by one round.
-- The crash at the benchmark's jump to the city comes with every version, the original (2 of 5) and 0.0.15 (1 of 3) included. Large pages do not cure it.
-- Crowd and traffic at 40 %: city 24.5 instead of 23.0 (65 %), elsewhere +0.4 to +1.0, drive the same. The user wants both at 100 % and set so at 10:42: leave them. All rounds before were at 65 %, so new ones at 100 % cannot be compared with them.
-- The card runs without Resizable BAR (256 MB of 8 GB); the source has a lighter way with it. That is a BIOS setting (ASUS PRIME B365-PLUS) and perhaps a new card firmware, the user's to decide.
-- `VI8.exe` (the launcher, `VI8-next\launcher`): build with `npx vite build`, then cargo in `src-tauri`; `build\tmp\vi8app.ps1 CORE` installs and opens it.
+## Versions
 
-## The lost speed (user's finding, 2026-12-27; to do first)
-City, crowd and traffic 65 %, pacing off: `base` 24.3 24.8, `pgo1` 26.3 25.5 25.1, next1 23.4 26.5; then 0.0.12 to 0.0.15 22.3 to 23.4 in 8 rounds. The ranges do not overlap: a real loss, not noise as said before.
-The early rounds had cap 30, the later ones 60: rule that out first with `base`, `pgo1` and 0.0.15 by turns under one setting, then take back what came between v0.0.2 and v0.0.12 in halves.
-First answer (run-00sNu0, 11:07): `pgo1` today, cap 60, crowd and traffic 100 %: 36.7 / 26.5 / 26.1 / 26.3 / 25.0 / 24.5. The cap is not the reason: later versions made 23 in the city even at 65 %.
-The 35 fps rounds of 25 December (a4bXb4, sRUIiy) do not count: the city was not loaded (under 2000 draws a picture instead of 4500).
+| Version | What came |
+|---|---|
+| **0.0.22** | Three translators on six threads (+19 % at the same draws in the city). VI8 fits itself to the PC, tells what a card lacks, updates itself, has its own settings folder |
+| 0.0.21 | NVIDIA's model updater no longer runs beside the game |
+| 0.0.20 | A fresh profile for the compiler: +4 % in the city. Smooth pacing found out as the cure for uneven pictures |
+| 0.0.19 | A step on the way, not released |
+| 0.0.18 | The crash at a jump to another area is caught |
+| 0.0.17 | Two faults of the large pages mended, memory handed back to the title |
+| 0.0.16 | Frame caps of 25 and 35 |
+| 0.0.15 | The title's code and heaps in 2 MB pages |
+| 0.0.14 | The title's workers no longer spin while they wait |
+| 0.0.13 | Its workers make way for a late picture |
+| 0.0.12 | Freed streaming memory stays in RAM |
+| 0.0.11 | The compiler's profile taken anew |
+| 0.0.6 to 0.0.8 | All pipelines ready at the start, shader files packed: the start falls from 2.5 minutes to 55 seconds |
+| 0.0.2 to 0.0.5 | Compiled from a profile taken in the game; tools that find stalls |
 
-### The right measure: a picture's cost at the same number of draws
-fps alone misleads: the more of the city is loaded, the more is drawn (3400 to 5000 a picture between rounds), and 1000 draws cost 2.15 ms.
-`build\tmp\cost.pl NAME:RUN,RUN` compares at 4600 draws. Crowd and traffic 65 %: base 36.0, pgo1 35.8, next1 36.4, 0.0.12 37.9 (6 rounds, +-0.25), 0.0.15 38.0; the cap (30 or 60) costs nothing.
-At 100 %: pgo1 38.4, 0.0.15 40.4, 0.0.15 with the three memory users off 37.7 (`LARP_INFLATE_CACHE_MB=512 LARP_PRELOAD_NO_DEPTH=auto VI8_OFF=arena-keep`, run-MhCw0y).
-WITHDRAWN (12:10): "the three memory users cost 2 ms". One round each said so, the repeats did not: 0.0.15 with the 3 GB kept is 40.4 and 35.4 ms, without 37.7, 36.3 and 37.9. The same exe differs by up to 5 ms from round to round, so one round can show nothing under some 3 ms.
-The keeping does not prevent the crash at the jump to the city either (run-UYFFM3 with it, run-Ybl1Tc without).
-
-### The frame cap (user's idea, 2026-12-27): the real cause of the uneven city
-Exe 0.0.15, crowd and traffic 100 %, city pass. "Uneven": share of pictures more than 10 ms off the one before (`caps.pl`).
-
-| Cap | Round | fps | 1 % low | step, middle | uneven |
-|---|---|---|---|---|---|
-| 60 | MhCw0y, t6AhC5, UikUZC, 102Gl4 | 22.5 to 27.2 | 12.2 to 15.1 | 4.9 to 7.3 ms | 25 to 38 % |
-| 35 | CtcuCy (45 s) | 24.6 | 15.0 | 4.0 ms | 21 % |
-| 30 | NmZx19 | 28.2 | 17.9 | 0.8 ms | 7 % |
-| 30 | xO6cDQ (38 s, a heavier city) | 23.6 | 15.3 | 4.2 ms | 19 % |
-| 25 | et9iQO | 24.2 | 16.3 | 0.1 ms | 3 % (coast 0 %) |
-| 20 | GOXznJ | 20.0 | 18.4 | 0.5 ms | 0 % (0 % in every part) |
-
-25 was as even in a second round that was stopped early (R0ybzO, from the log only). 30 holds only while the city is light.
-All earlier rounds say the same: 13 with cap 30 (base to next7 and the original) 13 to 35 % uneven, 10 with cap 60 (0.0.12 to 0.0.15 and the original) 19 to 56 %.
-The mean fps does not gain from 60. (The older rounds at 60 were flown with the display off, see "Solved" below: they prove nothing about the cap.)
-On a 60 Hz display 30 is two refreshes and 20 three; 25 fits only 50 Hz (the TV offers 50 at 1080p).
-
-## Solved: the "lost speed" was the TV being off (2026-12-27, 15:30)
-With the display off (Windows turns it off after 5 idle minutes) Windows composes the game's picture itself: `dwm` takes 0.2 to 0.4 of a core instead of 0.04, and the game's window is not in front. All 98 kept rounds agree: sound endpoint SAMSUNG = display on = little dwm (66 of 66), Realtek = display off = much dwm (32 of 32).
-- Every whole round of 0.0.12 to 0.0.15 before 11:00 on the 27th, and of the original beside them (F3Zn2U, fI0nSY, vDXyLK), was flown with the display off; base to next10 with it on. Comparing the two groups was wrong. zB1wR5 (25.1, "the partial one") was the only round of that night with the display on.
-- With the display on 0.0.15 makes 22.5 to 27.2 in the city at 60 and 100 % crowd (mean 25.4, five rounds), pgo1 26.5: no loss in our changes can be shown.
-- Withdrawn with it: "the raise of the cap from 30 to 60 was most of what felt broken again". The cap's own effect stands: its table was flown with the display on.
-- Large pages against none (1hmNu6, dtaz8u), queue-turn and the thin builds were compared inside the display-off night: fair among each other, not against earlier rounds.
-**Rule:** start `build\tmp\screen-on.ps1 14` before every round and check `endpoint="SAMSUNG` in victory.log; `dwm.pl` and `bg.pl` show what else took the processor.
-
-### The one real loss of ours: two memory users together
-All rounds with the display on, ms a picture of the city at 4600 draws (`cost.pl`):
-- 7 GB of decoded data AND 3 GB of kept blocks (as built since 0.0.12): 40.4, 39.9, 41.6 (lmxgO4: 23.9 fps, too short to count) = 40.6 +-0.5
-- one of them: 38.0, 35.4
-- none (512 MB as upstream): 37.8, 36.3, 35.0, 34.4, 38.6, 39.8 (the last two under a cap) = 37.0 +-0.9
-Some 3.5 ms or 2 to 3 fps. So the withdrawal at 12:10 was half wrong: neither alone shows it, both together do. The user had named it the day before ("the change that loads the city from one place"). Taken back in 0.0.17; `LARP_INFLATE_CACHE_MB=7168` and `VI8_ON=arena-keep` bring them back. All pipelines in RAM stay: no loss seen.
-
-### A report by ChatGPT, checked against our code (2026-12-27)
-True and mended in 0.0.17: 3 GB leaked if the allocator refuses them (`own_large_pages`); handles left open and the image replaced although a thread could not be stopped (`large.rs`, now it leaves the image alone); the third translator on trial sleeps in a loop. That one is put back: it only counts with three translators asked for by hand, and without those lines the profile no longer fits `thin::start`, the hottest loop of all (exe 2 MB smaller, built in 8 minutes and not 44; the guard in vi8-build.ps1 caught it). To be removed before the next training run.
-**Rule:** any change to `list/thin.rs`, `draw.rs` or `host.rs` can cost their profile: compare the "hash mismatch" names in the build log with the last version's.
-True, small, left: the packing queue counts blobs and not bytes (512 of some 32 KB); a refused blob is only forgotten for the run, its replacement counts from the next.
-Its warning that comparisons need like conditions was right in the way that mattered most.
-
-### Can the city make 40 real frames? (2026-12-27, evening) No, and why
-- `vi8-prof` in the city, 0.0.17: 70 % of the processor is the title's own code, 30 % the layer (two draw translators 22 %, the rest sound, storage, copies). 40 fps needs a third less work in all; leaving out the whole layer would just reach it.
-- Every quality setting at its lowest and draw scale 40 % (run-kIwPpf, a whole round): 39.7 / 23.6 / 27.3 / 28.4 / 26.5 / 26.6. No gain in the city: lowering the picture's quality is not worth it. The card is not the limit.
-- Frames generated 2x (DLSS, through the unlocker on the RTX 3070) cost the processor nothing that shows: real 23.7 in the city, shown 43.7. That is the way to 40 and more everywhere. Half of them are made up, and the delay of the controls stays that of the real ones. 25 x 2 = 50 fits the TV's 50 Hz, 30 x 2 = 60 its 60 Hz.
-- How long the city takes to fill after the jump does not depend on the size of the cache (`fill.pl`: middle 15 s with 512 MB and with 7 GB); now and then a round takes 90 s.
-- The benchmark page read the whole history every 2 s while a round ran (0.13 of a core with the web view): now every 10 s. Others' share 8 -> 5 %.
-- For trials: `VI8_SET=key=value;key=value`, `VI8_CAP=30`, `VI8_FG=2x` change one round only.
-
-### The crash at the jump to the city
-15 of 106 rounds (`crash.pl`), 14 of them at title+0x43b750, called from title+0x1581200, the original too. Always with rax 0x263010000: a table of the title's own between its 20 MB heap and the 2 GB one, read before its memory is there (run-4g9vHe: "never committed" at the first look, "read-write" a moment later). Cap 60: 12 of 45; cap 30: 3 of 45; 20, 25, 35: 0 of 6. To go on, some 300 bytes of title code at these two places have to be read: needs the user's yes.
-The title then tries to send a 48 MB report to its maker; the layer refuses every connection off this PC (`net.rs`), from 0.0.18 on the log says so.
-
-### The crash at the jump, understood (0.0.18)
-The user allowed the 300 bytes (27 December, 18:20). The title goes through a pool of its own and sets a byte to 1 through a pointer in each member marked as in use (title+0x15811f3, +0x43b750). At a jump a member can be marked before it is filled: the pointer is old memory, or the member's page is not there. `jump_guard.rs` steps over such a member, only for that instruction, that caller and that code. The log says how often ("VI8 jump guard").
-
-### Where the processor's time goes in the city (0.0.17, run-7QX9q6, 6.37 "cores" seen)
-Title 3.16, spread over 7600 places, none above 0.02: no loop left that only waits. The layer 1.90 (translators 1.23, reading streamed memory 0.20, sound 0.35, unpacking 0.08), the driver 0.51, copies 0.16, ntdll 0.22, D3D12 0.07, **DLSS frame generation 0.20 although off**: its files are loaded whenever the SAVED setting is on, as it was in every round so far. With the setting saved as off the launcher leaves them out.
-Windows gives nothing away: no virtualisation-based security, high performance plan, two memory channels, others 5 %.
-
-### Without NVIDIA's frame generation package (0.0.18)
-Saved as off, the launcher leaves the unlocker out and the package is not loaded (3 % of the processor). Against five rounds with it: pictures cost the same within the error (37.8 +-0.8 ms against 36.2 +-0.6), but the city is far more even: steps over 10 ms 13 to 26 % instead of 25 to 41 %, spikes 13 to 24 a minute instead of 39 to 93.
-- UdO3NF (21.4 in the city) was slowed by the profiler and by my own watching (a `tasklist` every second): `livecity.sh` looks every 6 s now, `series.sh` every 10 s. No profile and no watching in a round that is to count.
-- Series: `VI8_SERIES=1` lets the launcher's repeats go on after a round that fails.
-- `road.pl`: the road between 20 and 55 s is the steadiest measure; the same exe still gives 36.8 to 42.5.
-- The four rounds one after the other got slower (35.9, 37.5, 38.0, 39.7 ms): not heat, see 2026-12-28.
-Left for later: the sound decoder (4 % of the processor) is built with cl and not with clang-cl, which the source prefers (perhaps 1 %); the translators (`State::bind`, `stand`, `stage_lists`).
-
-## Learned on 2026-12-28, at night
-- **Rounds are only comparable under the same conditions, and tonight's first two were not** (TLKbDF, cFp3gU: 22 in the city). The benchmark page's "Uncapped" was on, so vsync was off, and the game's window was not in front because another program was being typed in. `build\tmp\fair.sh RUN...` says so from now on, `build\tmp\front.ps1` puts the game's window in front as when it is played.
-- The PC itself does not get slower: `tools\vi8-ram` (arithmetic, memory latency 71 ns at 32 MB, 37 GB/s) is healthy after ten hours, the clock stays at 4.08 GHz, and the title gets all its 2 MB pages in every round.
-- `camera_not_on_route` at the end of the drive is the benchmark's own: 51 rounds, the original among them.
-- `pipeline.rs` is part of the shader cache's identity (`inline_v2.rs`): a changed line there would have every shader made anew. A test catches it.
-- The translators' time has no hot spot. What a bind reads of its pipeline is some thirty cache lines, five pointers deep. Having all pipelines of a chunk fetched together before the chunk is translated (`fetch-ahead`, 0.0.19) gives **nothing**: +0.13 % of a picture (error 0.70) over 220 pairs, switched on and off in one round. Taken out again in 0.0.20.
-- The title's heaps in 2 MB pages were read through the kernel (`ReadProcessMemory`), as the layer did not know them to be readable for good. Now in place.
-- `clang-cl` for the C parts, as the source prefers: sound decoder 60 -> 53 ms (one channel), 196 -> 182 ms (two), samples the same to the last bit. AVX2 for the whole decoder alone gives nothing.
-- Taken out, as measured without gain (they stay in the history up to v0.0.18): `list3`, `demand-highest`, `demand-critical`, `no-boost`, `ds-behind`, `ds-soft`, `even-workers`, `title-floor`, `stream-pages`, `data-pages`, `arena-keep`, the decoded cache over 2 GB.
-- Some tests of the storage cache want 16 GB free on the drive of the temporary folder.
-- The crash at the jump: always 0.6 to 4.7 s after the second jump (road to city) and without a freeze before it (15 rounds). The 6.0 s freeze of vg4LCX ended 3 s before the guard stepped in: not its doing, seen once in 120 rounds.
-
-### Smooth frame pacing: off since the first day, by my own profile script (2026-12-28, 03:35)
-`frame_pacing` holds each picture so that they come evenly while the game cannot reach its cap: the city is just that. The source has it on; `final-smooth.ps1` had switched it off, and all 130 rounds before were flown without it. City alone (`vice-city-downtown-1`), 0.0.19, DLSS Native, by turns:
-
-| Pacing | Cap | Round | fps | 1 % low | uneven | spikes a minute |
-|---|---|---|---|---|---|---|
-| on | 60 | GLDTx3, KgFBWK | 21.0, 20.3 | 16.8, 14.8 | 1 %, 2 % | 0, 1 |
-| on | 30 | cbqqsI | 20.9 | 14.1 | 3 % | 1 |
-| off | 60 | 5H7IJM | 21.7 | 11.5 | 28 % | 12 |
-| off | 30 | 2GKU3R, m09Lxn | 22.2, 21.3 | 12.0, 12.9 | 34 %, 21 % | 9, 4 |
-
-Some 4 % of the mean for a city without steps. On in the user's profile from now on. The cap matters no more for evenness.
-- DLSS Native (1920x1080 drawn) against Ultra Quality in the city: 21.7, 22.2, 21.3 against 21.4 fps, the card 53 % busy: free there. The user wants it so for good.
-- `VI8_BENCH=FILE` has the launcher fly a list of rounds by itself (`build\tmp\fly.sh PLAN`), the city alone in 2.5 minutes a round.
-- With the user's settings the card's memory stays at 5.5 to 6.2 of 7.25 GB on Native, the card is 57 % busy in the middle and 88 % at the most.
-- `nvngx_update.exe` (NVIDIA's own updater, started by the driver with every start of a DLSS program) takes 0.16 to 0.21 of a core for the first two or three minutes.
-- "Windows load counters stopped responding" ends a round when the benchmark's sampler gets no processor: `raise-sampler.ps1` before every round (`fly.sh` does it); it still happens now and then.
-
-### NVIDIA's updater beside the game (2026-12-28, 05:50)
-At every start NGX's core (`_nvngx.dll`, in our own process) opened **25 copies of `nvngx_update.exe` at once**: five features by five ids, all looking on the web for newer DLSS models. They stayed two minutes and took 0.16 to 0.21 of a core. All pictures of 4 to 8 s in the last 45 rounds (xYMBHF 7.1, m09Lxn 7.9, vg4LCX 6.0, UdO3NF 6.3, xx46qM 6.2, Sni7Zo 4.5, MaboVH 4.5) fell into those two minutes. The layer takes its models from its own folder, so nothing they could fetch is used. `dlss/updater.rs` (0.0.21) answers the core's call for that one program with "not found"; `VI8_OFF=no-ngx-update` lets it run.
-
-Measured by turns, city alone, the user's settings, 0.0.21 (four rounds each, all fair):
-| Updater | fps | 1 % low | spikes a minute |
-|---|---|---|---|
-| kept out | 22.3 22.6 22.5 22.3 | 17.2 16.8 17.1 18.4 | 0 0 0 0 |
-| let run | 23.2 21.7 22.8 22.7 | 15.9 16.9 15.0 17.4 | 2 0 5 0 |
-
-No difference in the mean; the lows are some 1 fps better (17.4 +-0.4 against 16.3 +-0.5) and there are no spikes. **None of the eight rounds had a picture of several seconds, so that the updater caused those is not shown**, only that they fell into its time, which is also the start of a round.
-- The cap (40 or 60) makes no difference below it: `atlantic-day-night`, pacing on, 23.0 23.3 against 23.5 23.5.
-- The 147 disk errors in Windows' log of 24 December are of an external disk that is gone; the SSD has none.
-
-### Eleven switches nobody had tried here, twelve rounds (2026-12-28, 09:30)
-A Plackett-Burman plan: every round flips half of eleven options of the source, so that twelve rounds judge all of them. City alone, 0.0.21, pacing off, cap 60. Only one stands out: **`LARP_THIN_THREADS=3`, +14 % fps, 15 % less time a picture at 4600 draws.** `LARP_STRIPED_SWEEP=1` and `LARP_DSTORAGE_PRIORITY=match` look harmful (some 8 % fewer fps); `QUEUE_COALESCE`, `SUBRENDER_SKIP_YIELD`, `SUBRENDER_TARGETED_WAKE`, `SUBRENDER_LATE_PRODUCER`, `RECORD_PRIORITY`, `TEXTURE_AT_CACHE`, `CBV_SCRATCH_REUSE` and `UPLOAD_TAILS` do nothing that shows.
-
-Then by turns, nine rounds, the user's settings (pacing on, Native, cap 40), all fair:
-| Translators | fps | 1 % low | uneven | ms at 4600 draws |
-|---|---|---|---|---|
-| 2 (upstream's number for six threads) | 22.0 21.9 22.4 | 17.1 17.1 18.0 | 1 % | 43.9 +-0.35 |
-| **3** | **29.9 25.2 28.0** | 19.1 16.9 16.6 | 2 to 4 % | **36.9 +-1.3** |
-| 4 | 23.0 25.6 27.4 | 15.1 14.7 15.5 | 4 to 5 % | 38.4 +-1.6 |
-
-Some 19 % more at the same number of draws, the lows as before. 0.0.9 had tried a third one in one whole round with an older profile and seen nothing; with 2 MB pages and the profile of 0.0.20 it pays. The default from 0.0.22 on for processors with five to eight threads; four threads keep two.
-
-### Beside the original (2026-12-28, 08:30)
-VODKA 0.9.2 as published against 0.0.21, city, the user's settings, five fair rounds each by turns: 21.1 +-0.35 against 21.8 +-0.15 fps (+3 %, error 1.8), 1 % low 14.8 against 16.2 (+9 %, error 3.5).
+How each step was measured, and everything that was tried and did **not** help, is in the [lab notes](LAB.md).

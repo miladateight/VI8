@@ -1,7 +1,7 @@
-//! Flight recorder for vodka.exe: every few milliseconds, which threads ran and for how long,
+//! Flight recorder for vi8-runtime.exe: every few milliseconds, which threads ran and for how long,
 //! how idle the processor was, what was read from disk and which other programs ran.
 //! Counters only: it stops no thread and reads none of the title's memory.
-//! vi8-watch OUT.tsv [STEP_MS]      waits for vodka.exe, ends with it
+//! vi8-watch OUT.tsv [STEP_MS]      waits for vi8-runtime.exe, ends with it
 //!
 //! Lines: N tid prio start name          a thread
 //!        T qpc idle_us read_kb other_ios faults ram_mb tid:us ...   one step
@@ -199,8 +199,8 @@ fn main() {
     let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&a[1]).unwrap());
     let give_up = Instant::now();
     let pid = loop {
-        if let Some(p) = processes().into_iter().find(|p| p.1.eq_ignore_ascii_case(a.get(4).map_or("vodka.exe", |s| s.as_str()))) { break p.0; }
-        if give_up.elapsed().as_secs() > 1800 { return println!("vodka.exe never came"); }
+        if let Some(p) = processes().into_iter().find(|p| p.1.eq_ignore_ascii_case(a.get(4).map_or("vi8-runtime.exe", |s| s.as_str()))) { break p.0; }
+        if give_up.elapsed().as_secs() > 1800 { return println!("vi8-runtime.exe never came"); }
         std::thread::sleep(Duration::from_millis(500));
     };
     unsafe {
