@@ -766,7 +766,12 @@ pub fn run(
     let core = std::path::absolute(&config.paths.larp_exe)?;
     let game = std::path::absolute(config.paths.game_dir.join(GAME_EXE))?;
     let data = config::data_dir(&config.paths.data_dir)?;
-    let title_settings = settings::read_optional(&settings::path(&data))?;
+    // (`VI8_DEFAULTS`: a round as a new installation flies it, without the player's settings.)
+    let title_settings = if std::env::var_os("VI8_DEFAULTS").is_some() {
+        Default::default()
+    } else {
+        settings::read_optional(&settings::path(&data))?
+    };
     // VI8: settings on trial for this round alone (`VI8_SET=draw_scale=50%;tessellation=low`).
     let title_settings = settings::rewrite(&title_settings, &trial_settings())?;
     let Some(package) = install(base, cancel)? else {

@@ -1032,7 +1032,10 @@ fn fly_asked(state: &Launcher) {
 }
 
 fn fly(state: &Launcher, track: &str, set: &[(&str, &str)]) -> Result<()> {
-    let config = Config::load(&state.base)?;
+    let mut config = Config::load(&state.base)?;
+    if set.iter().any(|(name, _)| *name == "VI8_DEFAULTS") {
+        config.launch = Default::default();
+    }
     for (name, value) in set {
         if *name == "CORE" {
             fs::copy(value, &config.paths.larp_exe).context("Putting the core in")?;
