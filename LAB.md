@@ -263,3 +263,14 @@ Flown again, three long rounds with pacing on and one without: -1.6 % (0.6), -0.
 
 ### Memory and start beside the original (2026-12-29, 00:45)
 From the thirty-six equal rounds of 28 December: until the world stands 39.7 s against VODKA's 40.6 (its longest 61.8, ours 41.8). Committed at the most 19.6 GB against 17.9: **we take 1.7 GB more**. (The working set, 8.5 against 10.8, does not count large pages and says nothing.) The likely reason are the 3 GB pinned for the layer at the start, whatever the PC has. From 0.0.24 on they follow the PC's memory: 3 GB from 31, 2 from 23, 1 from 15, none below. Whether 2 GB do here as well is to be flown (`VI8_OUR_PAGES_GB=2`). Not tried on a PC with 16 GB.
+
+### 0.0.24 before it went out (2026-12-29, 02:15)
+By turns with 0.0.23, the full builds, cap 40, pacing on, everything at 100 %. Time a picture at the same number of draws, so that what happened to be loaded does not count:
+| Place | 0.0.23 | 0.0.24 | 0.0.24 with 2 GB pinned |
+|---|---|---|---|
+| City, 3 rounds each | 39.6 ms (±0.4) | 38.2 (±1.3) | 38.0 (±0.5) |
+| Port Gellhorn, 2 rounds each | 33.3 (±0.3) | 32.3 (±0.1) | |
+
+No slower; how much of the 3 % is chance three rounds cannot say. The 1 % lows are alike (city 15.0 and 15.9, Port Gellhorn 19.2 and 18.6), 0.0.24 had more spikes at Port Gellhorn (2 and 5 a minute against 0 and 0).
+**2 GB pinned instead of 3 change neither the speed nor the memory** (committed 20.7 GB with 2, 20.6 with 3, 0.0.23 20.9): the 1.7 GB more than VODKA come from somewhere else. A PC with 32 GB keeps 3.
+Three of the eight rounds of 0.0.24 broke off (camera not on the route twice, Windows' load counters once), none by a crash. Over all rounds kept that is 18 of 91 for 0.0.23 and 15 of 47 for VODKA: too few to call it worse, and to be watched.
