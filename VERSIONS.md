@@ -2,18 +2,18 @@
 
 ## Where VI8 stands
 
-Frames a second, each place flown two or three times, in turn with the program VI8 started from. Both as a player has them: that one as it installs itself, VI8 with the profile it makes for the PC (upscaling at native resolution, all crowds and traffic). Core i5-9500, RTX 3070, 1920×1080, no generated frames.
+Frames a second, each place flown three times by turns with the program VI8 started from, both with **the same settings**: upscaling at native resolution, everything drawn at its full distance, all crowds and traffic, cap 40, no generated frames. Core i5-9500, RTX 3070, 1920×1080, 28 December 2026, VI8 0.0.23. The slowest pictures are the 1 % low.
 
-| Place | Before | VI8 | |
-|---|---|---|---|
-| Open road | 30.0 29.9 (held at 30) | **38.8 38.5** | +29 % |
-| Coast | 23.7 25.5 | **28.2 28.5** | +15 % |
-| Port Gellhorn | 26.5 | **30.2** | +14 % |
-| Jason's house | 22.0 21.4 22.6 | **27.0 27.6 26.6** | +23 % |
-| City | 23.5 20.6 | **22.9 26.3** | +12 %, the rounds overlap |
-| Fast drive | 18.6 19.3 21.4 | **21.7 23.4 23.7** | +16 % |
+| Place | Before | VI8 | | Slowest pictures |
+|---|---|---|---|---|
+| Open road | 33.5 32.0 31.1 | **35.5 36.8 36.6** | +13 % | 20.3 → 24.9 |
+| Coast | 23.0 23.9 21.7 | **26.5 25.6 27.3** | +16 % | 16.5 → 18.4 |
+| Port Gellhorn | 23.2 24.6 22.8 | **27.6 27.6 28.5** | +19 % | 18.5 → 18.5 |
+| Jason's house | 22.1 21.7 21.8 | **26.3 25.5 24.8** | +17 % | 15.1 → 18.4 |
+| Fast drive | 22.3 17.7 17.6 | **21.4 22.6 22.5** | +16 %, the rounds overlap | 11.2 → 15.0 |
+| City | 18.9 23.0 22.0 | **23.2 22.4 23.2** | +8 %, the rounds overlap | 15.2 → 15.1 |
 
-VI8 draws more than twice as many pixels here (native against two thirds a side); its profile draws small things 70 % as far, which spares the processor. Port Gellhorn counts one round each, the others broke off. Jason's house and the fast drive were flown with 0.0.23, the rest with 0.0.22, which is as fast. Both rounds of the program before on the open road were marked as disturbed by other programs; held at 30 frames, it reached them all the same. The city is the hardest place, and the one being worked on.
+The first of the fast drives broke off on both sides and counts for the part flown; without it the drive is 17.7 against 22.6. One round of the program before on the road was marked as disturbed by other programs. The city is the hardest place and the one being worked on: its slowest pictures are not better yet, and Port Gellhorn had more single late pictures than before (4 a minute against none). An earlier table here compared VI8 with small things drawn 70 % as far against the other's own defaults; this one replaces it.
 
 Beyond speed: the title's crash at a jump to another area is caught; the stalls of 0.3 to 0.5 seconds from pipelines made in play are gone; starting takes under a minute once the shaders are ready, instead of two and a half.
 

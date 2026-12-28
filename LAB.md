@@ -224,3 +224,17 @@ Two of VODKA's three fast drives had a stall of 449 and 516 ms, none of ours one
 
 ### 0.0.23 before it went out (2026-12-28, 20:48)
 Road by turns, all fair: 0.0.22 37.8 37.8, 0.0.23 37.6 38.4. City 23.7 23.9, coast 27.7. Spikes on the road 1 and 2 a minute against 6 and 5, which is one or two pictures against four in a round of 45 seconds: too few to say, to be watched. A round with 34.6 on the road had the game's window not in front.
+
+### Both cores with the same settings, six places (2026-12-28, 22:45)
+Every table before this had two faults: VI8 drew small things 70 % as far, and VODKA flew with its own defaults, which leave shadows, lighting and particles as the title has them. Now both with the user's profile, draw distance 100 %, three rounds each in the order N V V N N V, display on, window in front (`fair.sh`: all 36 fair; one of VODKA's on the road "contaminated", two rounds without load counters, the first fast drive broken off on both sides).
+| Place | VODKA 0.9.2 | 0.0.23 | fps | 1 % low | spikes a minute |
+|---|---|---|---|---|---|
+| City | 18.9 23.0 22.0 | 23.2 22.4 23.2 | +8 % | 15.2, 15.1 | 1.0, 1.7 |
+| Road | 33.5 32.0 31.1 | 35.5 36.8 36.6 | +13 % | 20.3, 24.9 | 5.7, 1.3 |
+| Coast | 23.0 23.9 21.7 | 26.5 25.6 27.3 | +16 % | 16.5, 18.4 | 1.3, 1.7 |
+| Jason's house | 22.1 21.7 21.8 | 26.3 25.5 24.8 | +17 % | 15.1, 18.4 | 1.7, 0.0 |
+| Fast drive | 22.3 17.7 17.6 | 21.4 22.6 22.5 | +16 % | 11.2, 15.0 | 3.3, 1.0 |
+| Port Gellhorn | 23.2 24.6 22.8 | 27.6 27.6 28.5 | +19 % | 18.5, 18.5 | 0.0, 4.0 |
+| Mean of the six | 23.5 | 26.9 | +14 % | 16.1, 18.4 | 2.2, 1.6 |
+
+**The gain holds with equal settings, but in the city it is small, within the scatter of three rounds, and its 1 % low has not moved.** Port Gellhorn has late pictures VODKA does not have there. These two are what 0.0.24 is for.
