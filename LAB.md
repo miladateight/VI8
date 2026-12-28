@@ -212,3 +212,15 @@ All eight ways of setting them, twice each, city alone, the user's settings; two
 
 ### Rounds that break off: the flight's, not the core's (2026-12-28, 19:30)
 After the renaming 7 of 35 city rounds ended with `camera_not_on_route` or `script_camera_not_created`, before it 4 of 71 that day, which looked like a fault of the new core. It is not shown to be one: the same two errors ended 57 rounds of the old names, mostly at the same few places of the route (the end of the city track after 73 s, 174 s into the long one), pictures ran even at that moment, and with names and comments taken out the sources of 0.0.22 and now differ only in the lines that keep the shader cache's identity. `fly.sh` now says NO PICTURES of a round that never began.
+
+### The table beside the original, flown again where it was disturbed (2026-12-28, 20:37)
+In the rounds of 28 December, 13:05 (`fly-22.out`), five of VODKA's were marked "contaminated": other programs took more than 15 % of the processor. The table of 0.0.22 had not said so. They are both rounds on the road, both at Jason's house and one of the fast drive. (`fair.sh` calls every round of VODKA's own settings NOT FAIR because vsync is off in them; that is how it installs itself.) Flown again by turns, three rounds each, VODKA 0.9.2 with its defaults against 0.0.23 with the user's profile, none disturbed:
+| Place | VODKA | 0.0.23 | |
+|---|---|---|---|
+| Jason's house | 22.0 21.4 22.6, low 16.7 | 27.0 27.6 26.6, low 20.0 | +23 %, low +20 % |
+| Fast drive | 18.6 19.3 21.4, low 10.7 | 21.7 23.4 23.7, low 15.1 | +16 %, low +41 % |
+
+Two of VODKA's three fast drives had a stall of 449 and 516 ms, none of ours one over 90 ms. The road is not flown again against it: VODKA is held at 30 there and reached 29.9 and 30.0.
+
+### 0.0.23 before it went out (2026-12-28, 20:48)
+Road by turns, all fair: 0.0.22 37.8 37.8, 0.0.23 37.6 38.4. City 23.7 23.9, coast 27.7. Spikes on the road 1 and 2 a minute against 6 and 5, which is one or two pictures against four in a round of 45 seconds: too few to say, to be watched. A round with 34.6 on the road had the game's window not in front.
