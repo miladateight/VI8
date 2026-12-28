@@ -151,3 +151,6 @@ Some 4 % of the mean for a city without steps. On in the user's profile from now
 - With the user's settings the card's memory stays at 5.5 to 6.2 of 7.25 GB on Native, the card is 57 % busy in the middle and 88 % at the most.
 - `nvngx_update.exe` (NVIDIA's own updater, started by the driver with every start of a DLSS program) takes 0.16 to 0.21 of a core for the first two or three minutes.
 - "Windows load counters stopped responding" ends a round when the benchmark's sampler gets no processor: `raise-sampler.ps1` before every round (`fly.sh` does it); it still happens now and then.
+
+### NVIDIA's updater beside the game (2026-12-28, 05:50)
+At every start NGX's core (`_nvngx.dll`, in our own process) opened **25 copies of `nvngx_update.exe` at once**: five features by five ids, all looking on the web for newer DLSS models. They stayed two minutes and took 0.16 to 0.21 of a core. All pictures of 4 to 8 s in the last 45 rounds (xYMBHF 7.1, m09Lxn 7.9, vg4LCX 6.0, UdO3NF 6.3, xx46qM 6.2, Sni7Zo 4.5, MaboVH 4.5) fell into those two minutes. The layer takes its models from its own folder, so nothing they could fetch is used. `dlss/updater.rs` (0.0.21) answers the core's call for that one program with "not found"; `VI8_OFF=no-ngx-update` lets it run.

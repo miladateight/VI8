@@ -56,6 +56,7 @@ use crate::object::This;
 
 mod bias_mask;
 pub mod nr;
+mod updater;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
@@ -813,6 +814,7 @@ fn load_core() -> Result<(usize, String), String> {
         // SAFETY: a terminated path.
         let module = unsafe { LoadLibraryW(w.as_ptr()) };
         if !module.is_null() {
+            updater::keep_out(module as usize);
             return Ok((module as usize, path));
         }
         tried.push(path);
