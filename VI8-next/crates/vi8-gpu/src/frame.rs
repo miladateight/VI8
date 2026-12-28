@@ -19,6 +19,7 @@ use crate::object::{HRESULT, S_FALSE, S_OK, This};
 mod cadence;
 pub(crate) use cadence::{Gate, GateStats, take_gate};
 mod framepace;
+pub(crate) mod scheduling;
 pub mod mip_limits;
 
 /// What a wait returns when its time is up first.

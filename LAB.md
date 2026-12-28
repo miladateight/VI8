@@ -238,3 +238,28 @@ Every table before this had two faults: VI8 drew small things 70 % as far, and V
 | Mean of the six | 23.5 | 26.9 | +14 % | 16.1, 18.4 | 2.2, 1.6 |
 
 **The gain holds with equal settings, but in the city it is small, within the scatter of three rounds, and its 1 % low has not moved.** Port Gellhorn has late pictures VODKA does not have there. These two are what 0.0.24 is for.
+
+### Eleven switches more, twenty-four rounds (2026-12-28, 23:42)
+The plan flown twice, the second time with every switch the other way round (`FOLD=1`), so that pairs of switches cannot pass for one. City, 0.0.23, draw distance 100 %, pacing off, cap 60, all fair.
+**None helps. One harms much: `LARP_PRIORITY_BOOST=title`, -16 % fps, +13 % time a picture (error 3).** It takes from the title's threads the push Windows gives a thread that has waited: on a full processor who runs next decides as much as how much there is to do. The caches of the translators (`BIND_UNIFIED`, `PROMOTED_STAGE_CACHE`, `BUNDLE_RECORD_CACHE`, `STAND_PREFETCH`) seem to earn their keep (off: 2 to 7 % fewer fps), `STAGED_MEMO`, `TRANSIENT_TABLE_CACHE` and `COMPACT_TRANSIENT_CACHE` make no difference that shows, nor do `TITLE_PRIORITY_MAX=0`, `UNLOCK_SKIP_UNCHANGED=1` (saves 5.6 MB of copies a picture) and `TRANSIENT_SKIP_RETIRED=1`. All stay as they are.
+
+### What even pacing costs with three translators (2026-12-29, 00:04)
+City by turns, four rounds each, 0.0.23, the user's settings: on 22.0 21.2 22.6 22.5, 1 % low 15.7, uneven 3 %; off 23.4 23.7 25.3 23.4, 1 % low 11.7, uneven 58 %. **8 % of the mean for a city without steps** (4 % with two translators). The game's window was not in front when it opened in these eight rounds, alike for both; `fly.sh` now looks again after a minute.
+The controller lets three late pictures in twenty raise the interval by 2 % and comes down slowly: it swings between 39 and 47 ms where the unheld city takes 40. On trial: one that settles where a given share comes a little late (`VI8_PACE_LATE`, percent).
+
+### Fit's two levels of graphics (2026-12-29, 00:04)
+Jason's house, one round each: light 24.0 fps, low 18.2; rich 24.4, low 16.9. Both run, no error in the log; here the processor sets the pace, so neither shows in the speed.
+
+### A pacer of our own, and the program one class higher (2026-12-29, 00:42)
+A quick build (`thin.sh`, compared with itself only), each change switched on and off every 60 pictures of long rounds (`VI8_AB`), all fair:
+| Trial | time a picture, on less off | pictures over 50 ms in 1000, off and on | steps over 10 ms in 1000 |
+|---|---|---|---|
+| `pace-share`: the interval settles where 25 % come a little late | -0.4 % (error 0.7) | 13.4, 19.8 | 40, 50 |
+| `no-pace`: no even pacing | -1.4 % (0.9) | 5.7, 2.1 | 59, 71 |
+| `class-above`: the program in the class above normal, pacing off | -0.7 % (1.0) | **22.4, 11.6** | **121, 92** |
+
+By turns in the city, three rounds each: share 0 % 21.1 25.1 24.8, 1 % low 15.2; 25 % 25.7 24.8 23.2, low 13.8; 40 % 24.4 26.1 24.2, low 13.1. **The own pacer is out: no faster, more late pictures.** The one there was is good. The simulation of its tests had said as much (1.5 % at the most).
+Flown again, three long rounds with pacing on and one without: -1.6 % (0.6), -0.7 % (0.4), -0.5 % (0.6), -1.6 % (0.6). **All five together: 1.0 % less time a picture, error 0.3**; pictures over 50 ms in 1000 from 22, 9, 45, 9, 48 to 12, 13, 20, 8, 35. Small and real: on from 0.0.24 (`VI8_OFF=class-above`).
+
+### Memory and start beside the original (2026-12-29, 00:45)
+From the thirty-six equal rounds of 28 December: until the world stands 39.7 s against VODKA's 40.6 (its longest 61.8, ours 41.8). Committed at the most 19.6 GB against 17.9: **we take 1.7 GB more**. (The working set, 8.5 against 10.8, does not count large pages and says nothing.) The likely reason are the 3 GB pinned for the layer at the start, whatever the PC has. From 0.0.24 on they follow the PC's memory: 3 GB from 31, 2 from 23, 1 from 15, none below. Whether 2 GB do here as well is to be flown (`VI8_OUR_PAGES_GB=2`). Not tried on a PC with 16 GB.

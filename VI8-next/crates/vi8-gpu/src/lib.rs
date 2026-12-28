@@ -131,6 +131,12 @@ pub mod shader_replace;
 pub mod sharpen;
 mod memory;
 mod ram;
+
+/// The memory Windows has to give out in all, 0 if it does not say.
+pub fn installed_ram() -> u64 {
+    ram::memory().map_or(0, |m| m.total)
+}
+
 mod shadow;
 mod safecopy;
 mod staging;

@@ -416,9 +416,10 @@ function renderHistory(): string {
 function renderFit(busy: boolean, reason: string): string {
   const { needed, wanted } = cardLacks(state.pc)
   const { fitted } = page
+  const graphics = fitted?.edit.settings.reflection_quality
   const result = fitted && !page.fitting
     ? [tx('Fitted: {0}', ['upscaler', 'upscaler_mode', 'texture_detail', 'draw_scale', 'frame_rate']
-      .map(key => formatChoiceLabel(fitted.edit.settings[key])).join(listSeparator())), `${number(fitted.fps)} FPS`].join(' · ')
+      .map(key => formatChoiceLabel(fitted.edit.settings[key])).concat(graphics ? `${t('Graphics')}: ${formatChoiceLabel(graphics)}` : []).join(listSeparator())), `${number(fitted.fps)} FPS`].join(' · ')
     : ''
   return `<section class="card vi8-fit">
     <div class="card-head">

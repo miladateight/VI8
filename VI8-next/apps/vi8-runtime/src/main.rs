@@ -79,8 +79,25 @@ fn tune_allocator() {
     }
 }
 
-/// VI8 (`VI8_OFF=our-pages` takes it back): 3 GB of the layer's own memory in 2 MB pages, taken once at the
-/// start and never given back. The layer holds as much soon after anyway, and the processor
+/// How many GB of the layer's own memory to pin on a PC with `ram` bytes: pinned memory is lost to
+/// everything else, so a PC with 16 GB gives one and a smaller one none. `asked`: `VI8_OUR_PAGES_GB`.
+#[cfg(windows)]
+fn pinned_gb(ram: u64, asked: Option<&str>) -> usize {
+    const GB: u64 = 1 << 30;
+    if let Some(gb) = asked.and_then(|v| v.trim().parse::<usize>().ok()) {
+        return gb.min(3);
+    }
+    // (What the firmware keeps is missing: 32 GB show as some 31.)
+    match ram.div_ceil(GB) {
+        0..=14 => 0,
+        15..=22 => 1,
+        23..=30 => 2,
+        _ => 3,
+    }
+}
+
+/// VI8 (`VI8_OFF=our-pages` takes it back): up to 3 GB of the layer's own memory in 2 MB pages ([`pinned_gb`]),
+/// taken once at the start and never given back. The layer holds as much soon after anyway, and the processor
 /// looks up far fewer addresses in it. Without the right to such pages, or without room, nothing changes.
 #[cfg(windows)]
 fn own_large_pages() -> Option<usize> {
@@ -96,7 +113,8 @@ fn own_large_pages() -> Option<usize> {
     if !vi8_core::ab!("our-pages") || !vi8_loader::may_use_large_pages() {
         return None;
     }
-    [3, 2, 1].into_iter().find(|gb| {
+    let most = pinned_gb(vi8_gpu::installed_ram(), std::env::var("VI8_OUR_PAGES_GB").ok().as_deref());
+    (1..=most).rev().find(|gb| {
         // SAFETY: fresh memory of ours, zero as the system gives it, handed to the allocator for good.
         unsafe {
             let at = VirtualAlloc(std::ptr::null(), gb * GB, RESERVE_COMMIT_LARGE, READ_WRITE);
@@ -550,6 +568,15 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 mod tests {
     use super::*;
     use clap::error::ErrorKind;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_pc_with_little_memory_pins_little() {
+        const GB: u64 = 1 << 30;
+        let pinned = |gb: u64| super::pinned_gb(gb * GB - GB / 4, None);
+        assert_eq!([8, 12, 16, 24, 32, 64].map(pinned), [0, 0, 1, 2, 3, 3]);
+        assert_eq!((super::pinned_gb(32 * GB, Some("2")), super::pinned_gb(32 * GB, Some("9"))), (2, 3));
+    }
 
     #[test]
     fn digest_flags_are_paired() {

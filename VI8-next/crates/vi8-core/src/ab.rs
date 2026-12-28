@@ -30,6 +30,11 @@ fn asked() -> &'static [String] {
     NAMES.get_or_init(|| list("VI8_AB"))
 }
 
+/// Whether this run compares a change with itself.
+pub fn trying() -> bool {
+    !asked().is_empty()
+}
+
 /// What a change is while it is not on trial. `VI8_ON` and `VI8_OFF` name those
 /// to be otherwise than usual for a whole run: a change that puts work off looks
 /// good by turns, as the work it put off falls into the turns without it.
