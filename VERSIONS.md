@@ -26,6 +26,7 @@ fps are city / drive with the 30 fps cap; rounds of one build differ by 2 to 3 f
 | 0.0.18 | guard for the crash at the jump to another area (`jump_guard.rs`); connections refused to the title are in the log | `out\0.0.18` (43e7673c4246) | frame generation saved as off, cap 60, four whole rounds: road 39.4 39.2 38.4 36.6, city 25.0 25.1 24.2 22.7 (loaded, 4200 to 5000 draws), coast 27.2 to 27.6, Gellhorn 27.3 to 27.8, Jason 25.7 to 26.5, drive 30.1 24.3 24.3 21.6. **The guard caught the crash once (run-vg4LCX) and the round went on to its end** |
 | 0.0.19 | pipelines fetched ahead (no gain), title heaps read in place, C parts with clang-cl, fresh profile | `out\0.0.19` (3d8aa90a8cad) | a step on the way, not released: `fetch-ahead` +0.13 % (error 0.70) |
 | 0.0.20 | 0.0.19 without fetching ahead, profile trained anew; the launcher flies lists of rounds (`VI8_BENCH`) | `out\0.0.20` (46df1e382f6d) | city alone, pacing off, cap 60, Native, five fair rounds each by turns with 0.0.18: **23.1 +-0.2 against 22.2 +-0.4 fps, 4.3 % more (error 1.9)**; 41.6 against 43.3 ms at 4600 draws. With the user's settings (pacing on, Native, cap 40): road 36.9 36.5, city 22.5 22.6, coast 23.7 26.9, Gellhorn 27.0, Jason 25.2, drive 20.4; uneven 1 % (drive 8 %), 1 % low in the city 17.6 and 18.7, longest there 63 and 59 ms |
+| 0.0.21 | NVIDIA's updater of DLSS models (25 copies for two minutes at every start) kept out | `out\0.0.21` (4e899cfefe9d) | mean the same (22.4 against 22.6), 1 % low in the city 17.4 against 16.3, no spikes in four rounds; DLSS as before |
 
 With the cap at 60 fps (since 2026-12-27) the original made 23.3 and 23.9 / 25.6 and 26.3 in two rounds: ours is level with it, not faster.
 
@@ -154,3 +155,13 @@ Some 4 % of the mean for a city without steps. On in the user's profile from now
 
 ### NVIDIA's updater beside the game (2026-12-28, 05:50)
 At every start NGX's core (`_nvngx.dll`, in our own process) opened **25 copies of `nvngx_update.exe` at once**: five features by five ids, all looking on the web for newer DLSS models. They stayed two minutes and took 0.16 to 0.21 of a core. All pictures of 4 to 8 s in the last 45 rounds (xYMBHF 7.1, m09Lxn 7.9, vg4LCX 6.0, UdO3NF 6.3, xx46qM 6.2, Sni7Zo 4.5, MaboVH 4.5) fell into those two minutes. The layer takes its models from its own folder, so nothing they could fetch is used. `dlss/updater.rs` (0.0.21) answers the core's call for that one program with "not found"; `VI8_OFF=no-ngx-update` lets it run.
+
+Measured by turns, city alone, the user's settings, 0.0.21 (four rounds each, all fair):
+| Updater | fps | 1 % low | spikes a minute |
+|---|---|---|---|
+| kept out | 22.3 22.6 22.5 22.3 | 17.2 16.8 17.1 18.4 | 0 0 0 0 |
+| let run | 23.2 21.7 22.8 22.7 | 15.9 16.9 15.0 17.4 | 2 0 5 0 |
+
+No difference in the mean; the lows are some 1 fps better (17.4 +-0.4 against 16.3 +-0.5) and there are no spikes. **None of the eight rounds had a picture of several seconds, so that the updater caused those is not shown**, only that they fell into its time, which is also the start of a round.
+- The cap (40 or 60) makes no difference below it: `atlantic-day-night`, pacing on, 23.0 23.3 against 23.5 23.5.
+- The 147 disk errors in Windows' log of 24 December are of an external disk that is gone; the SSD has none.
