@@ -514,7 +514,9 @@ fn build_for_adapter(
         child.env("LARP_OWNED", owned.join(","));
     }
 
-    if launch.subrender_workers == 0 {
+    // (A trial of `VI8_BENCH` names its own number.)
+    if launch.subrender_workers == 0 && std::env::var_os("VI8_BENCH").is_some() {
+    } else if launch.subrender_workers == 0 {
         child.env_remove("LARP_SUBRENDER_WORKERS");
     } else {
         child.env("LARP_SUBRENDER_WORKERS", launch.subrender_workers.to_string());

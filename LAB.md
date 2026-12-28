@@ -183,3 +183,19 @@ Some 19 % more at the same number of draws, the lows as before. 0.0.9 had tried 
 
 ### Beside the original (2026-12-28, 08:30)
 VODKA 0.9.2 as published against 0.0.21, city, the user's settings, five fair rounds each by turns: 21.1 +-0.35 against 21.8 +-0.15 fps (+3 %, error 1.8), 1 % low 14.8 against 16.2 (+9 %, error 3.5).
+
+### A crash inside the driver, once (2026-12-28, 13:36)
+run-hnCQzm, an instrumented build, two seconds after the first pictures: a read of memory never committed at nvwgf2umx.dll+0x220dce on one of the driver's own threads (621.47), nothing of ours or of the title's on its stack. Once in all rounds kept. Upstream had noted a fault of this driver in its shader compiler in the background. Watched.
+
+### Two linkers beside 0.0.22 (2026-12-28, 18:17)
+The new profile (`pgo11`, taken under the new names), linked by Microsoft's linker and by LLVM's (LLD, functions laid by the profile's call graph). City alone, the user's settings, four fair rounds each by turns:
+| Core | ms at 4600 draws | 1 % low |
+|---|---|---|
+| 0.0.22 | 38.1 +-0.67 | 17.2 |
+| new, Microsoft's linker | 38.4 +-0.34 | 16.8 |
+| new, LLD | 39.6 +-0.60 | 16.2 |
+
+LLD is no gain, rather a loss: dropped, `-Lld` stays as a switch of the build. The renaming cost no speed and the new profile brought none.
+
+### Eleven more switches, twelve rounds (2026-12-28, 18:41)
+The same plan as in the morning, pacing off, cap 60. The rounds scatter more (error 4.2 % of the time a picture, 6.6 % of the fps), one round could not be put at 4600 draws. `LARP_DEFER_CLOSE=1` stands out (-9.3 % ms, +6.6 % low); `LARP_THIN_SPIN_US=100` and `LARP_SUBRENDER_LPT=off` point the right way on all three measures. **`LARP_CARRIERS=1` and `LARP_SUBRENDER_WORKERS=5`, which had looked promising, do not hold: both on the wrong side in all three.** None counts before it is flown by turns.
