@@ -12,6 +12,7 @@ mod hardware;
 mod instance;
 mod memory;
 mod mods;
+mod own_update;
 mod pc;
 mod pcsetup;
 mod platform;
@@ -729,7 +730,7 @@ async fn import_runtime(
 #[tauri::command]
 async fn check_update() -> Reply<updater::UpdateInfo> {
     platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::check()))
+    async_runtime::spawn_blocking(|| reply(own_update::check()))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -737,7 +738,7 @@ async fn check_update() -> Reply<updater::UpdateInfo> {
 #[tauri::command]
 async fn previous_releases() -> Reply<Vec<updater::UpdateInfo>> {
     platform::authorize_update()?;
-    async_runtime::spawn_blocking(|| reply(updater::previous_releases()))
+    async_runtime::spawn_blocking(|| reply(own_update::previous()))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -753,7 +754,7 @@ async fn install_update(
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         reply(freeze_for_update(&state, || {
-            updater::install_and_restart(&app, &state.base, &larp_exe, version.as_deref())
+            own_update::install(&app, &larp_exe, version.as_deref())
         }))
     })
     .await
@@ -763,12 +764,9 @@ async fn install_update(
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
-    ("releases", "https://git.gtahub.st/skuza/vodka/releases"),
+    ("releases", "https://github.com/miladateight/VI8/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
-    ("website", "https://vodka.build/"),
-    ("fluxer", "https://fluxer.gg/KWtkSeP9"),
-    ("kofi", "https://ko-fi.com/skuza"),
-    ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
+    ("website", "https://github.com/miladateight/VI8"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
     ("virage", "https://github.com/VIrage-bench/VIrage"),
 ];
@@ -864,7 +862,10 @@ async fn find_saves(
     extra: Option<PathBuf>,
     previous: Option<Vec<PathBuf>>,
 ) -> Reply<Vec<pcsetup::SaveSource>> {
-    let configs: Vec<PathBuf> = std::iter::once(state.base.clone()).chain(app.path().app_config_dir()).collect();
+    let own = app.path().app_config_dir().ok();
+    // (An installed VODKA keeps its settings beside ours: its saves are offered too.)
+    let vodka = own.as_deref().and_then(Path::parent).map(|dir| dir.join(VODKA_SETTINGS));
+    let configs: Vec<PathBuf> = std::iter::once(state.base.clone()).chain(own).chain(vodka).collect();
     let launcher = shortcut::launcher_path(&app).ok();
     async_runtime::spawn_blocking(move || {
         pcsetup::find_saves(&data_dir, extra.as_deref(), previous, &configs, launcher.as_deref().and_then(Path::parent))
@@ -1003,11 +1004,52 @@ fn finish_close(
     Ok(true)
 }
 
+/// The settings folder of VODKA's launcher. VI8 up to 0.0.21 had the same.
+const VODKA_SETTINGS: &str = "app.skuza.vodka";
+
+/// An installed VI8 up to 0.0.21 wrote its settings into VODKA's folder. They come along if they are ours, that is, name the
+/// core beside this launcher; VODKA's own stay where they are, and so do the old ones.
+fn take_over_settings(base: &Path, launcher: &Path) {
+    let file = "launcher-config.json";
+    let Some(old) = base.parent().map(|dir| dir.join(VODKA_SETTINGS).join(file)) else { return };
+    if base.join(file).exists() {
+        return;
+    }
+    let ours = fs::read(&old).ok().and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok()).is_some_and(|config| {
+        config["paths"]["larpExe"].as_str().is_some_and(|core| Path::new(core).parent() == launcher.parent())
+    });
+    if ours && fs::create_dir_all(base).is_ok() {
+        let _ = fs::copy(old, base.join(file));
+    }
+}
+
+#[test]
+fn only_settings_of_ours_are_taken_over() {
+    let temp = tempfile::tempdir().unwrap();
+    let (base, launcher) = (temp.path().join("app.vi8.launcher"), temp.path().join("VI8").join("VI8.exe"));
+    let old = temp.path().join(VODKA_SETTINGS);
+    fs::create_dir(&old).unwrap();
+    let write = |folder: &str| {
+        let core = temp.path().join(folder).join("vodka.exe");
+        fs::write(old.join("launcher-config.json"), serde_json::json!({ "paths": { "larpExe": core } }).to_string()).unwrap();
+    };
+    write("VODKA");
+    take_over_settings(&base, &launcher);
+    assert!(!base.exists());
+    write("VI8");
+    take_over_settings(&base, &launcher);
+    let taken = fs::read(base.join("launcher-config.json")).unwrap();
+    write("VODKA");
+    take_over_settings(&base, &launcher);
+    assert_eq!(fs::read(base.join("launcher-config.json")).unwrap(), taken);
+}
+
 fn setup_launcher(app: &AppHandle) -> Result<()> {
     let base = platform::base_dir(&shortcut::launcher_path(app)?, || Ok(app.path().app_config_dir()?))?;
+    take_over_settings(&base, &shortcut::launcher_path(app)?);
     app.manage(Launcher::new(base));
     instance::enter(app)?;
-    if platform::UPDATES { updater::cleanup_old_launcher(); }
+    if platform::UPDATES { updater::cleanup_old_launcher(); own_update::clean_up(); }
     fly_asked(&app.state::<Launcher>());
     let play = std::env::args_os().nth(1).is_some_and(|arg| arg == quick_play::ARG);
     quick_play::start(app, play)

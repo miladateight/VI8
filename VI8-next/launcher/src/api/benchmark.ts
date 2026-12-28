@@ -35,6 +35,8 @@ export interface BenchmarkRun {
   trackHash: string | null
   summary: BenchmarkSummary | null
   passes: { name: string; summary: BenchmarkSummary | null }[]
+  /** VI8: the mean of what was flown of a round that did not end well. */
+  partialFps?: number | null
 }
 
 export interface BenchmarkOverview {

@@ -41,6 +41,8 @@ export function firstFit(hardware: Hardware | undefined, config: Config): Graphi
     upscaler_mode: allowsNative(profile, resolution, upscaler, nvidia, hardware, ultrawide) ? 'native' : 'quality',
     texture_detail: 'full',
     frame_generation: 'default',
+    // (As high as a round has to tell apart. Without any cap the system's own load counters get no turn, and the round breaks off.)
+    frame_rate: '60',
     frame_pacing: 'on',
     draw_scale: '100%',
   }
@@ -60,10 +62,11 @@ export function fitVariants(first: GraphicsPreset): BenchmarkVariant[] {
   }))
 }
 
-/** The sharpest mode that is about as fast as the fastest, and a cap the PC can reach; none unless both rounds went through. */
+/** The sharpest mode that is about as fast as the fastest, and a cap the PC can reach; none unless both rounds were flown. */
 export function finalFit(first: GraphicsPreset, runs: BenchmarkRun[]): { edit: GraphicsPreset; fps: number } | undefined {
   const ms = (variant: number) => {
-    const fps = runs.find(run => run.variant === variant && !run.warmup && run.status === 'complete')?.summary?.fps_mean
+    const flown = runs.filter(run => run.variant === variant && !run.warmup)
+    const fps = flown.find(run => run.status === 'complete')?.summary?.fps_mean ?? flown.find(run => run.partialFps)?.partialFps
     return fps ? 1000 / fps : 0
   }
   const [light, sharp] = [ms(1), ms(2)]

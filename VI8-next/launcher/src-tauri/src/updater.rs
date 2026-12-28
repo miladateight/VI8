@@ -1,3 +1,6 @@
+// VI8: `own_update` takes the place of checking and installing here; the rest (stamps, order of versions, the lock) is in use.
+#![allow(dead_code)]
+
 use std::{
     cmp::Ordering,
     collections::BTreeSet,

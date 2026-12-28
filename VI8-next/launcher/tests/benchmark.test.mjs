@@ -165,7 +165,7 @@ test('Fitting flies three rounds, keeps what they show, and gives the old settin
     })
     assert.match(renderBenchmark(), /data-bench-fit>/)
     await fitThisPc()
-    assert.deepEqual(requests.map(r => [r.track, r.repeats, r.warmup, r.uncapped, r.keepGoing]), [['city', 1, false, true, true]])
+    assert.deepEqual(requests.map(r => [r.track, r.repeats, r.warmup, r.uncapped, r.keepGoing]), [['city', 1, false, false, true]])
     assert.deepEqual(applied, ['{"upscaler":"fsr"}', ...(finished ? ['{"upscaler":"fsr","runs":3}'] : [])])
     assert.deepEqual(edits, ['select i5 + RTX', 'delete', 'select Mine', 'create i5 + RTX', ...(finished ? [] : ['select Mine'])])
     assert.equal(!!page.fitted, finished)

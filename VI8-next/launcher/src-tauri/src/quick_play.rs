@@ -155,7 +155,7 @@ fn act(app: &AppHandle, action: Action) {
                     .keep_hidden_after_error();
                 if keep_hidden {
                     Some(format!(
-                        "VODKA could not open the launcher window. The game is still running.\n\n{error:#}"
+                        "VI8 could not open the launcher window. The game is still running.\n\n{error:#}"
                     ))
                 } else {
                     crate::startup_failure(app, error);
@@ -171,7 +171,7 @@ fn act(app: &AppHandle, action: Action) {
         }
         Action::Play => play_saved(app).err(),
         Action::Busy => {
-            Some("VODKA is already running or starting. Wait for it to finish.".to_owned())
+            Some("VI8 is already running or starting. Wait for it to finish.".to_owned())
         }
         Action::WrongInstallation => Some(
             "Another VODKA installation is already open. Close it before using this shortcut."

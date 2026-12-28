@@ -72,6 +72,10 @@ test('the profile is named after the PC, in the 40 characters that a name may ha
 test('nothing is decided without both rounds', () => {
   const first = firstFit(card('NVIDIA GeForce RTX 3070', 0x10de, 'ampere', 8), config)
   assert.equal(finalFit(first, rounds(30, 30).slice(0, 2)), undefined)
+  // A broken round still tells what it flew; one flown again counts in its place.
+  const broken = rounds(30, 30).map(run => run.variant ? { ...run, status: 'failed', summary: null, partialFps: 30 } : run)
+  assert.equal(Math.round(finalFit(first, broken).fps), 30)
+  assert.equal(Math.round(finalFit(first, [...broken, ...rounds(20, 20)]).fps), 20)
   assert.equal(finalFit(first, rounds(30, 30).map(run => ({ ...run, status: 'cancelled' }))), undefined)
 })
 

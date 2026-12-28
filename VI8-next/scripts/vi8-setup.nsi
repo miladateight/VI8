@@ -7,6 +7,8 @@
 Unicode True
 
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
+!include "LogicLib.nsh"
 
 !ifndef VERSION
   !error "VERSION must be defined (/DVERSION=x.y.z)"
@@ -57,12 +59,60 @@ ShowUnInstDetails show
 
 !insertmacro MUI_LANGUAGE "English"
 
+; The launcher updates itself with `/S /UPDATE /D=its folder` (own_update.rs): the files alone, in a folder that has them,
+; no shortcuts, and the launcher is opened again.
+Var Update
+
+Function .onInit
+  StrCpy $Update 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/UPDATE" $1
+  ${IfNot} ${Errors}
+    StrCpy $Update 1
+    ${IfNot} ${FileExists} "$INSTDIR\VI8.exe"
+      Abort
+    ${EndIf}
+    ; Both programs have to be closed before any file is changed: half a minute, then all stays as it is.
+    StrCpy $2 0
+    ${Do}
+      ClearErrors
+      FileOpen $3 "$INSTDIR\VI8.exe" a
+      ${IfNot} ${Errors}
+        FileClose $3
+        FileOpen $3 "$INSTDIR\vodka.exe" a
+        ${IfNot} ${Errors}
+          FileClose $3
+          ${ExitDo}
+        ${EndIf}
+      ${EndIf}
+      IntOp $2 $2 + 1
+      ${If} $2 > 60
+        Exec '"$INSTDIR\VI8.exe"'
+        Abort
+      ${EndIf}
+      Sleep 500
+    ${Loop}
+  ${EndIf}
+FunctionEnd
+
 Section "Install" SecInstall
   SetOutPath "$INSTDIR"
 
   ; Copy only the release payload; never delete user-downloaded runtimes
   ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
   File /r "${PAYLOAD}\*.*"
+
+  ${If} $Update = 1
+    ; An installed copy tells Windows its new version; a portable one has no entry and gets none.
+    ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+    ${If} $0 == $INSTDIR
+      WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+      WriteUninstaller "$INSTDIR\Uninstall.exe"
+    ${EndIf}
+    Exec '"$INSTDIR\VI8.exe"'
+    Return
+  ${EndIf}
 
   ; Save install dir for future upgrades
   WriteRegStr HKCU "${APP_KEY}" "InstallDir" "$INSTDIR"

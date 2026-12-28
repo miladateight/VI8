@@ -146,6 +146,9 @@ struct Metadata {
     vodka: String,
     virage: String,
     adapter: Option<String>,
+    /// VI8: the mean of what was flown of a round that did not end well.
+    #[serde(default)]
+    partial_fps: Option<f64>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -375,7 +378,7 @@ fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
         .read_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(900))
         .user_agent(format!(
-            "VODKA-Launcher/{}",
+            "VI8-Launcher/{}",
             crate::updater::CURRENT_VERSION
         ))
         .build()?;
@@ -687,6 +690,17 @@ fn raise_sampler(runner: u32) -> bool {
     found
 }
 
+/// VI8: the mean frame rate of the pictures in `frames.csv` (their time in milliseconds is the fifth column), if they are
+/// twenty seconds or more.
+fn flown(dir: &Path) -> Option<f64> {
+    let run = fs::read_dir(dir).ok()?.flatten().find(|entry| entry.path().join("frames.csv").is_file())?.path();
+    let text = fs::read_to_string(run.join("frames.csv")).ok()?;
+    let times: Vec<f64> =
+        text.lines().filter_map(|line| line.split(',').nth(4)?.trim().parse().ok()).filter(|ms: &f64| ms.is_finite() && *ms > 0.0).collect();
+    let all: f64 = times.iter().sum();
+    (all >= 20_000.0).then(|| 1000.0 * times.len() as f64 / all)
+}
+
 #[cfg(windows)]
 fn execute_run(
     runner: Command,
@@ -699,6 +713,9 @@ fn execute_run(
     // Preflight failures can have a reason without complete track or pass data.
     let saved = report::<Outcome>(dir);
     meta.duration = Some(now().saturating_sub(meta.started));
+    if result.is_err() && !cancel.is_cancelled() {
+        meta.partial_fps = flown(dir);
+    }
     if cancel.is_cancelled() {
         meta.status = "cancelled".into();
     } else if let Err(error) = &result {
@@ -816,7 +833,10 @@ pub fn run(
         // every pipeline at startup instead of reusing the previous run's list.
         let mods = base.join("benchmark-mods");
         let mut warmed = false;
-        for repeat in u8::from(!request.warmup)..=request.repeats {
+        // VI8: with `keep_going` a round that fails is flown again, twice at the most; not the first, which is there to warm up.
+        let mut again = if request.keep_going && variant > 0 { 2 } else { 0 };
+        let mut rounds: std::collections::VecDeque<u8> = (u8::from(!request.warmup)..=request.repeats).collect();
+        while let Some(repeat) = rounds.pop_front() {
             if cancel.is_cancelled() {
                 break;
             }
@@ -864,14 +884,19 @@ pub fn run(
                 status: "running".into(),
                 message: None,
                 settings: snapshot,
-                vodka: crate::updater::CURRENT_VERSION.to_owned(),
+                vodka: include_str!("../../../VI8-VERSION").trim().to_owned(),
                 virage: VERSION.to_owned(),
                 adapter: adapter.clone(),
+                partial_fps: None,
             };
             let flown = execute_run(runner, cancel, &dir, &mut meta);
             // VI8: a round that fails does not end a series of trials (its record says that it failed).
             if !request.keep_going && std::env::var_os("VI8_SERIES").is_none() {
                 flown?;
+            }
+            if again > 0 && meta.status != "complete" {
+                again -= 1;
+                rounds.push_front(repeat);
             }
             if meta.warmup {
                 warmed = meta.status == "complete";
@@ -923,6 +948,19 @@ fn clear_leftover_mod(mods: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_round_tells_what_it_flew() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(flown(dir.path()), None);
+        let run = dir.path().join("20261228T000000Z-0");
+        fs::create_dir(&run).unwrap();
+        let line = "1,2,3,4,40.0,1\n";
+        fs::write(run.join("frames.csv"), format!("a,b,c,d,ms,pass\n{}", line.repeat(100))).unwrap();
+        assert_eq!(flown(dir.path()), None, "four seconds say nothing");
+        fs::write(run.join("frames.csv"), format!("a,b,c,d,ms,pass\n{}", line.repeat(600))).unwrap();
+        assert!((flown(dir.path()).unwrap() - 25.0).abs() < 1e-6);
+    }
 
     #[test]
     fn runner_loads_only_the_benchmark_mods() {
@@ -996,6 +1034,7 @@ mod tests {
                     vodka: "test".into(),
                     virage: VERSION.into(),
                     adapter: None,
+                    partial_fps: None,
                 };
                 let mut runner = Command::new("cmd.exe");
                 runner.args(["/C", "exit", "1"]);
@@ -1068,6 +1107,7 @@ mod tests {
                     vodka: "test".into(),
                     virage: VERSION.into(),
                     adapter: None,
+                    partial_fps: None,
                 };
                 execute_run(runner, &control.reset(), &dir, &mut meta)?;
             }
@@ -1201,6 +1241,7 @@ mod tests {
             vodka: "test".into(),
             virage: VERSION.into(),
             adapter: None,
+            partial_fps: None,
         };
         let mut runner = Command::new("cmd.exe");
         runner.args(["/C", "exit", "1"]);

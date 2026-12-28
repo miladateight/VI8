@@ -157,6 +157,7 @@ export function renderSection(section: Section, filtering: boolean): string {
           ? `<button class="btn" data-action="open-link" data-link="releases">${icons.download}${tx('Open releases')}</button>`
           : `<button class="btn" data-action="check-update">${icons.refresh}${tx('Check for updates')}</button>
             <button class="btn" data-action="previous-versions">${icons.revert}${tx('Other versions')}</button>`}
+        <p class="setting-desc" dir="ltr">A fork of VODKA 0.9.2 by skuza. GPL-3.0-or-later. <button type="button" class="link-btn" data-action="open-link" data-link="website">github.com/miladateight/VI8</button></p>
       </div>`
     case 'experimental': {
       const count = experimentalOverrides().length

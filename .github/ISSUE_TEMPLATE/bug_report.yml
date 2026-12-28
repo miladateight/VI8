@@ -1,0 +1,128 @@
+name: Bug or crash
+description: Something broke, crashed, looks wrong or runs badly.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please include logs and specs from the same run. Check for updates before reporting.
+
+        check **System → Health** for recommendations.
+
+  - type: input
+    id: version
+    attributes:
+      label: VI8 version
+      description: Include the release tag or build ID. It is at the bottom left of the launcher.
+      placeholder: v0.0.22
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: Graphics card and VRAM
+      placeholder: RTX 4060 8 GB
+    validations:
+      required: true
+
+  - type: input
+    id: driver
+    attributes:
+      label: GPU driver version
+      description: Include your driver name and version, such as NVIDIA, AMD Software or Mesa.
+      placeholder: "621.47"
+    validations:
+      required: true
+
+  - type: input
+    id: cpu-ram
+    attributes:
+      label: CPU and RAM
+      placeholder: Ryzen 7 5800X, 32 GB
+    validations:
+      required: true
+
+  - type: input
+    id: windows
+    attributes:
+      label: Operating system and version
+      placeholder: Windows 11 24H2
+    validations:
+      required: true
+
+  - type: dropdown
+    id: console
+    attributes:
+      label: Console profile
+      options:
+        - Series S
+        - Series X
+    validations:
+      required: true
+
+  - type: input
+    id: settings
+    attributes:
+      label: Resolution, upscaler and frame generation
+      placeholder: 1920x1080, DLSS Quality, Frame Gen off
+    validations:
+      required: true
+
+  - type: dropdown
+    id: when
+    attributes:
+      label: When does it happen?
+      options:
+        - Preparing shaders
+        - Starting the game / loading screen
+        - In game (gameplay)
+        - In a cutscene
+        - In the launcher
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you expected, what happened instead, and the exact error message (e.g. "Play ended with exit code ... (0x...)"). Screenshots or short videos help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Load a save in chapter 2
+        2. Drive to the bar
+        3. Crash after ~10 minutes
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (required)
+      description: |
+        **Before attaching logs, review a copy and redact usernames, personal paths and other identifying details.**
+        Keep the error messages and timestamps. Do not attach saves, game files, caches or unredacted crash dumps.
+
+        **Drag and drop the files into this box** (zip them if GitHub refuses a file):
+        - Windows: `launcher.log` from **System → Health → Open Logs Folder**
+        - For crashes, attach `7952987A/crashes.log` from your data folder.
+      placeholder: Drop launcher.log and crashes.log here
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I'm on the latest VI8 version.
+          required: true
+        - label: I reviewed System → Health.
+          required: false
