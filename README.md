@@ -23,6 +23,7 @@ It is not an official VODKA build and not supported by its authors. On another P
 - Fewer stalls: pipeline files packed into a few large ones, and a busy loop in the title's ring queue that now gives up the processor.
 - Built with the profile of this very PC (PGO).
 - A guard for the title's crash at a jump to another area.
+- The C parts (sound decoder, unpacking, allocator) built with clang-cl.
 - An own launcher, `VI8.exe`, with an own look and more frame caps (20, 25, 30, 35, 40, 60, 120).
 - Tools that show where time goes: `tools/vi8-prof`, `vi8-freeze`, `vi8-why`, `vi8-map`, `vi8-pages`, `vi8-loop`.
 
