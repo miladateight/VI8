@@ -145,19 +145,29 @@ test('Fitting flies three rounds, keeps what they show, and gives the old settin
   for (const finished of [true, false]) {
     const applied = [], requests = []
     let runs = [{ ...run(0, 10), batch: 'old' }]
+    const config = { activeProfile: 'Mine', profiles: { Mine: {}, 'i5 + RTX': {} }, paths: { gameDir: 'game', larpExe: 'core', dataDir: 'data', cacheDir: 'cache' }, launch: { console: 'series-s' } }
+    const edits = []
+    const profiles = {
+      config, shortCpu: () => 'i5', compactGpuName: () => 'RTX', fitProfile: (...names) => names.join(' + '),
+      async editProfile({ kind, name }) {
+        edits.push([kind, name].filter(Boolean).join(' '))
+        if (kind === 'delete') { delete config.profiles[config.activeProfile]; config.activeProfile = 'Default' } else config.activeProfile = name
+      },
+    }
     const { page, fitThisPc, renderBenchmark } = fixture({
       hardware: { gpu: 'card' }, hardwarePending: false, FIT_TRACK: 'city',
       benchmarkHistory: async () => ({ active: false, cacheReady: true, runs }),
       firstFit: () => ({ launch: {}, settings: { upscaler: 'fsr' } }), fitVariants: () => [1, 2],
       finalFit: (first, all) => finished ? { edit: { launch: {}, settings: { ...first.settings, runs: all.length } }, fps: 30 } : undefined,
-      presetUndo: edit => ({ launch: {}, settings: { undo: Object.keys(edit.settings).join() } }),
+      ...profiles,
       applyPreset: ({ settings }) => applied.push(JSON.stringify(settings)),
       startBenchmark: async (_, request) => { requests.push(request); runs = [2, 1, 0].map(i => run(i, 30)).concat(runs) },
     })
     assert.match(renderBenchmark(), /data-bench-fit>/)
     await fitThisPc()
     assert.deepEqual(requests.map(r => [r.track, r.repeats, r.warmup, r.uncapped, r.keepGoing]), [['city', 1, false, true, true]])
-    assert.deepEqual(applied, ['{"upscaler":"fsr"}', finished ? '{"upscaler":"fsr","runs":3}' : '{"undo":"upscaler,frame_rate"}'])
+    assert.deepEqual(applied, ['{"upscaler":"fsr"}', ...(finished ? ['{"upscaler":"fsr","runs":3}'] : [])])
+    assert.deepEqual(edits, ['select i5 + RTX', 'delete', 'select Mine', 'create i5 + RTX', ...(finished ? [] : ['select Mine'])])
     assert.equal(!!page.fitted, finished)
     assert.equal(page.error === '', finished)
   }

@@ -26,6 +26,11 @@ export function cardLacks(facts: PcFacts | undefined): { needed: string[]; wante
   return { needed: names(NEEDED), wanted: names(WANTED) }
 }
 
+/** The name of the profile that holds the fitted settings: the PC's own. */
+export function fitProfile(cpu: string, card: string): string {
+  return [cpu, card].filter(Boolean).join(' + ').slice(0, 40).trim() || 'VI8'
+}
+
 /** The settings the rounds start from: no generated frames, even pacing, and textures no larger than the card's memory holds. */
 export function firstFit(hardware: Hardware | undefined, config: Config): GraphicsPreset {
   const nvidia = vendor(hardware) === 'nvidia'
@@ -37,6 +42,7 @@ export function firstFit(hardware: Hardware | undefined, config: Config): Graphi
     texture_detail: 'full',
     frame_generation: 'default',
     frame_pacing: 'on',
+    draw_scale: '100%',
   }
   const over = () => evaluateConfigFit(hardware, config, settings, undefined).verdict === 'over'
   for (const detail of ['1 level down', '2 levels down']) if (over()) settings.texture_detail = detail
@@ -71,5 +77,12 @@ export function finalFit(first: GraphicsPreset, runs: BenchmarkRun[]): { edit: G
   const fps = 1000 / time(pixels)
   // Elsewhere the game runs up to half as fast again as in this place.
   const cap = ['30', '40', '60'].find(value => Number(value) >= fps * 1.5) ?? '60'
-  return { edit: { launch: {}, settings: { ...first.settings, upscaler_mode: mode, frame_rate: cap } }, fps }
+  // With the least work for the card what is left is the processor's: how far it draws, and on a very slow one the crowds too.
+  const reach = 1000 / light
+  const settings: Values = {
+    ...first.settings, upscaler_mode: mode, frame_rate: cap,
+    draw_scale: reach >= 50 ? '100%' : reach >= 40 ? '90%' : reach >= 30 ? '80%' : '70%',
+  }
+  if (reach < 18) settings.crowd_density = settings.traffic_density = '75%'
+  return { edit: { launch: {}, settings }, fps }
 }

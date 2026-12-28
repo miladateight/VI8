@@ -8,7 +8,7 @@ registerHooks({
     return next(specifier.startsWith('.') && !/\.(ts|json)$/.test(specifier) ? specifier + '.ts' : specifier, context)
   },
 })
-const { cardLacks, finalFit, firstFit, fitVariants } = await import('../src/tune.ts')
+const { cardLacks, finalFit, firstFit, fitProfile, fitVariants } = await import('../src/tune.ts')
 const { shortCpu } = await import('../src/runtimePlan.ts')
 
 const GB = 2 ** 30
@@ -37,8 +37,8 @@ test('the first fit follows the maker of the card and its memory', () => {
   assert.notEqual(small.texture_detail, 'full')
   const amd = firstFit(card('AMD Radeon RX 6700 XT', 0x1002, 'rdna2', 12), config).settings
   assert.deepEqual([amd.upscaler, amd.upscaler_mode, amd.texture_detail], ['fsr', 'quality', 'full'])
-  // Crowds, traffic and draw distance stay as the player has them.
-  for (const settings of [rtx, small, amd]) assert.ok(!Object.keys(settings).some(key => /density|draw_scale/.test(key)))
+  // Crowds and traffic stay as the player has them.
+  for (const settings of [rtx, small, amd]) assert.ok(!Object.keys(settings).some(key => /density/.test(key)))
 })
 
 test('the rounds tell a slow processor from a slow card', () => {
@@ -48,6 +48,10 @@ test('the rounds tell a slow processor from a slow card', () => {
   // The processor: less work for the card does not help.
   assert.deepEqual([fit(23, 22.5).upscaler_mode, fit(23, 22.5).frame_rate], ['native', '40'])
   assert.equal(fit(22, 23).upscaler_mode, 'native', 'noise')
+  // How far it draws follows the processor alone; crowds go only on a very slow one.
+  assert.deepEqual([[22, 20], [35, 20], [45, 45], [80, 20]].map(([light, sharp]) => fit(light, sharp).draw_scale), ['70%', '80%', '90%', '100%'])
+  assert.equal(fit(22, 20).crowd_density, undefined)
+  assert.equal(fit(15, 15).crowd_density, '75%')
   // The card, more and more of it.
   assert.equal(fit(40, 30).upscaler_mode, 'quality')
   assert.equal(fit(50, 20).upscaler_mode, 'performance')
@@ -57,6 +61,12 @@ test('the rounds tell a slow processor from a slow card', () => {
   // A card that starts at quality never gets sharper.
   const quality = firstFit(card('AMD Radeon RX 6700 XT', 0x1002, 'rdna2', 12), config)
   assert.equal(fit(30, 30, quality).upscaler_mode, 'quality')
+})
+
+test('the profile is named after the PC, in the 40 characters that a name may have', () => {
+  assert.equal(fitProfile('i5-9500', 'RTX 3070'), 'i5-9500 + RTX 3070')
+  assert.ok(fitProfile('Ryzen Threadripper PRO 7995WX', 'RTX PRO 6000 Blackwell Workstation Edition').length <= 40)
+  assert.equal(fitProfile('', ''), 'VI8')
 })
 
 test('nothing is decided without both rounds', () => {

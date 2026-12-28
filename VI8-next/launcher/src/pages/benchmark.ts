@@ -7,12 +7,14 @@ import { backendText } from '../backend-text'
 import { confirmAction } from '../confirm'
 import { icons } from '../controls'
 import { flushPendingWrites } from '../flush'
-import { applyPreset, presetUndo, type GraphicsPreset } from '../graphics-presets'
+import { applyPreset, type GraphicsPreset } from '../graphics-presets'
 import { getLanguage, listSeparator, t } from '../i18n'
-import { el, formatChoiceLabel, isBusyProcess, pcName, resolutionOptions, tx } from '../render'
+import { compactGpuName, el, formatChoiceLabel, isBusyProcess, pcName, resolutionOptions, tx } from '../render'
 import { shadersReady } from '../preparation'
+import { editProfile } from '../profiles'
+import { shortCpu } from '../runtimePlan'
 import { state } from '../state'
-import { cardLacks, finalFit, firstFit, FIT_TRACK, fitVariants } from '../tune'
+import { cardLacks, finalFit, firstFit, FIT_TRACK, fitProfile, fitVariants } from '../tune'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
 import virageIcon from '../assets/virage-icon.png'
@@ -80,7 +82,7 @@ const page = {
   reportError: '',
   // VI8: the fitting to this PC (tune.ts).
   fitting: false,
-  fitted: undefined as { edit: GraphicsPreset; undo: GraphicsPreset; fps: number } | undefined,
+  fitted: undefined as { edit: GraphicsPreset; before: string; fps: number } | undefined,
 }
 let timer: number | undefined
 
@@ -415,14 +417,14 @@ function renderFit(busy: boolean, reason: string): string {
   const { needed, wanted } = cardLacks(state.pc)
   const { fitted } = page
   const result = fitted && !page.fitting
-    ? [tx('Fitted: {0}', ['upscaler', 'upscaler_mode', 'texture_detail', 'frame_rate']
+    ? [tx('Fitted: {0}', ['upscaler', 'upscaler_mode', 'texture_detail', 'draw_scale', 'frame_rate']
       .map(key => formatChoiceLabel(fitted.edit.settings[key])).join(listSeparator())), `${number(fitted.fps)} FPS`].join(' · ')
     : ''
   return `<section class="card vi8-fit">
     <div class="card-head">
-      <div><h2 class="card-title">${tx('Fit to this PC')}</h2><bdi class="setting-desc">${esc(pcName())}</bdi></div>
+      <div><h2 class="card-title">${tx('Fit to this PC')}</h2><bdi class="setting-desc">${esc([pcName(), state.pc?.ramGb ? t('{0} GB', Math.round(state.pc.ramGb)) : ''].filter(Boolean).join(' · '))}</bdi></div>
       ${fitted && !busy ? `<button type="button" class="btn sm ghost" data-bench-fit-undo>${tx('Undo')}</button>` : ''}
-      <button type="button" class="btn sm primary" data-bench-fit${busy || reason || needed.length || state.hardwarePending ? ' disabled' : ''}>${icons.play}${tx('Fit now')}</button>
+      <button type="button" class="btn sm primary" data-bench-fit${busy || page.fitting || reason || needed.length || state.hardwarePending ? ' disabled' : ''}>${icons.play}${tx('Fit now')}</button>
     </div>
     <div class="bench-body">
       ${needed.length ? `<p class="bench-error" role="alert">${tx('This graphics card cannot run the game. It lacks: {0}.', needed.join(listSeparator()))}
@@ -494,25 +496,53 @@ async function fly(request: BenchmarkRequest): Promise<void> {
   }
 }
 
-/** VI8: sets what suits the card, flies the three rounds and keeps what they show. */
+/** VI8: a fresh profile of that name with the settings in use. Whether it is there. */
+async function freshProfile(name: string): Promise<boolean> {
+  const before = state.config.activeProfile
+  if (before !== name) {
+    if (Object.hasOwn(state.config.profiles, name)) {
+      await editProfile({ kind: 'select', name })
+      if (state.config.activeProfile === name) await editProfile({ kind: 'delete' })
+      await editProfile({ kind: 'select', name: before })
+    }
+    await editProfile({ kind: 'create', name })
+  }
+  return state.config.activeProfile === name
+}
+
+/** VI8: sets what suits the card, flies the three rounds and keeps what they show, all in a profile of this PC's own. */
 export async function fitThisPc(): Promise<void> {
+  if (page.fitting) return
   if (page.historyCacheDir !== state.config.paths.cacheDir) await refresh()
-  if (active() || blocked() || state.hardwarePending || cardLacks(state.pc).needed.length) return
+  if (page.fitting || active() || blocked() || state.hardwarePending || cardLacks(state.pc).needed.length) return
   const first = firstFit(state.hardware, state.config)
-  const undo = presetUndo({ launch: {}, settings: { ...first.settings, frame_rate: '' } })
-  const before = page.history.runs[0]?.batch
+  const earlier = page.history.runs[0]?.batch
   page.fitting = true
   page.fitted = undefined
+  const before = state.config.activeProfile
+  if (!await freshProfile(fitProfile(shortCpu(state.pc?.cpu), compactGpuName(state.hardware?.gpu)))) {
+    page.fitting = false
+    return redraw()
+  }
   applyPreset(first)
+  redraw()
+  // What these settings need (DLSS, FSR) first; a launch waits for it in the same way.
+  try {
+    await flushPendingWrites()
+    state.runtimeAuto?.beginPlay()
+    await state.runtimeAuto?.beforePlay()
+  } catch (reason) {
+    page.error = String(reason)
+  }
   await fly({ track: FIT_TRACK, repeats: 1, warmup: false, uncapped: true, variants: fitVariants(first), keepGoing: true })
   const batch = page.history.runs[0]?.batch
-  const fit = batch === before ? undefined : finalFit(first, page.history.runs.filter(run => run.batch === batch))
+  const fit = batch === earlier ? undefined : finalFit(first, page.history.runs.filter(run => run.batch === batch))
   page.fitting = false
   if (fit) {
     applyPreset(fit.edit, 'Fit to this PC')
-    page.fitted = { ...fit, undo }
+    page.fitted = { ...fit, before }
   } else {
-    applyPreset(undo)
+    await editProfile({ kind: 'select', name: before })
     page.error ||= t('The rounds were not finished. Your settings are as before.')
   }
   redraw()
@@ -624,7 +654,7 @@ function onClick(event: Event): void {
   if ('benchStart' in data) void start()
   else if ('benchFit' in data) void fitThisPc()
   else if ('benchFitUndo' in data) {
-    if (page.fitted) applyPreset(page.fitted.undo, 'Undo')
+    if (page.fitted) void editProfile({ kind: 'select', name: page.fitted.before })
     page.fitted = undefined
     redraw()
   } else if ('benchStop' in data) {
