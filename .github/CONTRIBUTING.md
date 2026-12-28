@@ -14,6 +14,6 @@ Never attach game files, saves, caches or crash dumps.
 2. One change, one pull request, as small as it can be.
 3. A change for speed needs rounds flown **by turns**, with and without it, three each or more, with the same settings and the game's window in front. One round proves nothing: the same program differs by 2 to 3 frames from round to round.
 4. Say what you could not test.
-5. Leave `larp-gpu/src/pipeline.rs` and what else is part of the shader cache's identity alone unless it must be: a changed line there has every player's shaders made anew. A test catches it.
+5. Leave `vi8-gpu/src/pipeline.rs` and what else is part of the shader cache's identity alone unless it must be: a changed line there has every player's shaders made anew. A test catches it.
 
 By sending a change you agree that it is under the GNU General Public License v3.

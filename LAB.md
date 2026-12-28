@@ -199,3 +199,16 @@ LLD is no gain, rather a loss: dropped, `-Lld` stays as a switch of the build. T
 
 ### Eleven more switches, twelve rounds (2026-12-28, 18:41)
 The same plan as in the morning, pacing off, cap 60. The rounds scatter more (error 4.2 % of the time a picture, 6.6 % of the fps), one round could not be put at 4600 draws. `LARP_DEFER_CLOSE=1` stands out (-9.3 % ms, +6.6 % low); `LARP_THIN_SPIN_US=100` and `LARP_SUBRENDER_LPT=off` point the right way on all three measures. **`LARP_CARRIERS=1` and `LARP_SUBRENDER_WORKERS=5`, which had looked promising, do not hold: both on the wrong side in all three.** None counts before it is flown by turns.
+
+### The three switches that were left, by turns (2026-12-28, 19:14)
+All eight ways of setting them, twice each, city alone, the user's settings; two rounds never started and do not count.
+| Switch | ms at 4600 draws, without and with | 1 % low | spikes a minute |
+|---|---|---|---|
+| `DEFER_CLOSE=1` | 39.2 +-0.67, 38.6 +-0.76 | 17.0, 16.4 | 1.5, 5.0 |
+| `THIN_SPIN_US=100` | 37.9 +-0.68, 39.8 +-0.59 | 16.1, 17.2 | 6.3, 0.7 |
+| `SUBRENDER_LPT=off` | 39.4 +-0.91, 38.4 +-0.45 | 17.0, 16.3 | 2.4, 4.6 |
+
+**None is a gain, all three stay off.** `DEFER_CLOSE`, the best of the screening, brings nothing with pacing on and its four rounds without the spin had 6 to 14 spikes a minute. Spinning gives calmer lows for some 5 % fewer pictures, and next to the plain rounds of the same evening (1 % low 17.0) the lows are hardly better. A screening of twelve rounds finds only large effects, such as the third translator's 14 %.
+
+### Rounds that break off: the flight's, not the core's (2026-12-28, 19:30)
+After the renaming 7 of 35 city rounds ended with `camera_not_on_route` or `script_camera_not_created`, before it 4 of 71 that day, which looked like a fault of the new core. It is not shown to be one: the same two errors ended 57 rounds of the old names, mostly at the same few places of the route (the end of the city track after 73 s, 174 s into the long one), pictures ran even at that moment, and with names and comments taken out the sources of 0.0.22 and now differ only in the lines that keep the shader cache's identity. `fly.sh` now says NO PICTURES of a round that never began.

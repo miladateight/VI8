@@ -21,7 +21,8 @@ Beyond speed: the title's crash at a jump to another area is caught; the stalls 
 
 | Version | What came |
 |---|---|
-| **0.0.22** | Three translators on six threads (+19 % at the same draws in the city). VI8 fits itself to the PC, tells what a card lacks, updates itself, has its own settings folder |
+| **0.0.23** | Names of VI8's own through the whole program: the core is `vi8-runtime.exe`. No change in speed; another linker and eleven switches tried |
+| 0.0.22 | Three translators on six threads (+19 % at the same draws in the city). VI8 fits itself to the PC, tells what a card lacks, updates itself, has its own settings folder |
 | 0.0.21 | NVIDIA's model updater no longer runs beside the game |
 | 0.0.20 | A fresh profile for the compiler: +4 % in the city. Smooth pacing found out as the cure for uneven pictures |
 | 0.0.19 | A step on the way, not released |

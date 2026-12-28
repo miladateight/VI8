@@ -13,9 +13,9 @@ New-Item -ItemType Directory "$load\licenses", "$load\scripts" -Force | Out-Null
 Copy-Item -LiteralPath $Core "$load\vi8-runtime.exe"; Copy-Item -LiteralPath $Launcher "$load\VI8.exe"
 Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\README.md", "$PSScriptRoot\VERSIONS.md", "$PSScriptRoot\CREDITS.md" $load
 Copy-Item "$src\scripts\get-runtimes.ps1" "$load\scripts"
-$own = @{ 'Archivo-OFL' = 'crates\larp-overlay\assets\OFL.txt'; 'D3D12MA-LICENSE' = 'crates\larp-gpu\d3d12ma\LICENSE.txt'
-    'D3D12MA-NOTICES' = 'crates\larp-gpu\d3d12ma\NOTICES.txt'; 'NIS-LICENSE' = 'crates\larp-gpu\src\nis\LICENSE.txt'
-    'VI-Ultrawide-CREDITS' = 'crates\larp-ultrawide\CREDITS.txt'; 'opus-COPYING' = 'third-party\opus-1.5.2\COPYING'
+$own = @{ 'Archivo-OFL' = 'crates\vi8-overlay\assets\OFL.txt'; 'D3D12MA-LICENSE' = 'crates\vi8-gpu\d3d12ma\LICENSE.txt'
+    'D3D12MA-NOTICES' = 'crates\vi8-gpu\d3d12ma\NOTICES.txt'; 'NIS-LICENSE' = 'crates\vi8-gpu\src\nis\LICENSE.txt'
+    'VI-Ultrawide-CREDITS' = 'crates\vi8-ultrawide\CREDITS.txt'; 'opus-COPYING' = 'third-party\opus-1.5.2\COPYING'
     'libdeflate-COPYING' = 'third-party\libdeflate-1.27\COPYING' }
 foreach ($n in $own.Keys) { Copy-Item -LiteralPath "$src\$($own[$n])" "$load\licenses\$n.txt" }
 Copy-Item -LiteralPath $Shaders "$load\shader-replace" -Recurse
