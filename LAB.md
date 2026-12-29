@@ -354,3 +354,16 @@ City, Ultra Quality, frame generation 2x, draw distance 70 %, crowd and traffic 
 | the same, draw distance 80 %, tessellation medium, 2 rounds | 20.1 ±0.6 | 6.7 GB |
 
 The card is busy for 57 % of the time: the processor sets the pace, so light and surfaces cost next to nothing. Shadows cost memory, which on 8 GB comes out of the textures in long drives. That these levels look better was not judged from pictures.
+
+### 0.1.4 before it went out (2026-12-30, 02:57)
+The full build with its final settings (Ultra Quality, frame generation 2x, cap 30, lighting and surfaces above the console, shadows as the console), one flight each, two in the city:
+| Place | real fps | shown | longest stand in the texture queue |
+|---|---|---|---|
+| City | 23.0, 23.1 | 45.2, 45.6 | 0.13 s, 0.35 s |
+| Road | 30.0 (the cap) | 59.9 | 0.24 s |
+| Port Gellhorn | 27.7 | 55.0 | 0.28 s |
+| Jason's house, 2 flights | 24.2, 25.4 | 43.1, 50.7 | 0.48 s, not read |
+| Fast drive | 20.7 over the whole flight | 40.9 | 0.74 s |
+
+No texture thinned, none of the seven broke off. **The fast drive still queues for up to 0.7 s**: there it is more reads than two readers do, not a stall (0.1.2 beside it 1.5 s, and textures shown up to 3 s late; its flight broke off, so its 26 fps are of another stretch and do not compare).
+The first flight at Jason's house showed 1.8 pictures for each real one and 358 gaps a minute; flown again by turns it did not come back: 0.1.2 175 gaps a minute, 0.1.4 87, without the even clock 56, without the pacing 156. One flight each, the first not explained.
