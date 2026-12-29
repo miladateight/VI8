@@ -22,6 +22,7 @@ pub mod media;
 pub mod net;
 pub mod placement;
 pub mod speech;
+pub mod steady;
 pub mod storage;
 pub mod waits;
 pub mod xasync;
@@ -42,6 +43,7 @@ use crate::HleModule;
 pub(crate) fn all() -> Vec<HleModule> {
     vec![
         kernel::module(),
+        steady::module(),
         xgameruntime::module(),
         gameinput::module(),
         d3d12x::module(),

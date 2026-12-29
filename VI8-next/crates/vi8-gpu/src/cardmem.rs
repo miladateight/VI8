@@ -104,6 +104,8 @@ static ASKED: AtomicU64 = AtomicU64::new(0);
 /// --card-budget`), in bytes: it takes the place of the system's where it
 /// is lower. Call before the title runs.
 pub fn ask(budget: Option<u64>) {
+    // (VI8: a smaller card for one round of the benchmark.)
+    let budget = budget.or_else(|| std::env::var("VI8_CARD_BUDGET_MB").ok()?.trim().parse::<u64>().ok().map(|mb| mb << 20));
     ASKED.store(budget.unwrap_or(0), Relaxed);
     if let Some(b) = budget {
         tracing::info!("card memory: budget {} MB (--card-budget); the lower of it and the system's holds", b >> 20);
@@ -142,12 +144,30 @@ thread_local! {
     pub(super) static TEST_GENERATED_EACH: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
 }
 
+/// VI8: whether generated pictures have been shown since generation was last turned on.
+static GENERATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Of the room for the first generated frames, what is still to be kept once there have been some: their memory is in
+/// the use then, and counting it twice thinned the textures of an 8 GB card through a whole evening's play.
+/// It stays so over pauses, where the generator keeps what it has.
+fn fg_headroom_left(full: u64, generating: bool, generated: &std::sync::atomic::AtomicBool) -> u64 {
+    if full == 0 {
+        generated.store(false, Relaxed);
+    } else if generating {
+        generated.store(true, Relaxed);
+    }
+    if generated.load(Relaxed) { full.min(FG_ROOM_AFTER) } else { full }
+}
+
+const FG_ROOM_AFTER: u64 = 128 << 20;
+
 fn configured_fg_headroom() -> u64 {
     #[cfg(test)]
     if let Some(generated) = TEST_GENERATED_EACH.get() {
         return fg_headroom(generated);
     }
-    fg_headroom(crate::dlssfg::generated_each().max(crate::xefg::reserved_generated_each()))
+    let full = fg_headroom(crate::dlssfg::generated_each().max(crate::xefg::reserved_generated_each()));
+    if vi8_core::ab!("fg-room") { fg_headroom_left(full, crate::dlssfg::OBSERVED.generating(), &GENERATED) } else { full }
 }
 
 impl Figures {
@@ -1529,6 +1549,17 @@ mod tests {
                 assert_eq!(adaptive_drop(p.level, 3), near_drop);
             }
         }
+    }
+
+    #[test]
+    fn room_for_generation_shrinks_once_it_has_run() {
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let full = fg_headroom(1);
+        assert_eq!(fg_headroom_left(full, false, &ran), full);
+        assert_eq!(fg_headroom_left(full, true, &ran), FG_ROOM_AFTER);
+        assert_eq!(fg_headroom_left(full, false, &ran), FG_ROOM_AFTER, "a pause keeps it");
+        assert_eq!(fg_headroom_left(0, false, &ran), 0);
+        assert_eq!(fg_headroom_left(full, false, &ran), full, "turned on anew");
     }
 
     #[test]

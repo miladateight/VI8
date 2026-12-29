@@ -43,6 +43,7 @@ pub mod score;
 mod shield;
 mod stats;
 mod store;
+mod submitter;
 
 use scratch::Scratch;
 use stats::{Phase, Served, Stamp};
@@ -1960,6 +1961,8 @@ impl Scheduler {
     /// [`Lane::flush`] here or by the finish of an earlier read, which has
     /// its own wakes. A backlog keeps the broadcast.
     fn submit_explicit(&self, id: u64) -> bool {
+        // (VI8: raised, so that the readers' wake is not broken off half-way.)
+        let _raised = submitter::submits();
         let mut lanes = self.lock();
         let wake = lanes.submit(id);
         // Workers recheck the lane predicate under this lock. Release it first

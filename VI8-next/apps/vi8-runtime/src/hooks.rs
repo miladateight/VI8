@@ -1406,9 +1406,11 @@ extern "system" fn ingame_ticking(state: usize) -> usize {
     #[cfg(feature = "diagnostics")]
     vi8_gpu::ticks::entered();
     vi8_hle::reflex::tick_begin();
+    vi8_hle::modules::steady::look::tick(1);
     #[cfg(feature = "diagnostics")]
     vi8_gpu::ticks::calling();
     let result = original(state);
+    vi8_hle::modules::steady::look::tick(2);
     #[cfg(feature = "diagnostics")]
     vi8_gpu::ticks::returned();
     vi8_hle::reflex::tick_end();

@@ -786,6 +786,11 @@ pub(crate) extern "system" fn wait(
             crate::xefg::presents(),
             crate::dlssfg::OBSERVED.generating(),
         );
+        // (VI8: with the pacer out of the way, real pictures came 10 ms apart from an even beat, and the generated
+        // one between them halves that error, it does not hide it. DLSS keeps its rate over an even flip, so the
+        // pacer stays while it is seen to generate, and is gone the moment it falls back to one picture.)
+        let paced_generation = generating && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Dlss)
+            && crate::dlssfg::OBSERVED.generating() && vi8_core::ab!("pace-generated");
         let hold_ns = if kind == FLIP && !generating && !adaptive_holding() {
             VBLANK_HOLD_NS.load(Ordering::Relaxed)
         } else {
@@ -817,7 +822,7 @@ pub(crate) extern "system" fn wait(
         } else {
             c.plan_with_rebase(now, period, previous, limit, pacing)
         };
-        let pacer = timer.flip_pacer(kind, &plan, pacing, generating);
+        let pacer = timer.flip_pacer(kind, &plan, pacing, generating && !paced_generation);
         if kind == FLIP && timer.pacer.is_none() {
             framepace::ADAPTIVE_HOLDING.store(false, Ordering::Relaxed);
         }

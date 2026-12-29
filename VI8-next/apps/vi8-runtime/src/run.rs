@@ -389,6 +389,7 @@ pub fn run(
     crate::mips::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::streamed_final(&hash, image.base());
     vi8_hle::mouselook::install_for(&hash, image.base());
+    vi8_hle::modules::steady::install(&hash, image.base());
     vi8_hle::mapmark::install_for(&hash, image.base());
     vi8_hle::vehicle::install_for(&hash, image.base());
     vi8_hle::native_actions::install_for(&hash, image.base());

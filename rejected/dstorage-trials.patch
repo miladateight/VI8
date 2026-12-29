@@ -1,0 +1,520 @@
+diff --git a/VI8-next/crates/vi8-hle/src/modules/dstorage.rs b/VI8-next/crates/vi8-hle/src/modules/dstorage.rs
+index 854d665..a87155e 100644
+--- a/VI8-next/crates/vi8-hle/src/modules/dstorage.rs
++++ b/VI8-next/crates/vi8-hle/src/modules/dstorage.rs
+@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
+ use vi8_formats::bcpack::{self, Tables};
+ use vi8_gpu::mips::Destination;
+ use windows_sys::Win32::System::Threading::{
+-    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
++    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
+ };
+ 
+ mod inflate_cache;
+@@ -43,6 +43,7 @@ pub mod score;
+ mod shield;
+ mod stats;
+ mod store;
++mod wake;
+ 
+ use scratch::Scratch;
+ use stats::{Phase, Served, Stamp};
+@@ -579,7 +580,7 @@ type QueueRef = *const Instance<Queue>;
+ struct Scheduler {
+     lanes: Mutex<Lanes>,
+     /// Requests to start, or staging space freed.
+-    work: Condvar,
++    work: wake::Wake,
+     /// A request finished (for full queues and `close`).
+     finished: Condvar,
+ }
+@@ -802,6 +803,16 @@ fn burst_threshold(started: usize, helpers: usize, parallelism: usize, topology_
+     })
+ }
+ 
++/// VI8: what a primary reader stands at between two reads. It is raised for a read, but only once it has one: put back
++/// to normal after each, it had to get a processor first to take the next. With six cores busy above normal it got none
++/// for one to five seconds, until Windows helps a thread that has waited that long, and the last three reads of a batch
++/// stood that long too: too few for the helpers, and the title shows textures in the order it asked for them. One
++/// class above normal was not enough. A read takes a tenth of a millisecond, and past its allowance (`shield`) a reader
++/// is lowered while it reads.
++fn reader_base() -> i32 {
++    if vi8_core::ab!(try "reader-first") { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL }
++}
++
+ /// Opt in to matching the list translators on busy CPUs (@marquezinii, #1276).
+ /// Unset and unknown values keep normal priority without reading translator settings.
+ #[cfg(any(windows, test))]
+@@ -858,7 +869,7 @@ fn scheduler() -> Option<&'static Scheduler> {
+                 burst_threshold: None,
+                 finished_waiters: 0,
+             }),
+-            work: Condvar::new(),
++            work: wake::Wake::new(),
+             finished: Condvar::new(),
+         });
+         let parallelism = std::thread::available_parallelism().map_or(4, |n| n.get());
+@@ -916,9 +927,14 @@ fn scheduler() -> Option<&'static Scheduler> {
+     })
+ }
+ 
++/// Trial: wakes every worker.
++fn nudge() {
++    if let Some(s) = SCHEDULER.get() { s.work.notify_all(); }
++}
++
+ impl Scheduler {
+     fn lock(&self) -> MutexGuard<'_, Lanes> {
+-        self.lanes.lock().unwrap_or_else(|e| e.into_inner())
++        wake::lock(&self.lanes)
+     }
+ 
+     // Never wait on the present thread. A busy scheduler gets another
+@@ -932,7 +948,7 @@ impl Scheduler {
+         } else if let Ok(mut lanes) = self.lanes.try_lock() {
+             inflate_cache::set_pressure(true);
+             lanes.reclaim_zlib = true;
+-            self.work.notify_one();
++            self.work.notify_all();
+         }
+     }
+ 
+@@ -1083,7 +1099,8 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+     let (primary, auto) = *PRIORITY.get_or_init(|| {
+         let asked = std::env::var("LARP_DSTORAGE_PRIORITY").ok();
+         (
+-            worker_priority(asked.as_deref(), vi8_gpu::list::translator_priority),
++            // (VI8: see [`reader_base`].)
++            if asked.is_none() { reader_base() } else { worker_priority(asked.as_deref(), vi8_gpu::list::translator_priority) },
+             asked.is_none(),
+         )
+     });
+@@ -1097,8 +1114,10 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+     let protect_aged = scheduling().land_protect && guard && reader == 0 && auto;
+     let mut current = base;
+     let _ = set_worker_priority(base, burst);
++    score::stage(reader, 1);
+     let mut lanes = scheduler.lock();
+     loop {
++        score::stage(reader, 2);
+         if lanes.reclaim_zlib {
+             lanes.reclaim_zlib = false;
+             drop(lanes);
+@@ -1129,11 +1148,13 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+                     if let Some(next) = lanes.start_for(burst, guard, &scheduler.work) {
+                         next
+                     } else {
+-                        lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
++                        score::stage(reader, 3);
++                        lanes = scheduler.work.wait(&scheduler.lanes, lanes);
+                         continue;
+                     }
+                 } else {
+-                    lanes = scheduler.work.wait(lanes).unwrap_or_else(|e| e.into_inner());
++                    score::stage(reader, 3);
++                        lanes = scheduler.work.wait(&scheduler.lanes, lanes);
+                     continue;
+                 }
+             }
+@@ -1146,6 +1167,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+             current = priority;
+         }
+         stats::started(job.queued);
++        score::stage(reader, 4);
+         let read = score::begin(job.request.destination as usize);
+         let mut protection = shielded.then(|| {
+             // A large-host primary may still be at +1 from its last job.
+@@ -1160,6 +1182,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+         // before sleeping above. Landing still precedes status publication:
+         // a view written after the status must have its copy queued.
+         let shared_boost = !allow_above_normal && adaptive && current > base && current > THREAD_PRIORITY_NORMAL;
++        score::stage(reader, 5);
+         land_read(
+             scheduler,
+             &mut job,
+@@ -1187,7 +1210,9 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+         #[cfg(feature = "diagnostics")]
+         drop(protection.take());
+         // Declare this guard last so even an unwind releases lanes first.
++        score::stage(reader, 6);
+         let mut finished = shield::lock(&scheduler.lanes, &mut protection);
++        score::stage(reader, 7);
+         let sync_us = finished.finish_at(&job, result.map(drop), done_us);
+         scheduler.wake_staging(&mut finished);
+         if finished.finished_waiters > 0 {
+@@ -1196,6 +1221,7 @@ fn work(scheduler: &'static Scheduler, burst: bool, reader: usize, guard: bool)
+         if let Some(guard) = protection {
+             drop(finished);
+             drop(guard);
++            score::stage(reader, 1);
+             if let Some(us) = sync_us {
+                 score::sync_status(us);
+             }
+@@ -1215,7 +1241,7 @@ impl Lanes {
+     /// threshold or a High/Realtime lane (`class >= 2`) is waiting while the
+     /// primary workers are occupied. Declining due to low load must not mark
+     /// staging as starved or count a refusal.
+-    fn start_for(&mut self, burst: bool, guard: bool, work: &Condvar) -> Option<Job> {
++    fn start_for(&mut self, burst: bool, guard: bool, work: &wake::Wake) -> Option<Job> {
+         if burst && !self.burst_needed() {
+             return None;
+         }
+@@ -1243,7 +1269,7 @@ impl Lanes {
+ 
+     #[cfg(test)]
+     fn start(&mut self) -> Option<Job> {
+-        self.start_for(false, false, &Condvar::new())
++        self.start_for(false, false, &wake::Wake::new())
+     }
+ 
+     // Only lane fronts can move. Reads behind the first status do not help it
+@@ -1372,6 +1398,19 @@ impl Lanes {
+         // depth before this pop is exactly one above the published depth.
+         let (remaining, stream_yield) = self.publish_pressure();
+         let age = submitted.at.elapsed();
++        if score::enabled() {
++            use std::sync::atomic::AtomicU64;
++            static SERVED: [[AtomicU64; 2]; 4] = [const { [const { AtomicU64::new(0) }; 2] }; 4];
++            SERVED[class][0].fetch_add(1, Ordering::Relaxed);
++            SERVED[class][1].fetch_add(size, Ordering::Relaxed);
++            if age >= Duration::from_millis(250) {
++                let mut waiting = [0usize; 4];
++                for l in self.lanes.values() { waiting[l.class] += l.reads.len(); }
++                let served = SERVED.each_ref().map(|s| (s[0].load(Ordering::Relaxed), s[1].load(Ordering::Relaxed) >> 10));
++                tracing::info!(age_ms = age.as_millis() as u64, class, lane = id, size, ?waiting, clock = ?self.clock, ?served,
++                    staged = self.staged >> 10, burst, busy = self.busy_primaries, options = request.options, "late read: started");
++            }
++        }
+         Some(Job {
+             aged: age >= Duration::from_millis(8),
+             class,
+@@ -1936,7 +1975,53 @@ impl Scheduler {
+     }
+ }
+ 
++/// VI8: a thread of the title that asks for reads, raised while it wakes the readers (`wake-raised`) or from its first
++/// request on (`submitter-raised`).
++mod submitter {
++    use std::cell::Cell;
++    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST};
++
++    thread_local!(static KNOWN: Cell<bool> = const { Cell::new(false) });
++
++    pub(super) fn begins() {
++        if KNOWN.replace(true) { return; }
++        // SAFETY: the pseudo-handle of the calling thread.
++        let was = unsafe { GetThreadPriority(GetCurrentThread()) };
++        let raise = vi8_core::ab!(try "submitter-raised") && was < THREAD_PRIORITY_ABOVE_NORMAL;
++        if raise {
++            // SAFETY: as above.
++            unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
++        }
++        // SAFETY: no arguments.
++        tracing::info!(thread = unsafe { GetCurrentThreadId() }, was, raise, "dstorage: a thread of the title asks for reads");
++    }
++
++    /// Raises the calling thread until it is dropped.
++    pub(super) struct Raised(Option<i32>);
++
++    impl Raised {
++        pub(super) fn now() -> Self {
++            if !vi8_core::ab!(try "wake-raised") { return Self(None); }
++            // SAFETY: the pseudo-handle of the calling thread.
++            unsafe {
++                let was = GetThreadPriority(GetCurrentThread());
++                Self((was < THREAD_PRIORITY_HIGHEST && SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) != 0).then_some(was))
++            }
++        }
++    }
++
++    impl Drop for Raised {
++        fn drop(&mut self) {
++            if let Some(was) = self.0 {
++                // SAFETY: as above.
++                unsafe { SetThreadPriority(GetCurrentThread(), was) };
++            }
++        }
++    }
++}
++
+ extern "system" fn submit(this: QueueRef) {
++    submitter::begins();
+     let _zone = vi8_tracy::zone!("dstorage: the title submits");
+     // SAFETY: as above.
+     let id = unsafe { &*this }.state.id;
+@@ -1960,6 +2045,7 @@ impl Scheduler {
+     /// [`Lane::flush`] here or by the finish of an earlier read, which has
+     /// its own wakes. A backlog keeps the broadcast.
+     fn submit_explicit(&self, id: u64) -> bool {
++        let _raised = submitter::Raised::now();
+         let mut lanes = self.lock();
+         let wake = lanes.submit(id);
+         // Workers recheck the lane predicate under this lock. Release it first
+@@ -2726,7 +2812,7 @@ mod queue_tests {
+             let status = push_status(&mut lanes, 1);
+             assert!(!lanes.burst_needed(), "a pending status is not another read");
+             push_read(&mut lanes, 1, 8);
+-            let helper = lanes.start_for(true, false, &Condvar::new()).unwrap();
++            let helper = lanes.start_for(true, false, &wake::Wake::new()).unwrap();
+             assert!(!lanes.burst_needed());
+             lanes.finish(&helper, Ok(()));
+             assert!(!is_complete(status.array, 0));
+@@ -2752,14 +2838,14 @@ mod queue_tests {
+             assert!(!lanes.burst_needed());
+             push_read(&mut lanes, 1, 8);
+             assert!(lanes.burst_needed());
+-            let helper = lanes.start_for(true, false, &Condvar::new()).unwrap();
++            let helper = lanes.start_for(true, false, &wake::Wake::new()).unwrap();
+             assert!(!lanes.burst_needed());
+             // Let the remaining normal queue fall below the depth gate.
+             lanes.finish(&running.pop().unwrap(), Ok(()));
+             running.push(lanes.start().unwrap());
+             push_read(&mut lanes, 2, 8);
+             assert!(lanes.queued_pressure().0 < lanes.burst_threshold.unwrap());
+-            let urgent = lanes.start_for(true, false, &Condvar::new()).unwrap();
++            let urgent = lanes.start_for(true, false, &wake::Wake::new()).unwrap();
+             assert_eq!(urgent.lane, 2);
+             lanes.finish(&urgent, Ok(()));
+             lanes.finish(&helper, Ok(()));
+@@ -2807,7 +2893,7 @@ mod queue_tests {
+         let mut lanes = test_lanes(STAGING);
+         lanes.lanes.insert(1, Lane::new(0, 8));
+         push_read(&mut lanes, 1, 4096);
+-        let job = lanes.start_for(roles[0], false, &Condvar::new()).expect("one ordinary read must run");
++        let job = lanes.start_for(roles[0], false, &wake::Wake::new()).expect("one ordinary read must run");
+         lanes.finish(&job, Ok(()));
+ 
+         roles.clear();
+@@ -2830,7 +2916,7 @@ mod queue_tests {
+         }
+         let scheduler = Scheduler {
+             lanes: Mutex::new(lanes),
+-            work: Condvar::new(),
++            work: wake::Wake::new(),
+             finished: Condvar::new(),
+         };
+         std::thread::scope(|scope| {
+@@ -2844,9 +2930,9 @@ mod queue_tests {
+                 let deadline = Instant::now() + LIMIT;
+                 loop {
+                     let left = deadline.saturating_duration_since(Instant::now());
+-                    let (guard, timeout) = s.work.wait_timeout(lanes, left).unwrap();
++                    let (guard, timeout) = s.work.wait_timeout(&s.lanes, lanes, left);
+                     lanes = guard;
+-                    assert!(!timeout.timed_out() && Instant::now() < deadline, "helper stayed asleep");
++                    assert!(!timeout && Instant::now() < deadline, "helper stayed asleep");
+                     if let Some(job) = lanes.start_for(true, false, &s.work) {
+                         lanes.finish(&job, Ok(()));
+                         return job.seq;
+@@ -2879,12 +2965,12 @@ mod queue_tests {
+         for _ in 0..3 {
+             push_read(&mut lanes, 1, 1 << 20);
+         }
+-        assert!(lanes.start_for(true, false, &Condvar::new()).is_none());
++        assert!(lanes.start_for(true, false, &wake::Wake::new()).is_none());
+         assert!(!lanes.starved);
+ 
+         // Once backlog hits threshold (4 queued), burst worker assists.
+         push_read(&mut lanes, 1, 1 << 20);
+-        let assisted = lanes.start_for(true, false, &Condvar::new()).expect("burst wakes on backlog");
++        let assisted = lanes.start_for(true, false, &wake::Wake::new()).expect("burst wakes on backlog");
+         assert_eq!(assisted.lane, 1);
+         lanes.finish(&assisted, Ok(()));
+         // Drain remaining 3 normal reads back to 0.
+@@ -2901,7 +2987,7 @@ mod queue_tests {
+         let p1 = lanes.start().unwrap();
+         let p2 = lanes.start().unwrap();
+         push_read(&mut lanes, 2, 1 << 20);
+-        let urgent = lanes.start_for(true, false, &Condvar::new()).expect("burst wakes for urgent lane");
++        let urgent = lanes.start_for(true, false, &wake::Wake::new()).expect("burst wakes for urgent lane");
+         assert_eq!(urgent.lane, 2);
+         lanes.finish(&urgent, Ok(()));
+         lanes.finish(&p1, Ok(()));
+@@ -3495,7 +3581,7 @@ mod queue_tests {
+         }
+         for reader in [0, 2] {
+             let burst = reader == 2;
+-            let job = lanes.start_for(burst, guard_reader(burst, reader, 2), &Condvar::new()).unwrap();
++            let job = lanes.start_for(burst, guard_reader(burst, reader, 2), &wake::Wake::new()).unwrap();
+             assert_eq!(job.boost, ReadBoost::Urgent);
+             lanes.finish(&job, Ok(()));
+         }
+@@ -3572,7 +3658,7 @@ mod queue_tests {
+         assert_eq!(active_priority(0, false, true, first.boost, false, 1), 0);
+         assert_eq!(active_priority(0, false, false, first.boost, true, 1), 0);
+         assert_eq!(active_priority(2, false, false, first.boost, true, 1), 2);
+-        let helper = lanes.start_for(true, false, &Condvar::new()).unwrap();
++        let helper = lanes.start_for(true, false, &wake::Wake::new()).unwrap();
+         assert_eq!(active_priority(-1, true, true, helper.boost, true, 2), 0);
+         let shared = if helper.boost == ReadBoost::Urgent { 0 } else { -1 };
+         assert_eq!(active_priority(-1, true, true, helper.boost, false, 2), shared);
+@@ -3594,7 +3680,7 @@ mod queue_tests {
+         lanes.lanes.insert(1, lane);
+         let scheduler = Scheduler {
+             lanes: Mutex::new(lanes),
+-            work: Condvar::new(),
++            work: wake::Wake::new(),
+             finished: Condvar::new(),
+         };
+         let read = |at: usize| {
+@@ -3669,7 +3755,7 @@ mod queue_tests {
+         let other = lanes.lanes[&2].unsubmitted.clone();
+         let scheduler = Scheduler {
+             lanes: Mutex::new(lanes),
+-            work: Condvar::new(),
++            work: wake::Wake::new(),
+             finished: Condvar::new(),
+         };
+         let read = |i: usize| {
+@@ -3772,7 +3858,7 @@ mod queue_tests {
+         lanes.lanes.insert(1, lane);
+         let scheduler = Scheduler {
+             lanes: Mutex::new(lanes),
+-            work: Condvar::new(),
++            work: wake::Wake::new(),
+             finished: Condvar::new(),
+         };
+         let array = test_status_array();
+@@ -4197,7 +4283,7 @@ mod queue_tests {
+         assert_eq!(lanes.staged, 10 << 20);
+         let scheduler = Scheduler {
+             lanes: Mutex::new(lanes),
+-            work: Condvar::new(),
++            work: wake::Wake::new(),
+             finished: Condvar::new(),
+         };
+         std::thread::scope(|scope| {
+@@ -4211,9 +4297,9 @@ mod queue_tests {
+                 let deadline = Instant::now() + LIMIT;
+                 loop {
+                     let left = deadline.saturating_duration_since(Instant::now());
+-                    let (guard, timeout) = s.work.wait_timeout(lanes, left).unwrap();
++                    let (guard, timeout) = s.work.wait_timeout(&s.lanes, lanes, left);
+                     lanes = guard;
+-                    if timeout.timed_out() || Instant::now() >= deadline {
++                    if timeout || Instant::now() >= deadline {
+                         return None;
+                     }
+                     if let Some(job) = lanes.start() {
+@@ -4637,7 +4723,7 @@ mod queue_tests {
+     }
+ 
+     fn test_scheduler(lanes: Lanes) -> Scheduler {
+-        Scheduler { lanes: Mutex::new(lanes), work: Condvar::new(), finished: Condvar::new() }
++        Scheduler { lanes: Mutex::new(lanes), work: wake::Wake::new(), finished: Condvar::new() }
+     }
+ 
+     #[test]
+@@ -4766,9 +4852,9 @@ mod queue_tests {
+                 let deadline = Instant::now() + LIMIT;
+                 loop {
+                     let left = deadline.saturating_duration_since(Instant::now());
+-                    let (guard, timeout) = s.work.wait_timeout(lanes, left).unwrap();
++                    let (guard, timeout) = s.work.wait_timeout(&s.lanes, lanes, left);
+                     lanes = guard;
+-                    assert!(!timeout.timed_out() && Instant::now() < deadline, "worker stayed asleep");
++                    assert!(!timeout && Instant::now() < deadline, "worker stayed asleep");
+                     if let Some(job) = lanes.start_for(false, false, &s.work) {
+                         lanes.finish(&job, Ok(()));
+                         return job.seq;
+diff --git a/VI8-next/crates/vi8-hle/src/modules/dstorage/score.rs b/VI8-next/crates/vi8-hle/src/modules/dstorage/score.rs
+index 1867808..b46670e 100644
+--- a/VI8-next/crates/vi8-hle/src/modules/dstorage/score.rs
++++ b/VI8-next/crates/vi8-hle/src/modules/dstorage/score.rs
+@@ -340,8 +340,51 @@ fn scalar_summary(values: &mut [u64]) -> (usize, [u64; 3], BTreeMap<u64, u64>) {
+     (values.len(), pct, hist)
+ }
+ 
++static STAGES: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++
++fn clock_us() -> u64 { CLOCK.get().map_or(0, |start| start.elapsed().as_micros() as u64) }
++
++static TIDS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
++
++#[repr(C)]
++#[derive(Default)]
++struct ThreadInfo { times: [i64; 3], wait_time: u32, _pad: u32, start: usize, client: [usize; 2], priority: i32, base: i32, switches: u32, state: u32, reason: u32, _end: u32 }
++
++/// Trial: priority, base priority, context switches, state (1 ready, 2 running, 5 waiting, 7 deferred ready) and wait reason of a worker.
++fn thread_state(tid: u64) -> Option<(i32, i32, u32, u32, u32)> {
++    #[link(name = "ntdll")]
++    unsafe extern "system" { fn NtQueryInformationThread(h: *mut std::ffi::c_void, class: u32, out: *mut std::ffi::c_void, len: u32, got: *mut u32) -> i32; }
++    use windows_sys::Win32::System::Threading::OpenThread;
++    let mut info = ThreadInfo::default();
++    // SAFETY: a thread of ours by its id, a buffer of the structure's size.
++    unsafe {
++        let h = OpenThread(0x40, 0, tid as u32);
++        if h.is_null() { return None; }
++        let status = NtQueryInformationThread(h.cast(), 40, (&raw mut info).cast(), size_of::<ThreadInfo>() as u32, std::ptr::null_mut());
++        windows_sys::Win32::Foundation::CloseHandle(h);
++        (status >= 0).then_some((info.priority, info.base, info.switches, info.state, info.reason))
++    }
++}
++
++/// Trial: what a worker is at. 1 wants the lanes, 2 holds them, 3 sleeps, 4 reads, 5 lands, 6 wants them to finish, 7 finishes.
++pub(super) fn stage(reader: usize, stage: u64) {
++    if enabled() && let Some(s) = STAGES.get(reader) { s.store(stage << 56 | clock_us(), Relaxed); if TIDS[reader].load(Relaxed) == 0 {
++        // SAFETY: no arguments.
++        TIDS[reader].store(u64::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }), Relaxed); } }
++}
++
+ pub fn frame(driving: bool, moving: bool, position: Option<[f32; 4]>) {
+     let Some(score) = SCORE.get() else { return };
++    let standing = oldest_us();
++    static SAID: AtomicU64 = AtomicU64::new(0);
++    if standing > 400_000 && clock_us() > SAID.load(Relaxed) + 300_000 {
++        SAID.store(clock_us(), Relaxed);
++        let now = clock_us();
++        let at: Vec<_> = STAGES.iter().take(4).map(|s| { let v = s.load(Relaxed); (v >> 56, (now.saturating_sub(v & ((1 << 56) - 1))) / 1000) }).collect();
++        tracing::info!(standing_ms = standing / 1000, workers = ?at, threads = ?TIDS.iter().take(4).map(|t| thread_state(t.load(Relaxed))).collect::<Vec<_>>(), "queue stands: what each worker is at, and for how many ms");
++        // Every other time all are woken anew: does the queue move then?
++        if SAID.fetch_add(0, Relaxed) / 300_000 % 2 == 0 { super::nudge(); tracing::info!("queue stands: woken anew"); }
++    }
+     let sample = score.lock().unwrap_or_else(|e| e.into_inner()).tick(Instant::now(), driving, moving, position);
+     let Some((mut i, seconds)) = sample else { return };
+     let [never_polled, recycled, errors, empty] = super::notice::counts();
+diff --git a/VI8-next/crates/vi8-hle/src/modules/dstorage/shield.rs b/VI8-next/crates/vi8-hle/src/modules/dstorage/shield.rs
+index 10223b2..fd20cbf 100644
+--- a/VI8-next/crates/vi8-hle/src/modules/dstorage/shield.rs
++++ b/VI8-next/crates/vi8-hle/src/modules/dstorage/shield.rs
+@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
+ use windows_sys::Win32::Foundation::CloseHandle;
+ use windows_sys::Win32::System::Threading::{
+     GetCurrentThreadId, OpenThread, SetThreadPriority, THREAD_SET_INFORMATION,
+-    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL,
++    THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+ };
+ 
+ const LIMIT: Duration = Duration::from_millis(60);
+@@ -72,11 +72,12 @@ pub(super) fn file_read<T>(read: impl FnOnce() -> T) -> T {
+ }
+ 
+ fn restore() {
+-    if set_worker_priority(THREAD_PRIORITY_NORMAL, false) { return; }
++    let base = super::reader_base();
++    if set_worker_priority(base, false) { return; }
+     // SAFETY: retry with an independent handle to this reader only.
+     unsafe {
+         let thread = OpenThread(THREAD_SET_INFORMATION, 0, GetCurrentThreadId());
+-        if thread.is_null() || SetThreadPriority(thread, THREAD_PRIORITY_NORMAL) == 0 {
++        if thread.is_null() || SetThreadPriority(thread, base) == 0 {
+             tracing::error!("dstorage: reader priority restoration failed on both handles");
+         }
+         if !thread.is_null() { CloseHandle(thread); }
+@@ -122,7 +123,7 @@ fn try_protected<'a, T>(mutex: &'a Mutex<T>, guard: &mut Option<Guard>) -> Optio
+ }
+ 
+ pub(super) fn lock<'a, T>(mutex: &'a Mutex<T>, guard: &mut Option<Guard>) -> MutexGuard<'a, T> {
+-    try_protected(mutex, guard).unwrap_or_else(|| mutex.lock().unwrap_or_else(|e| e.into_inner()))
++    try_protected(mutex, guard).unwrap_or_else(|| super::wake::lock(mutex))
+ }
+ 
+ // A transient resource failure can require a long explicit sleep. End
+@@ -159,6 +160,7 @@ impl Drop for Guard {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use windows_sys::Win32::System::Threading::THREAD_PRIORITY_NORMAL;
+ 
+     #[test]
+     fn one_raise_covers_file_and_restores_on_errors_backoff_and_unwind() {

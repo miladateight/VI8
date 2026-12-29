@@ -319,3 +319,38 @@ On another PC "Fit to this PC" ended with a 404: the launcher fetched VIrage 0.7
 - The Python part does what 0.7.3.post1 did (compared function by function). The character is frozen again at every tick of the warm-up; how 0.7.3.post1 did that is not known, so rounds of the two are not proven to be alike to the last frame.
 - Its own tests: 7 and 61 passed, its package check too. One round over all six places: five passes complete, the last ended near its end with `camera_not_on_route`, as 40 of 160 long rounds did with 0.7.3.post1. The window was not in front throughout, so its frame rates count for nothing.
 - Still fetched from another project's releases: `nvngx_latewarp.dll` for Frame Warp (optional, RTX). It is NVIDIA's file and its licence for passing it on is not clear, so it is not put into ours.
+
+## An evening's play, and what stood behind it (2026-12-30, 0.1.4)
+
+The user played for 100 minutes with 0.1.2 (frame generation 2x, cap 30) and found textures that came late or not at all, stutter while driving and a slight tick at an even frame rate. The log of the play and some sixty city rounds with frame generation on (`vice-city-downtown-1`, a build without whole-program optimisation compared with itself) gave four separate causes.
+
+### Textures: a thread at idle priority
+`LARP_STREAM_SCORE=1` shows how long a texture waits. A read takes 0.05 to 0.2 ms, yet in most rounds some stood in the queue for one to seven seconds. While they stood **all four readers were asleep** (`NtQueryInformationThread`: waiting, reason 37, their count of context switches unmoved), new wakes did not reach them, and neither did their own time limit of 100 ms. One of the title's threads that submits reads stands at **idle priority**. Submitting wakes the readers; Windows takes all sleepers off its list and then wakes them one by one, the first one woken takes the processor from the idle thread, and the rest sleep until that thread gets a turn, on six full cores after seconds.
+| City, pacing off, three rounds each by turns | longest stand in the queue, by round | fps |
+|---|---|---|
+| as it was | 7.0 s, 0.4 s, 5.8 s | 22.1 ±1.3 |
+| that thread at normal, and raised while it wakes (default) | 0.2, 0.2, 0.1 s | 21.1 ±0.4 |
+| that thread above normal (`VI8_SUBMITTER=above`) | 0.2, 0.1, 0.1 s | 20.9 ±0.8 |
+
+The frame less is probably no price of the raise: the one round of the old way that did not stall gave 21.1 too, the two that did were faster while less of the city was there. Not shown beyond that.
+Tried before, without gain, and out again (`rejected/dstorage-*`): the readers above normal and at the highest priority, a lock nobody sleeps at, helpers off.
+
+### Textures: room counted twice
+On an 8 GB card the log said "thinned to level 2" for most of the evening: the target for the card's memory kept 384 MB free for the first generated pictures, though generation had long been running and its memory was in the use already. After it has run once, 128 MB are kept. With the budget held at 6300 MB (`VI8_CARD_BUDGET_MB`), two rounds each by turns: before, both thinned to level 2; now none thinned, the use stayed under the budget, frame rate alike.
+
+### Stutter: no even pacing with generated pictures
+Smooth frame pacing stepped aside whenever frame generation was on. It now stays on while DLSS is seen to generate. City, two rounds each: change from one real picture to the next 5.7 to 0.1 ms (median), 25 to 7 ms (95 %); late pictures 110 to 24 a minute; 1 % low of the shown pictures 18.2 to 20.7. It costs 12 % of the mean (24.5 to 21.5 real), as even pacing does without generation, only more. FSR and XeSS keep their own pacing.
+
+### The tick: the title's clock
+The title moves its world by the time since its last tick, and its ticks begin unevenly though pictures come evenly. The three calls that read the time for a tick now get a clock that takes even steps (`steady.rs`): the step changes by 1.0 ms from tick to tick instead of 6.7 to 7.2. Known for title version 1.0.2.1 only; elsewhere nothing changes. How it looks was not judged by eye.
+
+### What a finer picture costs with all this in (2026-12-30)
+City, Ultra Quality, frame generation 2x, draw distance 70 %, crowd and traffic 75 %, by turns; pictures at the same number of draws, the card's memory with everything on the PC:
+| | real fps | memory |
+|---|---|---|
+| the title's own (Series S) levels, 3 rounds | 21.2 ±0.5 | 6.3 GB |
+| lighting, global illumination, parallax, skin, water, particles high, reflections medium, 2 rounds | 20.8 ±0.4 | 6.4 GB |
+| the same and the shadows a step or two up, 2 rounds | 20.8 ±0.1 | 6.8 GB |
+| the same, draw distance 80 %, tessellation medium, 2 rounds | 20.1 ±0.6 | 6.7 GB |
+
+The card is busy for 57 % of the time: the processor sets the pace, so light and surfaces cost next to nothing. Shadows cost memory, which on 8 GB comes out of the textures in long drives. That these levels look better was not judged from pictures.
