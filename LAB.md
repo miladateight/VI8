@@ -281,3 +281,7 @@ On trial `pass-first`: that thread at the highest priority for as long as the pa
 Late pictures of the city (65 to 90 ms) wait 30 to 50 ms for the translators at 7,000 to 13,000 draws: more work, not one place that sticks.
 
 **The class above normal is off again.** Four of eight long rounds broke off because Windows' load counters did not answer, so the time between two answers was looked at, city and Port Gellhorn, by turns: 0.0.23 3.1 s on average (five rounds, 2.6 to 4.0), 0.0.24 4.5 s (seven rounds, 3.5 to 5.9); four more rounds of 0.0.24 code gave 3.1. All together about a third longer. So other programs of a full processor wait longer: a voice chat or a recording would. 1 % is not worth that. From 0.0.25 it is there for who asks (`VI8_ON=class-above`).
+
+### 0.0.25 before it went out (2026-12-29, 04:42)
+By turns with 0.0.24, full builds, all fair. Time a picture at the same number of draws: city, three rounds each, 38.5 ms (±1.8) against 39.9 (±0.6); Port Gellhorn, two each, 32.2 (±0.4) against 32.6 (±0.7). **No difference that shows**, so nothing is lost with the class. 1 % lows: city 16.4 against 15.9, Port Gellhorn 19.7 against 20.8.
+Time between two answers of Windows' load counters: 3.1 s on average (2.9 to 3.7) against 4.1 (2.9 to 7.2). All five rounds of 0.0.25 ended as they should, two of five of 0.0.24 broke off.
