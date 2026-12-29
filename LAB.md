@@ -285,3 +285,13 @@ Late pictures of the city (65 to 90 ms) wait 30 to 50 ms for the translators at 
 ### 0.0.25 before it went out (2026-12-29, 04:42)
 By turns with 0.0.24, full builds, all fair. Time a picture at the same number of draws: city, three rounds each, 38.5 ms (±1.8) against 39.9 (±0.6); Port Gellhorn, two each, 32.2 (±0.4) against 32.6 (±0.7). **No difference that shows**, so nothing is lost with the class. 1 % lows: city 16.4 against 15.9, Port Gellhorn 19.7 against 20.8.
 Time between two answers of Windows' load counters: 3.1 s on average (2.9 to 3.7) against 4.1 (2.9 to 7.2). All five rounds of 0.0.25 ended as they should, two of five of 0.0.24 broke off.
+
+### Where the memory goes: pipelines kept ready (2026-12-29, 05:45)
+The 1.7 GB more than VODKA are not the 2 MB pages: with those of the layer and of the title's heap off (city, two rounds each) the start takes 2.5 GB less, the end of the round the same 21 GB. They are the pipelines: on a PC with 28 GB or more VI8 keeps all 71,534 ready that a draw could have to wait for, VODKA 16,143 (`LARP_PRELOAD_NO_DEPTH`, `all` against `auto`).
+| 0.0.25, two long rounds each | committed, middle of the round | until the title's render phases are built | stalls with a wait for pipelines |
+|---|---|---|---|
+| `all`, as it is | 21.5 GB | 38.5 s | none |
+| `auto`, as VODKA has it | 19.1 GB | 35 s | none |
+| `off`, none but compute | 19.9 GB | | 0.2 to 0.65 s, up to 35 pipelines waited for; 1 % low of the road 13 and 16 instead of 25 |
+
+`auto` looks better for nothing, but only because this way was flown a hundred times and all it draws is known. `off` shows what a place never seen costs, even now that the shader files are packed. **So all stay ready: 2.4 GB against stalls in new places.** Smaller PCs keep to `auto` by themselves.
