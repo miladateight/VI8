@@ -1,0 +1,55 @@
+diff --git a/VI8-next/crates/vi8-gpu/src/host.rs b/VI8-next/crates/vi8-gpu/src/host.rs
+index e0381c3..2d86757 100644
+--- a/VI8-next/crates/vi8-gpu/src/host.rs
++++ b/VI8-next/crates/vi8-gpu/src/host.rs
+@@ -22810,6 +22810,7 @@ impl Meter {
+             crate::draw::HEAP_PASS_SETTLE_WAITS.swap(0, Ordering::Relaxed) as f64 / frames;
+         let picked_settle_ms =
+             crate::draw::HEAP_PASS_SETTLE_MICROS.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames;
++        crate::heappass::line(picked_settle_waits, picked_settle_ms);
+         let [picked_views, picked_copies] =
+             [0, 1].map(|i| crate::draw::HEAP_PASS_VIEWS[i].swap(0, Ordering::Relaxed) as f64 / frames);
+         // Copies between depth textures and their colour twins, each way.
+diff --git a/VI8-next/crates/vi8-gpu/src/lib.rs b/VI8-next/crates/vi8-gpu/src/lib.rs
+index 69808dd..7b51451 100644
+--- a/VI8-next/crates/vi8-gpu/src/lib.rs
++++ b/VI8-next/crates/vi8-gpu/src/lib.rs
+@@ -38,6 +38,7 @@ mod poolheap;
+ mod ownedslab;
+ mod directslab;
+ pub mod heapfeed;
++pub(crate) mod heappass;
+ /// What ends the host's render passes, counted.
+ #[cfg(feature = "diagnostics")]
+ mod passes;
+diff --git a/VI8-next/crates/vi8-gpu/src/vmcalls.rs b/VI8-next/crates/vi8-gpu/src/vmcalls.rs
+index 0942cc0..dc3edc7 100644
+--- a/VI8-next/crates/vi8-gpu/src/vmcalls.rs
++++ b/VI8-next/crates/vi8-gpu/src/vmcalls.rs
+@@ -295,7 +295,10 @@ pub(crate) fn aliases_released(opened: usize) {
+ }
+ 
+ /// The phase entered by [`enter`]; the one before it again when dropped.
+-pub(crate) struct Entered(#[cfg(feature = "diagnostics")] u8);
++pub(crate) struct Entered(
++    #[cfg(feature = "diagnostics")] u8,
++    #[expect(dead_code)] Option<crate::heappass::First>,
++);
+ 
+ #[cfg(feature = "diagnostics")]
+ fn switch_to(p: u8) -> u8 {
+@@ -318,12 +321,11 @@ fn switch_to(p: u8) -> u8 {
+ pub(crate) fn enter(p: Phase) -> Entered {
+     #[cfg(feature = "diagnostics")]
+     {
+-        Entered(switch_to(p as u8))
++        Entered(switch_to(p as u8), None)
+     }
+     #[cfg(not(feature = "diagnostics"))]
+     {
+-        let _ = p;
+-        Entered()
++        Entered((p as u8 == Phase::HeapPass as u8).then(crate::heappass::First::go))
+     }
+ }
+ 
