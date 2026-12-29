@@ -82,7 +82,7 @@ fn offer(release: Release) -> Result<UpdateInfo> {
 }
 
 /// GitHub hands a release's files to a host of its own; nothing else may answer.
-fn may_redirect(from: &[Url], to: &Url) -> bool {
+pub(crate) fn may_redirect(from: &[Url], to: &Url) -> bool {
     from.len() == 1
         && from[0].as_str().starts_with(PAGE)
         && to.scheme() == "https"

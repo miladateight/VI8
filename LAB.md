@@ -311,3 +311,11 @@ Mean of the places 27.1 against 23.7, 1 % low 18.4 against 16.0. Pictures over 5
 Flights broken off are counted for the part flown: VI8 5 of 33, VODKA 3 of 33 and one marked as disturbed; none by a crash of either.
 Card memory by the program's own pools, highest of a round: 4764 MB against 4750, alike.
 The picture: with the names made equal, the published 0.9.2 and VI8 differ in nothing of `vi8-shader` that translates and in no replacement shader; in `vi8-gpu` only in pipelines kept, threads, reading of memory, logs and NVIDIA's updater. So the same picture is to be expected; pictures were not laid side by side.
+
+## VIrage from VI8's own releases (2026-12-29, 0.1.2)
+
+On another PC "Fit to this PC" ended with a 404: the launcher fetched VIrage 0.7.3.post1 from the server of the program VI8 came from, and the file is gone there. Its exact source is not published anywhere, so it cannot be passed on under the GPL. VI8 now builds VIrage itself from the published source of 0.7.3 (`scripts/virage/vi8.patch`) and keeps tool and source in the release `tools`.
+
+- The Python part does what 0.7.3.post1 did (compared function by function). The character is frozen again at every tick of the warm-up; how 0.7.3.post1 did that is not known, so rounds of the two are not proven to be alike to the last frame.
+- Its own tests: 7 and 61 passed, its package check too. One round over all six places: five passes complete, the last ended near its end with `camera_not_on_route`, as 40 of 160 long rounds did with 0.7.3.post1. The window was not in front throughout, so its frame rates count for nothing.
+- Still fetched from another project's releases: `nvngx_latewarp.dll` for Frame Warp (optional, RTX). It is NVIDIA's file and its licence for passing it on is not clear, so it is not put into ours.

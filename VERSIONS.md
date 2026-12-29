@@ -21,6 +21,7 @@ Beyond speed: the title's crash at a jump to another area is caught; the stalls 
 
 | Version | What came |
 |---|---|
+| **0.1.2** | "Fit to this PC" and the benchmark work again on a new PC: their tool VIrage comes from VI8's own releases, built from its source. The core is that of 0.1.0 |
 | **0.1.0** | The first milestone: ahead of the program it started from at all six places, 8 to 18 % faster with a fifth of the late pictures. The core is that of 0.0.25 |
 | 0.0.25 | Other programs get their turn again: the priority class above normal of 0.0.24 is off, it made them answer about a third later for 1 % of speed |
 | 0.0.24 | One priority class above other programs: 1 % less time a picture, fewer late ones. "Fit to this PC" sets the graphics too; memory kept for VI8 follows what the PC has |

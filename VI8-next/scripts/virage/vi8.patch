@@ -1,0 +1,174 @@
+diff --git a/crates/virage/src/flight.rs b/crates/virage/src/flight.rs
+index 9e6086a..1cf2c32 100644
+--- a/crates/virage/src/flight.rs
++++ b/crates/virage/src/flight.rs
+@@ -340,10 +340,15 @@ impl Parked {
+     }
+     fn freeze(&mut self) {
+         if !self.frozen {
+-            n::entity::freeze_position(self.ped, true);
+-            self.frozen = true;
++            self.hold();
+         }
+     }
++    /// Freezes the character again even if it was: the title can let go of it while the world
++    /// around it is still coming in.
++    fn hold(&mut self) {
++        n::entity::freeze_position(self.ped, true);
++        self.frozen = true;
++    }
+ }
+ 
+ impl Drop for Parked {
+@@ -572,6 +577,7 @@ fn run_pass(events: &Events, ped: Entity, anchor: Vec3, first: bool, pass: u64)
+     }
+     let warmup = events.emit("phase", "warmup", if from_spawn { anchor } else { start });
+     while events.since(warmup) < 14.0 {
++        parked.hold();
+         next_tick();
+     }
+     let actual = player_position();
+diff --git a/package.py b/package.py
+index 67cbad9..4505cd5 100644
+--- a/package.py
++++ b/package.py
+@@ -56,7 +56,8 @@ def package(output):
+     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+         "version"
+     ]
+-    name = f"virage-v{version}"
++    # GitHub changes a "+" in the name of a release file.
++    name = f"virage-v{version.replace('+', '-')}"
+     output.mkdir(parents=True, exist_ok=True)
+     with tempfile.TemporaryDirectory(dir=output, prefix="package-") as temporary:
+         work = Path(temporary)
+diff --git a/packaging/README.txt b/packaging/README.txt
+index 046d382..9480cdf 100644
+--- a/packaging/README.txt
++++ b/packaging/README.txt
+@@ -13,9 +13,13 @@ In PowerShell, from this folder:
+ A full run takes about 11 minutes. Results go in runs\ in the current folder.
+ .\virage.exe --help lists every option.
+ 
+-Guides:  https://github.com/VIrage-bench/VIrage/tree/v@VERSION@/docs
+-Sources: virage-v@VERSION@-source.zip, on the same release page:
+-         https://github.com/VIrage-bench/VIrage/releases/tag/v@VERSION@
++This is VI8's build of VIrage 0.7.3, with three changes: the game is ended before
++virage.dll is taken out of its mods folder, a file still held is tried again, and
++the character is held in place through the whole warm-up.
++
++Guides:  https://github.com/VIrage-bench/VIrage/tree/v0.7.3/docs
++Sources: virage-v0.7.3-vi8.1-source.zip, on the same release page:
++         https://github.com/miladateight/VI8/releases/tag/tools
+ 
+ LICENSES
+ 
+diff --git a/packaging/SOURCE.txt b/packaging/SOURCE.txt
+index a54d681..d8c4e63 100644
+--- a/packaging/SOURCE.txt
++++ b/packaging/SOURCE.txt
+@@ -1,5 +1,8 @@
+ Sources of VIrage @VERSION@
+ 
++VIrage 0.7.3 (https://github.com/VIrage-bench/VIrage/releases/tag/v0.7.3) as built
++for VI8 (https://github.com/miladateight/VI8). What VI8 changed is in vi8.patch.
++
+ virage\          VIrage: the runner (Python), virage.dll (Rust, crates\virage) and the
+                  scripts that build the release
+ 
+diff --git a/pyproject.toml b/pyproject.toml
+index 05f8887..e2d42b8 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,6 +1,6 @@
+ [project]
+ name = "virage-bench"
+-version = "0.7.3"
++version = "0.7.3+vi8.1"
+ description = "Reproducible benchmark runner for a recent, widely known retail game on Windows"
+ readme = "packaging/PYPI.md"
+ requires-python = ">=3.12"
+diff --git a/uv.lock b/uv.lock
+index bdf168c..03dd2dc 100644
+--- a/uv.lock
++++ b/uv.lock
+@@ -178,7 +178,7 @@ wheels = [
+ 
+ [[package]]
+ name = "virage-bench"
+-version = "0.7.3"
++version = "0.7.3+vi8.1"
+ source = { editable = "." }
+ 
+ [package.dev-dependencies]
+diff --git a/virage/record.py b/virage/record.py
+index 50fdc6d..bc90698 100644
+--- a/virage/record.py
++++ b/virage/record.py
+@@ -191,7 +191,11 @@ def check_file(path):
+ def terminate(process):
+     if process and process.poll() is None:
+         process.terminate()
+-        process.wait(timeout=10)
++        try:
++            process.wait(timeout=10)
++        except subprocess.TimeoutExpired:
++            process.kill()
++            process.wait(timeout=10)
+ 
+ 
+ def summarize_intervals(intervals):
+@@ -870,14 +874,27 @@ def add_loader(dll, mods_dir, report):
+     report["launch"]["mods_dir"]["added"].append(target.name)
+ 
+ 
+-def remove_loader(mods_dir, added, report):
++def remove_loader(mods_dir, added, report, game=None):
++    """Takes the DLL out again. Windows can hold it for a moment after the game has ended."""
+     for name in added:
+-        try:
+-            (mods_dir / name).unlink(missing_ok=True)
+-        except OSError as error:
+-            message = f"Cannot remove {mods_dir / name}: {error}"
+-            report.setdefault("cleanup_errors", []).append(message)
+-            print(message, file=sys.stderr, flush=True)
++        target = mods_dir / name
++        deadline = time.monotonic() + 15
++        while True:
++            try:
++                target.unlink(missing_ok=True)
++                break
++            except OSError as error:
++                # 5: access denied, 32: in use by another process.
++                locked = getattr(error, "winerror", None) in (5, 32)
++                if locked and time.monotonic() < deadline:
++                    time.sleep(0.25)
++                    continue
++                message = f"Cannot remove {target}: {error}"
++                if game is not None and game.poll() is None:
++                    message += f" (game PID {game.pid} is still running)"
++                report.setdefault("cleanup_errors", []).append(message)
++                print(message, file=sys.stderr, flush=True)
++                break
+ 
+ 
+ def record(args, passes):
+@@ -1107,8 +1124,6 @@ def record(args, passes):
+         failure = getattr(error, "failure", {"code": "internal"})
+         report.update(status="failed", reason=str(error), failure=failure)
+     finally:
+-        if added:
+-            remove_loader(mods_dir, added, report)
+         for process in (game, monitor.process if monitor else None):
+             try:
+                 terminate(process)
+@@ -1118,6 +1133,9 @@ def record(args, passes):
+                 report.setdefault("reason", message)
+                 report.setdefault("failure", {"code": "tooling"})
+                 report["status"] = "failed"
++        # After the game: while it runs, its DLL cannot be removed.
++        if added:
++            remove_loader(mods_dir, added, report, game=game)
+         stopped = time.perf_counter_ns()
+         for entry in report["passes"]:
+             if entry["status"] == "running":
