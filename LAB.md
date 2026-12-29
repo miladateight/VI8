@@ -295,3 +295,19 @@ The 1.7 GB more than VODKA are not the 2 MB pages: with those of the layer and o
 | `off`, none but compute | 19.9 GB | | 0.2 to 0.65 s, up to 35 pipelines waited for; 1 % low of the road 13 and 16 instead of 25 |
 
 `auto` looks better for nothing, but only because this way was flown a hundred times and all it draws is known. `off` shows what a place never seen costs, even now that the shader files are packed. **So all stay ready: 2.4 GB against stalls in new places.** Smaller PCs keep to `auto` by themselves.
+
+### The last comparison with the original (2026-12-29, 07:00)
+Thirty more flights by turns, 0.0.25 against VODKA 0.9.2, same settings, all fair, the title in front. With the thirty-six of 28 December (0.0.23) eight each in the city and five each elsewhere, ± is the spread of single flights:
+| Place | VODKA | VI8 | | 1 % low |
+|---|---|---|---|---|
+| City | 22.0 ±1.6 | 23.8 ±1.2 | +8.5 %, 2.6 times its error | 14.2 ±2.8, 15.4 ±0.7 |
+| Road | 32.6 ±1.0 | 36.5 ±0.5 | +12.0 %, 7.7 | 19.7, 24.8 |
+| Coast | 22.7 ±0.8 | 26.3 ±0.6 | +16.1 %, 7.8 | 16.6, 18.1 |
+| Port Gellhorn | 24.1 ±1.0 | 27.9 ±0.5 | +16.0 %, 7.8 | 18.8, 18.6 |
+| Jason's house | 21.7 ±0.4 | 25.6 ±0.6 | +18.1 %, 12.6 | 15.4, 18.3 |
+| Fast drive | 19.3 ±1.9 | 22.7 ±1.9 | +18.0 %, 2.8 | 11.1, 15.1 |
+
+Mean of the places 27.1 against 23.7, 1 % low 18.4 against 16.0. Pictures over 50 ms, a minute, over all flights: 33 against 184; over 66.7 ms 2.3 against 15.0; over 100 ms 0.03 against 0.5. **By the clock there are far fewer late pictures.** Measured against the median of the thirty before (over 1.7 times), Port Gellhorn (3.8 a minute against 0.2) and the city (3.2 against 1.5) have more: the others came faster, the hard ones not as much.
+Flights broken off are counted for the part flown: VI8 5 of 33, VODKA 3 of 33 and one marked as disturbed; none by a crash of either.
+Card memory by the program's own pools, highest of a round: 4764 MB against 4750, alike.
+The picture: with the names made equal, the published 0.9.2 and VI8 differ in nothing of `vi8-shader` that translates and in no replacement shader; in `vi8-gpu` only in pipelines kept, threads, reading of memory, logs and NVIDIA's updater. So the same picture is to be expected; pictures were not laid side by side.

@@ -2,18 +2,18 @@
 
 ## Where VI8 stands
 
-Frames a second, each place flown three times by turns with the program VI8 started from, both with **the same settings**: upscaling at native resolution, everything drawn at its full distance, all crowds and traffic, cap 40, no generated frames. Core i5-9500, RTX 3070, 1920×1080, 28 December 2026, VI8 0.0.23. The slowest pictures are the 1 % low.
+Frames a second, flown by turns with the program VI8 started from, both with **the same settings**: upscaling at native resolution, everything drawn at its full distance, all crowds and traffic, cap 40, no generated frames. Core i5-9500, RTX 3070, 1920×1080, 28 and 29 December 2026, 66 flights: eight for each program in the city, five at every other place. VI8 is 0.0.23 in 36 of the flights and 0.0.25 in 30. The slowest pictures are the 1 % low; late ones are pictures that took more than 50 ms.
 
-| Place | Before | VI8 | | Slowest pictures |
-|---|---|---|---|---|
-| Open road | 33.5 32.0 31.1 | **35.5 36.8 36.6** | +13 % | 20.3 → 24.9 |
-| Coast | 23.0 23.9 21.7 | **26.5 25.6 27.3** | +16 % | 16.5 → 18.4 |
-| Port Gellhorn | 23.2 24.6 22.8 | **27.6 27.6 28.5** | +19 % | 18.5 → 18.5 |
-| Jason's house | 22.1 21.7 21.8 | **26.3 25.5 24.8** | +17 % | 15.1 → 18.4 |
-| Fast drive | 22.3 17.7 17.6 | **21.4 22.6 22.5** | +16 %, the rounds overlap | 11.2 → 15.0 |
-| City | 18.9 23.0 22.0 | **23.2 22.4 23.2** | +8 %, the rounds overlap | 15.2 → 15.1 |
+| Place | Before | VI8 | | Slowest pictures | Late pictures a minute |
+|---|---|---|---|---|---|
+| Open road | 32.6 | **36.5** | +12 % | 19.7 → 24.8 | 8 → 0 |
+| Coast | 22.7 | **26.3** | +16 % | 16.6 → 18.1 | 129 → 13 |
+| Port Gellhorn | 24.1 | **27.9** | +16 % | 18.8 → 18.6 | 16 → 11 |
+| Jason's house | 21.7 | **25.6** | +18 % | 15.4 → 18.3 | 156 → 15 |
+| Fast drive | 19.3 | **22.7** | +18 % | 11.1 → 15.1 | 636 → 127 |
+| City | 22.0 | **23.8** | +8 % | 14.2 → 15.4 | 167 → 33 |
 
-The first of the fast drives broke off on both sides and counts for the part flown; without it the drive is 17.7 against 22.6. One round of the program before on the road was marked as disturbed by other programs. The city is the hardest place and the one being worked on: its slowest pictures are not better yet, and Port Gellhorn had more single late pictures than before (4 a minute against none). An earlier table here compared VI8 with small things drawn 70 % as far against the other's own defaults; this one replaces it.
+VI8 is ahead at every place. What is not better: the slowest pictures of Port Gellhorn are alike, and those of the city are ahead by less than its rounds differ. Counted against the pictures just before them, single late ones stand out more often than before at Port Gellhorn (4 a minute against none) and in the city (3 against 2), as the others came faster. The card's memory is alike, 4.8 GB. **VI8 takes some 2 GB more RAM on a PC with 28 GB or more**, on purpose: it keeps all pipelines ready, against stalls in places not seen before. The picture is drawn by the same code, translated shaders included. Single flights are in the [lab notes](LAB.md).
 
 Beyond speed: the title's crash at a jump to another area is caught; the stalls of 0.3 to 0.5 seconds from pipelines made in play are gone; starting takes under a minute once the shaders are ready, instead of two and a half.
 
