@@ -28,7 +28,7 @@ No game files, game code, assets or saves are in here. You need your own copy of
 @speed
 Frames a second, place by place. The bright number is the average, the one inside the bar the slowest hundredth of the pictures. No generated frames.
 @speed_note
-<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS at native resolution, cap 40, full crowds and traffic. Mean of two rounds for each place with 0.0.22; rounds differ by some 2 to 3 frames.</sub>
+<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS at native resolution, cap 40, full crowds and traffic. Mean of eight flights in the city and five at every other place, December 2026: 8 to 18 % more than the original, flown by turns with the same settings. [All figures](VERSIONS.md).</sub>
 @download_title
 🌴 Download
 @download

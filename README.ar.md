@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-ffc15e?style=for-the-badge&labelColor=170d26&color=ffc15e" alt="GPL-3.0"></a>
 </p>
 
-<p align="center"><b><a href="#what">ماذا يفعل</a> &nbsp;·&nbsp; <a href="#download">التنزيل</a> &nbsp;·&nbsp; <a href="#start">التشغيل الأول</a> &nbsp;·&nbsp; <a href="#pc">هل يعمل على حاسوبي؟</a> &nbsp;·&nbsp; <a href="#how">كيف يعمل</a></b></p>
+<p align="center"><b><a href="#what">ماذا يفعل</a> &nbsp;·&nbsp; <a href="#speed">ما مدى سرعته</a> &nbsp;·&nbsp; <a href="#download">التنزيل</a> &nbsp;·&nbsp; <a href="#start">التشغيل الأول</a> &nbsp;·&nbsp; <a href="#pc">هل يعمل على حاسوبي؟</a> &nbsp;·&nbsp; <a href="#how">كيف يعمل</a></b></p>
 
 <div dir="rtl">
 
@@ -39,6 +39,18 @@
 | 🖼️ **ترقية صورة حديثة** | DLSS وFSR وXeSS، وبالدقة الأصلية حين تتسع البطاقة |
 | 🔄 **يحدّث نفسه** | يجد الإصدارات الجديدة ويتحقق من سلامتها ويثبتها بنقرة واحدة ثم يفتح من جديد |
 | 🎛️ **مشغّل ستحبه** | شرح لكل إعداد، وملفات إعدادات، وتعديلات، وملفات حفظ، وفحص للنظام، بـ 15 لغة |
+
+<p align="center"><img src="art/line.svg" alt="" width="100%"></p>
+
+<a id="speed"></a>
+
+## 🌆 ما مدى سرعته
+
+الإطارات في الثانية، مكانًا بعد مكان. الرقم المضيء هو المتوسط، والرقم داخل الشريط هو أبطأ واحد بالمئة من الصور. دون إطارات مولّدة.
+
+<p align="center"><img src="art/speed.svg" alt="FPS" width="100%"></p>
+
+<sub>المعالج Core i5-9500 والبطاقة RTX 3070 بدقة 1080p، وDLSS بالدقة الأصلية، وحد 40 إطارًا، مع كثافة كاملة للمارة والمرور. متوسط ثماني جولات في المدينة وخمس في كل مكان آخر، ديسمبر 2026: أكثر من الأصل بنسبة 8 إلى 18 %، بالتناوب وبالإعدادات نفسها. [كل الأرقام](VERSIONS.md).</sub>
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 

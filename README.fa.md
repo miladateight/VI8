@@ -12,7 +12,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-GPL--3.0-ffc15e?style=for-the-badge&labelColor=170d26&color=ffc15e" alt="GPL-3.0"></a>
 </p>
 
-<p align="center"><b><a href="#what">چه می‌کند</a> &nbsp;·&nbsp; <a href="#download">دانلود</a> &nbsp;·&nbsp; <a href="#start">اولین اجرا</a> &nbsp;·&nbsp; <a href="#pc">روی سیستم من اجرا می‌شود؟</a> &nbsp;·&nbsp; <a href="#how">چطور کار می‌کند</a></b></p>
+<p align="center"><b><a href="#what">چه می‌کند</a> &nbsp;·&nbsp; <a href="#speed">چقدر سریع است</a> &nbsp;·&nbsp; <a href="#download">دانلود</a> &nbsp;·&nbsp; <a href="#start">اولین اجرا</a> &nbsp;·&nbsp; <a href="#pc">روی سیستم من اجرا می‌شود؟</a> &nbsp;·&nbsp; <a href="#how">چطور کار می‌کند</a></b></p>
 
 <div dir="rtl">
 
@@ -39,6 +39,18 @@
 | 🖼️ **آپ‌اسکیل مدرن** | DLSS و FSR و XeSS، و اگر کارت جا داشته باشد با وضوح کامل |
 | 🔄 **خودش به‌روز می‌شود** | نسخه‌ی تازه را پیدا می‌کند، سالم بودنش را می‌سنجد، با یک کلیک نصب می‌کند و دوباره باز می‌شود |
 | 🎛️ **لانچری که دوستش خواهی داشت** | توضیح برای هر تنظیم، پروفایل، ماد، سیو و بررسی سلامت سیستم، به ۱۵ زبان |
+
+<p align="center"><img src="art/line.svg" alt="" width="100%"></p>
+
+<a id="speed"></a>
+
+## 🌆 چقدر سریع است
+
+فریم بر ثانیه، جا به جا. عدد روشن میانگین است و عدد داخل نوار، کندترین یک درصد فریم‌ها. بدون فریم ساختگی.
+
+<p align="center"><img src="art/speed.svg" alt="FPS" width="100%"></p>
+
+<sub>پردازنده‌ی Core i5-9500، کارت RTX 3070، وضوح ۱۰۸۰، DLSS با وضوح کامل، سقف ۴۰ فریم، جمعیت و ترافیک کامل. میانگین هشت پرواز در شهر و پنج پرواز در هر جای دیگر، دسامبر ۲۰۲۶: ۸ تا ۱۸ درصد بیشتر از نسخه‌ی اصلی، نوبتی و با همان تنظیمات. [همه‌ی عددها](VERSIONS.md).</sub>
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 

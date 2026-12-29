@@ -21,7 +21,8 @@ Beyond speed: the title's crash at a jump to another area is caught; the stalls 
 
 | Version | What came |
 |---|---|
-| **0.0.25** | Other programs get their turn again: the priority class above normal of 0.0.24 is off, it made them answer about a third later for 1 % of speed |
+| **0.1.0** | The first milestone: ahead of the program it started from at all six places, 8 to 18 % faster with a fifth of the late pictures. The core is that of 0.0.25 |
+| 0.0.25 | Other programs get their turn again: the priority class above normal of 0.0.24 is off, it made them answer about a third later for 1 % of speed |
 | 0.0.24 | One priority class above other programs: 1 % less time a picture, fewer late ones. "Fit to this PC" sets the graphics too; memory kept for VI8 follows what the PC has |
 | 0.0.23 | Names of VI8's own through the whole program: the core is `vi8-runtime.exe`. No change in speed; another linker and eleven switches tried |
 | 0.0.22 | Three translators on six threads (+19 % at the same draws in the city). VI8 fits itself to the PC, tells what a card lacks, updates itself, has its own settings folder |

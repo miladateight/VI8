@@ -28,7 +28,7 @@ Hier sind keine Spieldateien, kein Spielcode, keine Inhalte und keine Spielstän
 @speed
 Bilder pro Sekunde, Ort für Ort. Die helle Zahl ist der Durchschnitt, die Zahl im Balken das langsamste Hundertstel der Bilder. Ohne erzeugte Zwischenbilder.
 @speed_note
-<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS in nativer Auflösung, Grenze 40, volle Menschenmengen und voller Verkehr. Mittel aus zwei Runden je Ort mit 0.0.22; Runden weichen um etwa 2 bis 3 Bilder voneinander ab.</sub>
+<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS in nativer Auflösung, Grenze 40, volle Menschenmengen und voller Verkehr. Mittel aus acht Flügen in der Stadt und fünf an jedem anderen Ort, Dezember 2026: 8 bis 18 % mehr als das Original, abwechselnd und mit denselben Einstellungen geflogen. [Alle Zahlen](VERSIONS.md).</sub>
 @download_title
 🌴 Download
 @download
