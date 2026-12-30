@@ -467,3 +467,6 @@ Pitch and roll refused every key that also was a button, so the arrows (the D-pa
 City rounds with mods and 0.1.6, shown, one each: VISE 1.2.2 alone 47.7, with a pack of 4.7 GB of signs and pictures 47.4 (1.1 GB of it kept in memory, card memory alike); without mods 48.4 and 50.2 the same day.
 `native_actions/controls_log.rs` (`VI8_CONTROLS=1`) writes the title's table of controls and every change of what is active: wheel zoom, number keys for weapons and the phone all have controls of their own that the console leaves without a button. JF PC Native Controls (GPL-3.0) binds them all; VI8 already steps aside for it (`LARP_MNK=0`, set by the mod before VI8 reads its keys).
 **A trap:** VISE loads through `xinput1_4.dll` beside the core, so it runs in benchmark rounds as well, whatever their mods folder. And a trainer that hooks the title as the benchmark's own module does (ViceX) crashes that module at the start: 0xC0000005 in `virage.dll`, not in VI8.
+
+### 0.1.7 before it went out (2026-12-30, 23:59)
+City alone, one round each by turns, shown: 0.1.7 47.3, 0.1.6 45.2, 0.1.7 with JF PC Native Controls 1.5.3 in the round's mods 48.4 (and 44.2 half an hour before, with its log on). No crash, nothing out of our own code: alike within what one round tells. With the mod VI8's keyboard is off, as meant.
