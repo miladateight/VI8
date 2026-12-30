@@ -339,7 +339,7 @@ Tried before, without gain, and out again (`rejected/dstorage-*`): the readers a
 On an 8 GB card the log said "thinned to level 2" for most of the evening: the target for the card's memory kept 384 MB free for the first generated pictures, though generation had long been running and its memory was in the use already. After it has run once, 128 MB are kept. With the budget held at 6300 MB (`VI8_CARD_BUDGET_MB`), two rounds each by turns: before, both thinned to level 2; now none thinned, the use stayed under the budget, frame rate alike.
 
 ### Stutter: no even pacing with generated pictures
-Smooth frame pacing stepped aside whenever frame generation was on. It now stays on while DLSS is seen to generate. City, two rounds each: change from one real picture to the next 5.7 to 0.1 ms (median), 25 to 7 ms (95 %); late pictures 110 to 24 a minute; 1 % low of the shown pictures 18.2 to 20.7. It costs 12 % of the mean (24.5 to 21.5 real), as even pacing does without generation, only more. FSR and XeSS keep their own pacing.
+Smooth frame pacing stepped aside whenever frame generation was on. It now stays on while DLSS is seen to generate. City, two rounds each: change from one real picture to the next 5.7 to 0.1 ms (median), 25 to 7 ms (95 %); late pictures 110 to 24 a minute; 1 % low of the shown pictures 18.2 to 20.7. *(Corrected the same day: this said it costs 12 % of the mean. The rounds without pacing had textures standing still, and a city that is not all there flies faster. In like rounds pacing is free: 21.1 real fps with, 20.9 without.)* FSR and XeSS keep their own pacing.
 
 ### The tick: the title's clock
 The title moves its world by the time since its last tick, and its ticks begin unevenly though pictures come evenly. The three calls that read the time for a tick now get a clock that takes even steps (`steady.rs`): the step changes by 1.0 ms from tick to tick instead of 6.7 to 7.2. Known for title version 1.0.2.1 only; elsewhere nothing changes. How it looks was not judged by eye.
@@ -353,7 +353,7 @@ City, Ultra Quality, frame generation 2x, draw distance 70 %, crowd and traffic 
 | the same and the shadows a step or two up, 2 rounds | 20.8 ±0.1 | 6.8 GB |
 | the same, draw distance 80 %, tessellation medium, 2 rounds | 20.1 ±0.6 | 6.7 GB |
 
-The card is busy for 57 % of the time: the processor sets the pace, so light and surfaces cost next to nothing. Shadows cost memory, which on 8 GB comes out of the textures in long drives. That these levels look better was not judged from pictures.
+The card is busy for 57 % of the time: the processor sets the pace, so light and surfaces cost next to nothing. Shadows cost memory, which on 8 GB comes out of the textures in long drives. That these levels look better was not judged from pictures. *(Corrected the same day: for water "high" is 2, and the title itself asks for 4. It was a step down, not up; the other six are truly above the title's own.)*
 
 ### 0.1.4 before it went out (2026-12-30, 02:57)
 The full build with its final settings (Ultra Quality, frame generation 2x, cap 30, lighting and surfaces above the console, shadows as the console), one flight each, two in the city:
@@ -367,3 +367,63 @@ The full build with its final settings (Ultra Quality, frame generation 2x, cap 
 
 No texture thinned, none of the seven broke off. **The fast drive still queues for up to 0.7 s**: there it is more reads than two readers do, not a stall (0.1.2 beside it 1.5 s, and textures shown up to 3 s late; its flight broke off, so its 26 fps are of another stretch and do not compare).
 The first flight at Jason's house showed 1.8 pictures for each real one and 358 gaps a minute; flown again by turns it did not come back: 0.1.2 175 gaps a minute, 0.1.4 87, without the even clock 56, without the pacing 156. One flight each, the first not explained.
+
+## As fast as it goes with a weak processor (2026-12-30, 0.1.5)
+
+### Three full rounds of 0.1.4 with the finest logs
+All six places three times, 18 of 18 flights whole, no thinned texture, no refusal of memory. Shown pictures a second: road 59.9, 60.0, 59.9; city 48.5, 45.4, 46.4; coast 53.5, 52.5, 53.6; Port Gellhorn 55.7, 55.0, 54.8; Jason's house 50.5, 52.3, 50.6; fast drive 43.4, 43.2, 43.3. In about 30 minutes 427 pictures took over 60 ms, 271 of them waiting for the draw translators. With the textures in time, rounds of one build now differ by 0.3 real fps and not by 2.
+
+### Where the processor's time goes in the city
+Of six cores the title takes 2.5 to 2.9, flat, with no hot spot; our translators 1.3 to 1.5; the graphics driver 0.5; sound 0.4; the kernel 0.65 to 0.8 of all that. **0.37 to 0.48 of a core went into one thread of NVIDIA's frame generation** that waits for the display by asking the clock without end (`*.dlss_g.thread.flip-tracker`).
+
+### A rest for that thread (`flip-rest`)
+Its calls of the clock go through ours, for that thread alone; after 20 µs of nothing but asking it rests half a millisecond at a time. By turns, two rounds each: real 22.1 and 21.9 against 21.2 and 21.1, shown 42.8 against 41.4, late pictures 10 against 18 a minute. In.
+
+### Twenty-three switches in twenty-four rounds, and what was left of them
+A Plackett-Burman plan, the promising ones then by turns in the city:
+| | rounds | real fps | shown | 1 % low | late pictures a minute |
+|---|---|---|---|---|---|
+| with the rest above alone | 3 | 22.1 | 42.7 | 23.2 | 18 |
+| **more speed**: `LARP_SAFECOPY_COMPACT`, `LARP_UPLOAD_TAILS`, `LARP_DESCRIPTOR_SINGLE_PASS`, three readers and no helpers | 7 | 23.4 | 45.4 | 23.8 | 25 |
+| **more even**: the same and translators that stay at normal priority (`LARP_THIN_PRIORITY=normal-unthrottled`) | 6 | 21.6 | 42.0 | 27.2 | 3 |
+| the same and five helpers of the title's lists | 2 | 21.5 | 41.5 | 27.5 | 3 |
+| the same and four translators | 3 | 21.6 | 41.9 | 20.9 | 35 |
+
+Rounds that lost count of the display (below) are left out. Worse and not taken: two translators, `LARP_SUBRENDER_TARGETED_WAKE`, `LARP_PRELOAD_NO_DEPTH=auto`, `LARP_THIN_SPIN`; two translators at normal priority with `LARP_SUBMIT_AHEAD` fell to 17.6 fps.
+
+### A stricter pacer does not give both
+How many late pictures in twenty make the pacer slow down, with more speed: three (as it is) shown 45.0 and 44.7, 1 % low 23.7, 24 late a minute; two 44.0 and 44.6, 24.3, 21; one 43.4 and 44.0, 25.1, 14. The translators' priority does more for less, so it stays at three, and the switch `VI8_PACE_LATES` is out again.
+
+### Generated pictures that go missing until the end of a round
+In one start of six to ten NVIDIA's library says `RSYNC: Flip queue is empty!!!` within the first minute, and those rounds, and only those, show 1.7 to 1.8 pictures for each real one until they end (2 is full), 130 to 360 gaps a minute instead of 15 to 50. Three rounds flown before the rest of the thread above was written have it too, so that is not the cause; it is also what Jason's house showed before 0.1.4 went out. Gaps in every five seconds of the flight:
+| | |
+|---|---|
+| nothing done about it, one of six such rounds | 24 25 21 23 20 18 23 28 28 27 23 24 |
+| off for one picture and on again | 21 11 4 8 6 5 18 14 20 18 18 18 |
+| released, off for 20 pictures, on again | 25 22 20 19 23 15 21 21 23 28 27 31 |
+| **the display's buffers made again** (three times, 10 s apart, until it stayed away) | 13 5 6 6 5 5 3 6 4 7 1 5 |
+| the same, two more rounds caught on purpose (once was enough) | 0 0 0 0 0 0 1 0 0 0 0 2, and 5 1 0 1 0 0 1 2 0 0 1 |
+| a round without the fault | 10 4 2 4 2 1 3 3 4 4 1 2 |
+
+Those three rounds showed 1.91, 1.98 and 1.95 pictures for each real one. So the buffers are made again a second after the library says it, and later each time it comes back. Caught by starting the city again and again until the line came (`build/tmp/catch.sh`, 48 starts, eight with the line; in five of the eight another window stood in front, where nothing is generated and nothing can be seen).
+
+### Even or fast, at all six places, and a middle way that is none
+Translators at normal priority all the time gave the city its even pictures, so both went to all six places, two rounds each by turns (shown pictures, late ones a minute; trial builds without whole-program optimisation, so not to be held beside a release):
+| Place | even: shown | late | fast: shown | late |
+|---|---|---|---|---|
+| Road | 59.9, 59.8 | 8, 11 | 59.9, 59.9 | 3, 7 |
+| City | 42.6, 42.0 | 3, 3 | 45.6, 44.9 | 16, 17 |
+| Coast | 48.7, 48.6 | 31, 17 | 52.3, 51.2 | 42, 36 |
+| Port Gellhorn | 51.1, 50.2 | 16, 6 | 53.5, 53.4 | 34, 11 |
+| Jason's house | 46.9, 46.9 | 8, 13 | 49.4, 49.5 | 20, 25 |
+| Fast drive | 39.2, 40.3 | 43, 36 | 45.1 | 29 |
+
+In the fast drive "even" is worse at everything. Over whole rounds 271 of 275 and 81 of 85 of its pictures that took far too long waited mostly for a translator, some 60 ms each, that got no turn beside the title's threads; with "fast" 17 of 28 and 7 of 10. So a middle way was written (`rejected/patient-translators.patch`): normal priority, and raised only once a submission has waited so long. Two rounds each by turns:
+| | city: shown | 1 % low | late | fast drive: shown | 1 % low | late |
+|---|---|---|---|---|---|---|
+| fast | 43.9, 44.2 | 23.4, 26.1 | 25, 11 | 48.2, 44.9 | 23.7, 22.4 | 32, 35 |
+| raised after 1 ms | 45.5, 43.5 | 24.3, 25.2 | 21, 11 | 44.0, 44.4 | 21.6, 19.7 | 29, 46 |
+| raised after 3 ms | 44.2, 43.9 | 26.5, 23.2 | 9, 21 | 43.4, 45.6 | 21.4, 23.4 | 30, 28 |
+| raised after 8 ms | 42.4, 42.5 | 27.6, 25.1 | 5, 7 | 42.2, 41.3 | 21.1, 18.8 | 21, 43 |
+
+It trades one for the other all the way: 1 and 3 ms are the fast one within its scatter in the city and no better in the drive, 8 ms is the even one. Taken out; the priority stays as it was in 0.1.4. `LARP_THIN_PRIORITY=normal-unthrottled` still gives the even city to who wants it.

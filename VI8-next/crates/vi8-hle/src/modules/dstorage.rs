@@ -867,7 +867,9 @@ fn scheduler() -> Option<&'static Scheduler> {
         let explicit = std::env::var("LARP_DSTORAGE_WORKERS")
             .or_else(|_| std::env::var("DARNER_DSTORAGE_WORKERS"))
             .ok()
-            .and_then(|n| n.trim().parse::<usize>().ok());
+            .and_then(|n| n.trim().parse::<usize>().ok())
+            // (VI8: on processors with five to eight threads three equal readers, no helpers that stand below the rest.)
+            .or_else(|| (ecores == 0 && (5..=8).contains(&parallelism) && vi8_core::ab!("three-readers")).then_some(3));
         let (workers, burst) = worker_pool(ram_gib, parallelism, ecores, explicit, policy.topology_v2);
         let guard = starvation_guard(
             std::env::var("LARP_DSTORAGE_STARVATION_GUARD").ok().as_deref(),

@@ -199,6 +199,15 @@ fn wait_with_timer(
     (end.saturating_duration_since(began), end.saturating_duration_since(deadline))
 }
 
+/// VI8: a short sleep, true to some tenths of a millisecond.
+pub(crate) fn rest(time: Duration) {
+    #[cfg(windows)]
+    if waitable::enabled() && waitable::sleep_until(Instant::now() + time) {
+        return;
+    }
+    std::thread::sleep(time);
+}
+
 fn wait_for_deadline(deadline: Instant, mode: WaitMode) -> (Duration, Duration) {
     #[cfg(windows)]
     if waitable::enabled() {

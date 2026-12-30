@@ -123,7 +123,7 @@ pub(super) fn keep_out(module: usize) -> usize {
 }
 
 /// The places of `module`'s import address table.
-fn imports(module: usize) -> impl Iterator<Item = *mut usize> {
+pub(crate) fn imports(module: usize) -> impl Iterator<Item = *mut usize> {
     // SAFETY: the headers of a module the loader mapped: `e_lfanew`, then the 64-bit optional header's directory 12.
     let (at, bytes) = unsafe {
         let header = module + (module as *const u8).add(0x3c).cast::<u32>().read_unaligned() as usize;

@@ -36,6 +36,10 @@
 //! each shown at its time. The frame's number is the one Reflex's markers
 //! carry ([`crate::reflex`]), so the constants and the present match.
 
+mod flipwait;
+
+pub(crate) use flipwait::report as flip_report;
+
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
@@ -613,6 +617,16 @@ fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     s.encode_wide().chain(Some(0)).collect()
 }
 
+/// VI8: frame generation has said that it lost count of the pictures that reach the display (1), or not since it was last
+/// started afresh (0).
+static DESYNCED: AtomicU32 = AtomicU32::new(0);
+
+/// Whether it lost count since the last call. It never finds it again by itself: in every round in which it said so
+/// near its start (one in six to ten), a fifth to a third of the generated pictures was missing until the end; in none of the others.
+pub(crate) fn desynced() -> bool {
+    DESYNCED.swap(0, Relaxed) != 0
+}
+
 unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     if message.is_null() {
         return;
@@ -621,7 +635,12 @@ unsafe extern "C" fn log_message(kind: u32, message: *const c_char) {
     let text = unsafe { CStr::from_ptr(message) }.to_string_lossy();
     let text = text.trim_end();
     match kind {
-        2 => tracing::error!("Streamline: {text}"),
+        2 => {
+            if text.contains("Flip queue is empty") {
+                DESYNCED.store(1, Relaxed);
+            }
+            tracing::error!("Streamline: {text}");
+        }
         1 => tracing::warn!("Streamline: {text}"),
         _ => tracing::debug!("Streamline: {text}"),
     }
@@ -763,6 +782,7 @@ fn load(device: &ID3D12Device) -> Result<Api, Refused> {
     if result != 0 {
         return Err(format!("slInit: result {result} (sl_result.h)").into());
     }
+    flipwait::install();
     // From here Streamline is initialised: all of it is there, or it is
     // shut down again and the run goes on without it.
     let set_up = || -> Result<Api, Refused> {

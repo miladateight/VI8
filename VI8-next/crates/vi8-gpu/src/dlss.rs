@@ -56,7 +56,7 @@ use crate::object::This;
 
 mod bias_mask;
 pub mod nr;
-mod updater;
+pub(crate) mod updater;
 
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).

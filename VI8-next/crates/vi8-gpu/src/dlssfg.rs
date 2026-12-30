@@ -2401,6 +2401,43 @@ fn continuous_interval(skip_previous: &AtomicBool, reset: bool) -> bool {
     !skip_previous.swap(reset, Relaxed) && !reset
 }
 
+/// VI8: whether generation is to be started afresh for having lost count. A second after it said so, as it may say it while
+/// it starts, and then again if it still does: ten seconds later, twenty, forty, not more often than every two minutes.
+fn lost_count(focused: bool, said: bool, now: Instant) -> bool {
+    static STATE: Mutex<Lost> = Mutex::new(Lost { since: None, last: None, wait: 0 });
+    held(&STATE).due(focused, said, now)
+}
+
+/// Whether the swap chain's buffers are to be made again at the next present, of the same size.
+static REMAKE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn remake() -> bool {
+    REMAKE.swap(false, Relaxed)
+}
+
+struct Lost {
+    since: Option<Instant>,
+    last: Option<Instant>,
+    /// Seconds from the last time to the next.
+    wait: u64,
+}
+
+impl Lost {
+    fn due(&mut self, focused: bool, said: bool, now: Instant) -> bool {
+        if said && self.since.is_none() {
+            self.since = Some(now);
+        }
+        let waited = |since: Option<Instant>, s| since.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(s));
+        let due = focused && self.since.is_some() && waited(self.since, 1) && waited(self.last, self.wait);
+        if due {
+            // (Long after the last one it is another loss.)
+            self.wait = if waited(self.last, 300) { 10 } else { (self.wait * 2).min(120) };
+            (self.since, self.last) = (None, Some(now));
+        }
+        due
+    }
+}
+
 fn recent_presents(previous: u64, continuous: bool, state: Option<(u32, u32, u32)>) -> u64 {
     match state {
         Some((0, n @ 1..=255, _)) if continuous => (previous << 8) | u64::from(n),
@@ -2601,6 +2638,12 @@ fn streamline_frame(
     let focus_regained = focused && !WAS_FOCUSED.swap(true, Relaxed);
     if !focused {
         WAS_FOCUSED.store(false, Relaxed);
+    }
+    // (VI8: generation has lost count of the display's pictures, `streamline::desynced`, and leaves out a fifth to a third of
+    // what it generates from then on. Off and on again, its memory released or not, changed nothing; new buffers of the display's do.)
+    if lost_count(focused, crate::streamline::desynced(), Instant::now()) {
+        REMAKE.store(true, Relaxed);
+        tracing::info!("DLSS frame generation: count of the display's pictures lost; its buffers are made again");
     }
     if focus_regained {
         *earlier = None;
@@ -2899,6 +2942,7 @@ fn streamline_frame(
                 hudless = has_hudless,
                 "DLSS frame generation: running"
             );
+            crate::streamline::flip_report();
         }
         (status, presented)
     } else {
@@ -3191,6 +3235,30 @@ pub(crate) fn report(frames: f64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lost_count_is_cured_after_a_second_and_ever_later_while_it_comes_back() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut lost = super::Lost { since: None, last: None, wait: 0 };
+        assert!(!lost.due(true, false, at(0)), "nothing was said");
+        assert!(!lost.due(true, true, at(1)));
+        assert!(!lost.due(false, false, at(3)), "not while another window is in front");
+        assert!(lost.due(true, false, at(3)));
+        assert!(!lost.due(true, false, at(4)), "once");
+        // Said again right after: ten seconds from the last, then twenty.
+        assert!(!lost.due(true, true, at(4)));
+        assert!(!lost.due(true, false, at(12)));
+        assert!(lost.due(true, false, at(13)));
+        assert!(!lost.due(true, true, at(14)));
+        assert!(!lost.due(true, false, at(32)));
+        assert!(lost.due(true, false, at(33)));
+        // An hour later it is another loss, and the next wait is short again.
+        assert!(!lost.due(true, true, at(4_000)));
+        assert!(lost.due(true, false, at(4_001)));
+        assert_eq!(lost.wait, 10);
+    }
+
     #[test]
     fn only_pausing_dlss_keeps_streamline_resources() {
         use super::{Generator, retain_when_off};

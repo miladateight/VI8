@@ -388,6 +388,22 @@ fn main() {
             *real.entry(format!("{} <- {}", resolve(*ip).0, from.join(" <- "))).or_default() += w;
         }
         show(&mut o, "system calls by their real callers", &real, 60);
+        let (mut kern, mut kernby): (HashMap<String, f64>, HashMap<String, f64>) = Default::default();
+        for t in ts.values() {
+            let all: u64 = t.hits.values().sum();
+            if all == 0 { continue; }
+            let base = t.name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-' || c == ' ');
+            let cores = t.total as f64 / tsc;
+            for (ip, n) in &t.hits {
+                let r = resolve(*ip);
+                if !r.2 { continue; }
+                let w = cores * *n as f64 / all as f64;
+                *kern.entry(r.0.clone()).or_default() += w;
+                *kernby.entry(format!("{} (prio {})  {}", if base.is_empty() { "<title>" } else { base }, t.prio, r.0)).or_default() += w;
+            }
+        }
+        show(&mut o, "in the kernel, by system call, waits too", &kern, 40);
+        show(&mut o, "in the kernel, by thread and system call", &kernby, 40);
         show(&mut o, "callers of system and driver code", &callers, 90);
         show(&mut o, "our functions, inlined ones apart (list: the translators)", &infuncs, 110);
         show(&mut o, "our lines, inlined ones apart", &inlines, 110);

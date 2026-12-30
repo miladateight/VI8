@@ -23079,7 +23079,7 @@ impl Host {
                 return None;
             }
         }
-        if (p.width, p.height, p.format) != (width, height, format) {
+        if (p.width, p.height, p.format) != (width, height, format) || crate::dlssfg::remake() {
             gate = None;
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);

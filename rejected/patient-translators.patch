@@ -1,0 +1,288 @@
+diff --git a/VI8-next/crates/vi8-gpu/src/list/thin.rs b/VI8-next/crates/vi8-gpu/src/list/thin.rs
+index 3f4c070..d2b2878 100644
+--- a/VI8-next/crates/vi8-gpu/src/list/thin.rs
++++ b/VI8-next/crates/vi8-gpu/src/list/thin.rs
+@@ -1498,11 +1498,22 @@ fn handoff(
+ enum PriorityMode {
+     Normal,
+     NormalUnthrottled,
++    /// VI8: as `Demand`, but only once someone has waited for [`patience`].
++    Patient,
+     Demand,
+     AboveNormal,
+ }
+ 
+ impl PriorityMode {
++    /// VI8: who has smooth frame pacing on wants even pictures, and translators that stay at normal and cut into none of the
++    /// title's threads give the city 3 late pictures a minute instead of 25, for 8 % fewer. Who has it off wants the most.
++    fn chosen(asked: Option<&str>, paced: bool) -> Self {
++        match asked {
++            None if paced => Self::NormalUnthrottled,
++            asked => Self::parse(asked),
++        }
++    }
++
+     fn parse(asked: Option<&str>) -> Self {
+         match asked.map(str::trim) {
+             Some("0" | "normal" | "off" | "NORMAL" | "OFF") => Self::Normal,
+@@ -1511,6 +1522,7 @@ impl PriorityMode {
+                 | "ALWAYS",
+             ) => Self::AboveNormal,
+             Some(s) if s.eq_ignore_ascii_case("normal-unthrottled") => Self::NormalUnthrottled,
++            Some(s) if s.eq_ignore_ascii_case("patient") => Self::Patient,
+             _ => Self::Demand,
+         }
+     }
+@@ -1522,14 +1534,20 @@ impl PriorityMode {
+     fn peak_priority(self) -> i32 {
+         match self {
+             Self::Normal | Self::NormalUnthrottled => 0,
+-            Self::Demand | Self::AboveNormal => 1,
++            Self::Patient | Self::Demand | Self::AboveNormal => 1,
+         }
+     }
+ 
++    /// Raised while something waits, lowered again behind it.
++    fn on_demand(self) -> bool {
++        matches!(self, Self::Patient | Self::Demand)
++    }
++
+     fn label(self) -> &'static str {
+         match self {
+             Self::Normal => "normal",
+             Self::NormalUnthrottled => "normal-unthrottled",
++            Self::Patient => "patient",
+             Self::Demand => "demand_above_normal",
+             Self::AboveNormal => "above_normal",
+         }
+@@ -1538,7 +1556,59 @@ impl PriorityMode {
+ 
+ fn priority_mode() -> PriorityMode {
+     static MODE: OnceLock<PriorityMode> = OnceLock::new();
+-    *MODE.get_or_init(|| PriorityMode::parse(std::env::var("LARP_THIN_PRIORITY").ok().as_deref()))
++    // (Read once, behind the settings.)
++    *MODE.get_or_init(|| PriorityMode::chosen(std::env::var("LARP_THIN_PRIORITY").ok().as_deref(), cfg!(not(test)) && crate::frame::frame_pacing()))
++}
++
++/// VI8: how many have waited for translators for longer than [`patience`], and wait still.
++static LATE: AtomicUsize = AtomicUsize::new(0);
++
++/// Whether a translator may be raised now if something waits for it.
++#[inline]
++fn may_raise(mode: PriorityMode) -> bool {
++    mode != PriorityMode::Patient || LATE.load(Acquire) != 0
++}
++
++/// VI8: how long a translator that stays at normal priority is waited for before it is raised.
++fn patience() -> std::time::Duration {
++    static TIME: OnceLock<std::time::Duration> = OnceLock::new();
++    *TIME.get_or_init(|| {
++        let asked = std::env::var("VI8_PATIENCE_US").ok().and_then(|v| v.trim().parse().ok());
++        std::time::Duration::from_micros(asked.unwrap_or(2_500))
++    })
++}
++
++/// VI8: one who waits for translators ([`PriorityMode::Patient`]; in every other mode it does nothing).
++struct Waiter {
++    since: Option<std::time::Instant>,
++    late: bool,
++}
++
++impl Waiter {
++    fn new(mode: PriorityMode) -> Self {
++        Self { since: (mode == PriorityMode::Patient).then(std::time::Instant::now), late: false }
++    }
++
++    /// Before each sleep: how long it may take, `most` or what is left of its patience. That over, translators are raised
++    /// until it is gone.
++    fn step(&mut self, most: std::time::Duration, patience: std::time::Duration) -> std::time::Duration {
++        let Some(since) = self.since.filter(|_| !self.late) else { return most };
++        let left = patience.saturating_sub(since.elapsed());
++        if left.is_zero() {
++            self.late = true;
++            LATE.fetch_add(1, AcqRel);
++            return most;
++        }
++        most.min(left)
++    }
++}
++
++impl Drop for Waiter {
++    fn drop(&mut self) {
++        if self.late {
++            LATE.fetch_sub(1, AcqRel);
++        }
++    }
+ }
+ 
+ #[inline]
+@@ -1916,7 +1986,7 @@ fn tail_boost() -> Option<&'static TailBoost> {
+ 
+ impl TailBoost {
+     fn requested(asked: Option<&str>, mode: PriorityMode) -> bool {
+-        mode == PriorityMode::Demand && default_on_flag(asked)
++        mode.on_demand() && default_on_flag(asked)
+     }
+ 
+     fn writer(&self) -> TailWriter<'_> {
+@@ -2383,7 +2453,7 @@ fn priority_hold() -> bool {
+ }
+ 
+ fn boost_owner(rec: &Recording, blocked: bool) {
+-    if priority_mode().peak_priority() == 0 {
++    if priority_mode().peak_priority() == 0 || !may_raise(priority_mode()) {
+         return;
+     }
+     let packed = rec.owner.load(Acquire);
+@@ -2825,6 +2895,7 @@ impl Recording {
+     /// has taken it.
+     fn wait(self: &Arc<Self>, whole: bool) {
+         let target = self.handed.load(Acquire);
++        let mut waiter = Waiter::new(priority_mode());
+         loop {
+             let finished = if whole { self.done() } else { self.translated.load(Acquire) >= target };
+             if finished {
+@@ -2840,7 +2911,7 @@ impl Recording {
+                 return;
+             }
+             // A claim can race the worker that takes the next chunk.
+-            self.wait_for_change(inner, whole, std::time::Duration::from_millis(2));
++            self.wait_for_change(inner, whole, waiter.step(std::time::Duration::from_millis(2), patience()));
+         }
+     }
+ 
+@@ -2889,7 +2960,7 @@ impl Recording {
+     fn run_inner(self: &Arc<Self>, worker: bool, mut active: Option<&mut ActiveWorker>) -> Option<Arc<Self>> {
+         let slot = active.as_ref().map(|worker| worker.slot);
+         let mode = priority_mode();
+-        let demand_prio = slot.is_some() && mode == PriorityMode::Demand;
++        let demand_prio = slot.is_some() && mode.on_demand();
+         let active_epoch = slot.map(|s| (s, WORKER_SLOTS[s].begin_recording()));
+         let _owner_guard = active_epoch.map(|(s, ep)| {
+             let token = pack_owner(s, ep);
+@@ -2904,6 +2975,7 @@ impl Recording {
+             && let Some((s, ep)) = active_epoch
+             && self.required.load(Acquire)
+             && SUBMITTING.load(Acquire) != 0
++            && may_raise(mode)
+         {
+             WORKER_SLOTS[s].boost_if_epoch(ep, true, false);
+         }
+@@ -3070,7 +3142,7 @@ impl Recording {
+                         let limit = boost_limit(stream_pressure(), waiting);
+                         slot.demote_excess(&BOOSTED_WORKERS, limit, set_thread_priority_os);
+                     }
+-                } else if mode == PriorityMode::AboveNormal || waiting || required && SUBMITTING.load(Acquire) != 0 {
++                } else if (waiting || mode == PriorityMode::AboveNormal || required && SUBMITTING.load(Acquire) != 0) && may_raise(mode) {
+                     slot.boost_if_epoch(ep, true, waiting);
+                 }
+             }
+@@ -3344,7 +3416,7 @@ fn start() {
+                 loop {
+                     // Held back, run_inner lowers it with the owner published.
+                     if !hold
+-                        && prio_mode == PriorityMode::Demand
++                        && prio_mode.on_demand()
+                         && WORKER_SLOTS[slot].is_boosted()
+                         && (!recording.required.load(Acquire) || SUBMITTING.load(Acquire) == 0)
+                     {
+@@ -4205,7 +4277,7 @@ impl Batch {
+         let mut send_us = 0;
+         let threshold = trace_us();
+         let by_size = largest_first();
+-        let demand_boost = priority_mode() == PriorityMode::Demand;
++        let demand_boost = priority_mode().on_demand();
+         let mut inline_us = 0u64;
+         let mut sleep_us = 0u64;
+         let mut inline_lists = 0usize;
+@@ -4243,6 +4315,7 @@ impl Batch {
+             // Drain all remaining incomplete recordings: prefer stealing any
+             // queued item in this batch over sleeping on an in-flight item.
+             let mut check_ready = steal;
++            let mut waiter = Waiter::new(priority_mode());
+             loop {
+                 pending.retain(|r| !r.done());
+                 placed.settle(slots);
+@@ -4304,11 +4377,12 @@ impl Batch {
+                     {
+                         let inner = held(&rec.inner);
+                         if !settled_unlocked(rec, &inner, placer) {
+-                            rec.wait_for_change(inner, true, std::time::Duration::from_millis(2));
++                            rec.wait_for_change(inner, true, waiter.step(std::time::Duration::from_millis(2), patience()));
+                         }
+                     }
+                     continue;
+                 }
++                let most_asleep = waiter.step(std::time::Duration::from_millis(5), patience());
+                 if demand_boost {
+                     for rec in pending.iter() {
+                         boost_owner(rec, false);
+@@ -4336,7 +4410,7 @@ impl Batch {
+                 if !target.done() && !(gap.is_some() && target.cut.load(Acquire)) {
+                     let candidate = tail_boost().map(|tail| (tail, target.owner.load(Acquire)));
+                     let start = (threshold != 0).then(std::time::Instant::now);
+-                    let notified = target.wait_for_change(inner, true, std::time::Duration::from_millis(5));
++                    let notified = target.wait_for_change(inner, true, most_asleep);
+                     if let Some(start) = start {
+                         sleep_us += start.elapsed().as_micros() as u64;
+                         waits += 1;
+@@ -5621,12 +5695,42 @@ mod scheduler_tests {
+         }
+     }
+ 
++    #[test]
++    fn a_patient_waiter_raises_only_after_its_patience() {
++        use std::time::Duration;
++        let mode = PriorityMode::parse(Some("patient"));
++        assert_eq!((mode, mode.peak_priority(), mode.on_demand()), (PriorityMode::Patient, 1, true));
++        assert!(may_raise(PriorityMode::Demand));
++        let most = Duration::from_millis(5);
++        // The other modes keep no time.
++        let mut other = Waiter::new(PriorityMode::Demand);
++        assert_eq!(other.step(most, Duration::ZERO), most);
++        assert!(!other.late);
++        // Patient: at first it sleeps no longer than its patience lasts.
++        let mut waiter = Waiter::new(mode);
++        let long = Duration::from_secs(3600);
++        assert_eq!(waiter.step(most, long), most);
++        assert!(waiter.step(long * 2, long) <= long);
++        assert!(!waiter.late);
++        // That over, translators may be raised until it is gone.
++        assert_eq!(waiter.step(most, Duration::ZERO), most);
++        assert!(waiter.late && may_raise(mode));
++        let with = LATE.load(Acquire);
++        assert_eq!(waiter.step(most, Duration::ZERO), most);
++        assert_eq!(LATE.load(Acquire), with, "counted once");
++        drop(waiter);
++        assert_eq!(LATE.load(Acquire), with - 1);
++    }
++
+     #[test]
+     fn translator_priority_preserves_the_existing_normal_overrides() {
+         for asked in [None, Some("fast"), Some("Normal"), Some(""), Some("demand"), Some("auto")] {
+             assert_eq!(priority_for(asked), 1);
+             assert_eq!(PriorityMode::parse(asked), PriorityMode::Demand);
+         }
++        assert_eq!(PriorityMode::chosen(None, false), PriorityMode::Demand);
++        assert_eq!(PriorityMode::chosen(None, true), PriorityMode::NormalUnthrottled);
++        assert_eq!(PriorityMode::chosen(Some("demand"), true), PriorityMode::Demand, "what is asked for holds");
+         for asked in ["normal", "NORMAL", " normal ", "0", "off", "OFF"] {
+             assert_eq!(priority_for(Some(asked)), 0);
+             assert_eq!(PriorityMode::parse(Some(asked)), PriorityMode::Normal);
+@@ -6711,13 +6815,13 @@ mod scheduler_tests {
+     }
+ 
+     #[test]
+-    fn tail_boost_defaults_on_only_in_demand_mode() {
+-        for mode in [PriorityMode::Normal, PriorityMode::NormalUnthrottled, PriorityMode::AboveNormal, PriorityMode::Demand] {
++    fn tail_boost_defaults_on_only_where_translators_are_raised_on_demand() {
++        for mode in [PriorityMode::Normal, PriorityMode::NormalUnthrottled, PriorityMode::Patient, PriorityMode::AboveNormal, PriorityMode::Demand] {
+             for value in ["0", "off", "false", "no", " NO "] {
+                 assert!(!TailBoost::requested(Some(value), mode));
+             }
+             for value in [None, Some(""), Some("1"), Some(" on "), Some("True"), Some("invalid")] {
+-                assert_eq!(TailBoost::requested(value, mode), mode == PriorityMode::Demand);
++                assert_eq!(TailBoost::requested(value, mode), mode.on_demand());
+             }
+         }
+         let value = std::env::var("LARP_THIN_TAIL_BOOST").ok();

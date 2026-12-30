@@ -296,7 +296,8 @@ unsafe fn read_in_place(dst: *mut u8, src: *const u8, len: usize) -> u32 {
     static CUTOFFS: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
     let (cutoff, compact) = *CUTOFFS.get_or_init(|| {
         let cutoff = sse2_cutoff(std::env::var("LARP_SAFECOPY_SSE2_CUTOFF").ok().as_deref(), std::arch::is_x86_feature_detected!("avx2"));
-        let enabled = std::env::var_os("LARP_SAFECOPY_COMPACT").is_some_and(|v| v == "1");
+        // (VI8: on; with the two below and three storage readers 6 % more pictures in the city, `LAB.md`.)
+        let enabled = std::env::var_os("LARP_SAFECOPY_COMPACT").is_none_or(|v| v != "0");
         (cutoff, if enabled { cutoff.max(512) } else { usize::MAX })
     });
     // SAFETY: caller guarantees a writable destination and an installed VEH.
