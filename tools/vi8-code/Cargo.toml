@@ -1,0 +1,16 @@
+[package]
+name = "vi8-code"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+iced-x86 = { version = "1.22.0", default-features = false, features = ["std", "decoder", "instr_info"] }
+
+[dependencies.windows-sys]
+version = "0.61"
+features = ["Win32_Foundation", "Win32_System_Threading", "Win32_System_Diagnostics_Debug"]
+
+[profile.release]
+debug = false
+
+[workspace]
