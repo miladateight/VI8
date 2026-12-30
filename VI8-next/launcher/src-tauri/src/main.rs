@@ -939,6 +939,12 @@ fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, na
     change_mod(&state, || mods::set_vise_item_enabled(&config, &kind, &name, enabled))
 }
 
+/// VI8: a pack of models and pictures, or all of them without a name.
+#[tauri::command]
+fn toggle_pack(state: State<'_, Launcher>, config: Config, name: Option<String>, enabled: bool) -> Reply<()> {
+    change_mod(&state, || mods::set_pack_enabled(&config, name.as_deref(), enabled))
+}
+
 #[tauri::command]
 fn open_mods_folder(state: State<'_, Launcher>, config: Config, kind: String) -> Reply<()> {
     let dir = {
@@ -1210,6 +1216,7 @@ fn main() {
             open_mods_folder,
             toggle_vise,
             toggle_vise_item,
+            toggle_pack,
             mods::updates::link_mod,
             mods::updates::check_mod_update,
             open_link,

@@ -150,6 +150,19 @@ test('the active headline excludes shadowed duplicates and conflicting native mo
   assert.match(html, /Duplicate name/)
 })
 
+test("packs of models and pictures get a switch each and one for all", () => {
+  const list = fixture()
+  list.vise.packs = [{ name: "real-miami-roads", enabled: true, conflict: false }, { name: "<b>", enabled: false, conflict: true }]
+  const html = renderMods(list, "", false, false)
+  const switches = inputs(html).filter(input => input.includes(encodeURIComponent("\"pack\"")))
+  assert.equal(switches.length, 3)
+  assert.match(html, /<bdi>Real Miami Roads<\/bdi>/)
+  assert.doesNotMatch(html, /<bdi><b>/i)
+  assert.ok(switches[0].includes(" disabled") && !switches[1].includes(" disabled") && switches[2].includes(" disabled"))
+  assert.ok(switches[0].includes(" checked") && !switches[2].includes(" checked"))
+  assert.doesNotMatch(renderMods(fixture(), "", false, false), /Models and textures/)
+})
+
 test('busy state prevents changes but leaves browsing and refresh available', () => {
   const list = fixture()
   const html = renderMods(list, 'other', false, true)

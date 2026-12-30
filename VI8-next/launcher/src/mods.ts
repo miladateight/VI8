@@ -10,6 +10,7 @@ type NativeMod = ModFile & { folder: string; shadowed: boolean; viaViceHook: boo
 type Vise = {
   enabled: boolean; canToggle: boolean; pluginsDir: string; scriptsDir: string
   watch: boolean; plugins: ModFile[]; scripts: ModFile[]
+  packs?: { name: string; enabled: boolean; conflict: boolean }[]
 }
 export interface ModList {
   profiles?: ModProfiles | null
@@ -27,6 +28,7 @@ export type ModChange =
   | { kind: 'native' | 'vise' }
   | { kind: 'file'; path: string }
   | { kind: 'plugin' | 'script'; name: string }
+  | { kind: 'pack'; name: string | null } // VI8: null switches all of them
 
 export function renderMods(list: ModList | undefined, extra: string, nativeOff: boolean, busy: boolean,
   { checks, progress }: { checks?: ModChecks; progress?: string } = {}) {
@@ -90,11 +92,20 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
       entry(file, row(file.name, { kind, name: file.name }, file.enabled, file.conflict ? conflict : inactive ? paused : '', file.conflict)),
     ).join('')
   }
+  // VI8: folders of models and pictures ("real-miami-roads"), with a switch for each and one for all.
+  function packs(found: NonNullable<Vise['packs']>) {
+    if (!found.length) return ''
+    const title = (name: string) => name.replace(/[-_]+/g, ' ').replace(/(^|\s)\p{L}/gu, letter => letter.toUpperCase())
+    return row(t('Models and textures'), { kind: 'pack', name: null }, found.some(pack => pack.enabled), '', found.some(pack => pack.conflict)) +
+      found.map(pack => row(title(pack.name), { kind: 'pack', name: pack.name }, pack.enabled,
+        pack.conflict ? conflict : vise?.enabled ? '' : paused, pack.conflict)).join('')
+  }
   const visePanel = vise ? `
     <section class="mod-group">
       ${row('VISE', { kind: 'vise' }, vise.enabled, vise.canToggle ? '' : t('Check the VISE installation.'), !vise.canToggle)}
       ${group('plugin', vise.pluginsDir, vise.plugins)}
       ${group('script', vise.scriptsDir, vise.scripts)}
+      ${packs(vise.packs ?? [])}
       ${vise.scripts.length ? `<p class="mod-note">${esc(t('Scripts require vise-luau.asi.'))} ${vise.watch ? '' : esc(t('Live reload is off.'))}</p>` : ''}
     </section>` : ''
   const on = list.mods.filter(file => file.enabled && !file.conflict && !file.shadowed).length

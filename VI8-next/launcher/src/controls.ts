@@ -481,6 +481,8 @@ export const keybindGroups: KeybindGroupMeta[] = [
     actions: [
       { key: 'Horn', label: 'Horn', pad: 'LS', description: '' },
       { key: 'Handbrake', label: 'Handbrake', pad: 'Car A', description: 'Car handbrake while driving; Space stays Jump on foot and boats.' },
+      { key: 'SignalLeft', label: 'Turn signal left', pad: 'PC key', description: '' },
+      { key: 'SignalRight', label: 'Turn signal right', pad: 'PC key', description: '' },
       { key: 'AircraftYawLeft', label: 'Aircraft yaw left', pad: 'Air X', description: 'Rudder yaw left while flying planes, helicopters, or blimps (Q by default).' },
       { key: 'AircraftYawRight', label: 'Aircraft yaw right', pad: 'Air B', description: 'Rudder yaw right while flying planes, helicopters, or blimps (E by default).' },
       { key: 'AircraftRollLeft', label: 'Aircraft Roll Left', pad: 'LS Left', description: 'Pilot-only bank left. Bind both roll directions to replace the shared movement axis in flight.' },

@@ -63,7 +63,20 @@ pub struct Vise {
     pub watch: bool,
     pub plugins: Vec<ViseItem>,
     pub scripts: Vec<ViseItem>,
+    pub packs: Vec<Pack>,
 }
+
+/// VI8: a pack of models and pictures: the folders of one name in `mods\stream` and `mods\textures`, which VISE loads.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Pack {
+    pub name: String,
+    pub enabled: bool,
+    pub conflict: bool,
+}
+
+const PACK_DIRS: [&str; 2] = ["stream", "textures"];
+/// Where the packs that are off lie, beside `mods`: VISE reads `mods` with every folder in it.
+const PACKS_OFF: &str = "mods_off";
 
 #[derive(Debug, Serialize)]
 pub struct ViseItem {
@@ -660,9 +673,77 @@ fn vise(config: &Config, warnings: &mut Vec<String>) -> Result<Option<Vise>> {
         watch: settings.watch,
         plugins: read(&settings.plugins, "asi"),
         scripts: read(&settings.scripts, "luau"),
+        packs: packs(dir).unwrap_or_else(|e| {
+            warnings.push(format!("mods: {e:#}"));
+            Vec::new()
+        }),
         plugins_dir: settings.plugins,
         scripts_dir: settings.scripts,
     }))
+}
+
+/// The folders in `dir`. Links and files are no packs.
+fn folder_names(dir: &Path) -> Result<Vec<String>> {
+    if !check_dir(dir)? {
+        return Ok(Vec::new());
+    }
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if safe_name(&name) && matches!(metadata(&entry.path()), Ok(Some(m)) if m.is_dir()) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Every pack folder: its name, which of [`PACK_DIRS`] it is in, and whether it is on.
+fn pack_folders(runner: &Path) -> Result<Vec<(String, &'static str, bool)>> {
+    let mut found = Vec::new();
+    for kind in PACK_DIRS {
+        for (root, on) in [("mods", true), (PACKS_OFF, false)] {
+            let names = folder_names(&runner.join(root).join(kind))?;
+            found.extend(names.into_iter().map(|name| (name, kind, on)));
+        }
+    }
+    Ok(found)
+}
+
+fn packs(runner: &Path) -> Result<Vec<Pack>> {
+    let mut packs = std::collections::BTreeMap::<String, Pack>::new();
+    let mut seen = HashSet::new();
+    for (name, kind, on) in pack_folders(runner)? {
+        let key = name.to_lowercase();
+        let twice = !seen.insert((key.clone(), kind));
+        let pack = packs.entry(key).or_insert(Pack { name, enabled: false, conflict: false });
+        pack.enabled |= on;
+        pack.conflict |= twice;
+    }
+    Ok(packs.into_values().collect())
+}
+
+/// Switches one pack, or all of them without a `name`.
+pub fn set_pack_enabled(config: &Config, name: Option<&str>, enabled: bool) -> Result<()> {
+    let dir = vise_root(config)?.context("VISE is not installed")?;
+    let wanted = |other: &str| name.is_none_or(|name| name.to_lowercase() == other.to_lowercase());
+    ensure!(
+        !packs(dir)?.iter().any(|pack| pack.conflict && wanted(&pack.name)),
+        "Multiple copies of this pack exist"
+    );
+    let moves: Vec<_> = pack_folders(dir)?.into_iter().filter(|(other, _, on)| *on != enabled && wanted(other)).collect();
+    ensure!(!moves.is_empty(), "Mod state changed. Refresh and try again.");
+    let (from, to) = if enabled { (PACKS_OFF, "mods") } else { ("mods", PACKS_OFF) };
+    for (name, kind, _) in moves {
+        let (from, to) = (dir.join(from).join(kind).join(&name), dir.join(to).join(kind));
+        create_dir(&to)?;
+        rename_new(&from, &to.join(&name)).with_context(|| {
+            format!("Moving {} to {}. Close the game and refresh.", from.display(), to.display())
+        })?;
+    }
+    Ok(())
 }
 
 pub fn list(config: &Config) -> ModList {
@@ -896,6 +977,44 @@ mod tests {
             );
             fs::write(self.root.join(PROXY), proxy).unwrap();
         }
+    }
+
+    #[test]
+    fn packs_leave_the_mods_folder_and_come_back_whole() -> Result<()> {
+        let f = Fixture::new();
+        f.install_vise();
+        for file in ["stream/signs/a.zdr", "textures/signs/deep/b.dgtex", "textures/cars/c.dgtex", "stream/README.txt"] {
+            let path = f.root.join("mods").join(file);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, file)?;
+        }
+        let state = || -> Vec<_> {
+            list(&f.config).vise.unwrap().packs.into_iter().map(|p| (p.name, p.enabled, p.conflict)).collect()
+        };
+        let both = |cars, signs| vec![("cars".to_string(), cars, false), ("signs".to_string(), signs, false)];
+        assert_eq!(state(), both(true, true));
+
+        // One name is one pack, in both folders; the others and loose files stay.
+        set_pack_enabled(&f.config, Some("signs"), false)?;
+        assert_eq!(state(), both(true, false));
+        assert!(!f.root.join("mods/stream/signs").exists() && !f.root.join("mods/textures/signs").exists());
+        assert!(f.root.join("mods/stream/README.txt").exists());
+        assert!(set_pack_enabled(&f.config, Some("signs"), false).is_err());
+        assert!(set_pack_enabled(&f.config, Some("../signs"), true).is_err());
+
+        set_pack_enabled(&f.config, None, false)?;
+        assert_eq!(state(), both(false, false));
+        set_pack_enabled(&f.config, None, true)?;
+        assert_eq!(state(), both(true, true));
+        assert_eq!(fs::read(f.root.join("mods/textures/signs/deep/b.dgtex"))?, b"textures/signs/deep/b.dgtex");
+
+        // Installed again while it was off: two copies, and neither is overwritten.
+        set_pack_enabled(&f.config, Some("cars"), false)?;
+        fs::create_dir_all(f.root.join("mods/textures/cars"))?;
+        assert!(state().contains(&("cars".to_string(), true, true)));
+        assert!(set_pack_enabled(&f.config, Some("cars"), false).is_err());
+        assert!(f.root.join("mods_off/textures/cars/c.dgtex").exists());
+        Ok(())
     }
 
     #[test]

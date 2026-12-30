@@ -282,6 +282,8 @@ fn build_for_adapter(
     }
     child
         .env("LARP_GAME_DIR", &paths.game_dir)
+        // VI8: VISE looks for the title's texture pools there; without it a mod's pictures stay away.
+        .env("VISE_GAME_DIR", &paths.game_dir)
         .env("LARP_CACHE_DIR", &paths.cache_dir);
     let shader_replace = crate::pcsetup::resolve_shader_replace_dir(config, root);
     let Some(dir) = shader_replace else {
