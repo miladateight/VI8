@@ -40,6 +40,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindow
 use crate::modules::gameinput::mnk;
 use crate::vehicle::Seat;
 
+mod controls_log;
+
 /// The build these RVAs belong to (preferred base `0x140000000`).
 pub const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
@@ -563,6 +565,8 @@ struct EngineState {
     created: Vec<CreatedMap>,
     /// Whether all KBM source records (`0x1020..`, `0x2200..`) have been pre-registered.
     sources_registered: bool,
+    /// For `VI8_CONTROLS=1`.
+    controls_log: controls_log::Seen,
 }
 
 impl EngineState {
@@ -793,6 +797,9 @@ unsafe extern "C" fn input_update(_regs: *mut Regs) {
             }
             if due_scan {
                 log_new_right_stick_controls(base as u64, &mut st.seen_right_stick_hashes);
+                if controls_log::wanted() {
+                    controls_log::step(base as u64, &mut st.controls_log);
+                }
             }
             if context as u8 != STICK_CONTEXT.swap(context as u8, Ordering::Release) {
                 let matched_hash = matched_ctl.and_then(|ctl| {

@@ -1,11 +1,16 @@
--- VI8: turn signals for keyboard drivers, a script for VISE (put it into the folder "scripts" beside VI8).
--- At the wheel: Q = left, E = right. The same key again switches the light off, the other one changes sides.
--- Set SignalLeft and SignalRight to the same keys in VI8 (Settings, Controls): they then press nothing else in a car.
+-- VI8: lights on the keyboard, a script for VISE (put it into the folder "scripts" beside VI8). At the wheel:
+--   Q = turn signal left, E = right; the same key again switches it off, the other one changes sides
+--   T = high beam on and off
+-- With VI8's own keyboard set SignalLeft and SignalRight to Q and E as well (Settings, Controls): they then press nothing
+-- else in a car. With JF PC Native Controls, which has turn signals of its own, set SIGNALS to false.
 
+local SIGNALS = true
 local LEFT_KEY = "Q"
 local RIGHT_KEY = "E"
+local HIGH_BEAM_KEY = "T"
 
 local side: string? = nil -- "left", "right" or nil for off
+local beam = false
 local car: string? = nil -- the vehicle the lights are on
 
 local function call(name: string, signature: string, ...: any): any
@@ -13,7 +18,7 @@ local function call(name: string, signature: string, ...: any): any
     return if ok then result else nil
 end
 
-local function lights(vehicle: string, on: string?)
+local function signal(vehicle: string, on: string?)
     call("VEHICLE::SET_VEHICLE_INDICATOR_LIGHTS", "h,b,b->", vehicle, true, on == "left")
     call("VEHICLE::SET_VEHICLE_INDICATOR_LIGHTS", "h,b,b->", vehicle, false, on == "right")
 end
@@ -39,18 +44,26 @@ vise.on_tick(function()
     if not vise.native.available() then
         return
     end
-    local left, right = vise.input.just_pressed(LEFT_KEY), vise.input.just_pressed(RIGHT_KEY)
-    if side == nil and not left and not right then
+    local left = SIGNALS and vise.input.just_pressed(LEFT_KEY)
+    local right = SIGNALS and vise.input.just_pressed(RIGHT_KEY)
+    local high = vise.input.just_pressed(HIGH_BEAM_KEY)
+    if side == nil and not beam and not left and not right and not high then
         return
     end
     local vehicle = driven()
-    if side ~= nil and vehicle ~= car then
-        if valid(car) then
-            lights(car :: string, nil)
+    if vehicle ~= car then
+        if (side ~= nil or beam) and valid(car) then
+            if side ~= nil then
+                signal(car :: string, nil)
+            end
+            if beam then
+                call("VEHICLE::SET_VEHICLE_FULLBEAM", "h,b->", car, false)
+            end
         end
         side = nil
+        beam = false
+        car = vehicle
     end
-    car = vehicle
     if vehicle == nil then
         return
     end
@@ -60,8 +73,12 @@ vise.on_tick(function()
         side = if side == "right" then nil else "right"
     end
     if left or right or side ~= nil then
-        lights(vehicle, side)
+        signal(vehicle, side)
+    end
+    if high then
+        beam = not beam
+        call("VEHICLE::SET_VEHICLE_FULLBEAM", "h,b->", vehicle, beam)
     end
 end)
 
-vise.log("vi8_turn_signals: ready (" .. LEFT_KEY .. " left, " .. RIGHT_KEY .. " right)")
+vise.log("vi8_vehicle_lights: ready" .. (if SIGNALS then " (" .. LEFT_KEY .. " / " .. RIGHT_KEY .. " signals, " else " (") .. HIGH_BEAM_KEY .. " high beam)")
