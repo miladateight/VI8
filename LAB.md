@@ -454,3 +454,6 @@ Who writes a 1? The title's fault known since 0.0.18: at the jump to the city it
 Mended at the writer, not at the pages, as other programs' hooks (mods, the benchmark) need those writable: that one call goes to the setter by a check, and a pointer into the code is left out and counted. The setter's other callers are as they were. Not caught in the act: once in 34 jumps, and four more with the fix in, whole.
 A guess that was wrong on the way: that our own guard, which steps over two bytes too, had done it. It asks for another instruction.
 The loader's 60 tests now run with the others (`vi8-build.ps1 -Test`); they had not since VI8 began.
+
+### 0.1.6 before it went out (2026-12-30, 18:46)
+Nine starts and nine jumps to the city with the full build, all whole, nothing out of our own code. One full round beside one of 0.1.5, shown: city 50.2 and 50.4, coast 57.3 and 55.3, Port Gellhorn 58.1 and 57.9, Jason's house 52.8 and 55.3, fast drive 48.8 (0.1.5's round ended before it as Windows' load counters stopped; that of 0.1.6 at its end with the benchmark's own "camera not on route"). One round each: alike, no more than that.
