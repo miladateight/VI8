@@ -53,7 +53,7 @@ if ($Test) {
     $env:CARGO_PROFILE_TEST_DEBUG = '0'
     $env:TMP = $testTmp; $env:TEMP = $testTmp
     $env:PATH = "$drive\Works\Tools\windows\python;$env:PATH" # (One test asks Python.)
-    & $cargo test --locked -p vi8-hle -p vi8-gpu --lib --target $triple -- @TestFilter
+    & $cargo test --locked -p vi8-hle -p vi8-gpu -p vi8-loader --lib --target $triple -- @TestFilter
     exit $LASTEXITCODE
 }
 $clock = [Diagnostics.Stopwatch]::StartNew()

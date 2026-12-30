@@ -356,7 +356,7 @@ pub fn run(
     } else {
         tracing::info!("script guard off: not the title image it knows");
     }
-    if vi8_loader::enable_jump_guard(&hash, image.base()) {
+    if vi8_loader::enable_jump_guard(&hash, image.base(), image.code()) {
         tracing::info!("VI8: jump guard on");
     } else {
         tracing::warn!("VI8: jump guard off");

@@ -8,9 +8,16 @@
 //!
 //! Such a member has no byte to set, so it is stepped over: the title goes on with the next one. Each fault
 //! is checked against the title's live code, the call it came from and its registers. Anything else goes to
-//! the crash report. (A pointer to memory that happens to be there is written through, as ever.)
+//! the crash report.
+//!
+//! The old pointer can be a return address, that is a place in the title's code. On the console that is a fault like
+//! the others; here the code lies in memory that can be written (`large.rs`), and the byte went in: `mov qword [rsi],0`
+//! at title+0x4dd1ba2 became `add edi,eax` and a byte that is no instruction, and three threads ended there at once
+//! (run PxqLS1, 2026-12-30). So the call to the setter goes by [`set_unless_code`], which leaves such a pointer out.
+//! (A pointer to other memory that happens to be there is written through, as ever.)
 
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::ops::Range;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed};
 
 use windows_sys::Win32::Foundation::EXCEPTION_ACCESS_VIOLATION;
 use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, EXCEPTION_RECORD};
@@ -31,28 +38,67 @@ const SET: [u8; 3] = [0x88, 0x11, 0xc3];
 /// The mapped image, or 0 if it is not the known one or the guard is off.
 static GUARDED_BASE: AtomicUsize = AtomicUsize::new(0);
 static SKIPPED: AtomicU64 = AtomicU64::new(0);
+/// Where the call in [`LOAD`] goes, as its last four bytes say it: the setter, or our way to it.
+static CALL_TO: AtomicU32 = AtomicU32::new(u32::from_le_bytes([LOAD[9], LOAD[10], LOAD[11], LOAD[12]]));
+/// The title's code, where the setter is, and how many pointers into the code were left out.
+static CODE_START: AtomicUsize = AtomicUsize::new(0);
+static CODE_LEN: AtomicUsize = AtomicUsize::new(0);
+static SET_AT: AtomicUsize = AtomicUsize::new(0);
+static IN_CODE: AtomicU64 = AtomicU64::new(0);
 
-/// Arms the recovery for the known image. Call before running title code, with the original title hash and
-/// mapped base.
-pub fn enable_jump_guard(hash: &str, base: usize) -> bool {
+/// The setter for this one caller: `rcx` the pointer, `dl` the byte. Changes only `rax` and the flags, which the caller
+/// does not rely on; the setter then sees the caller's own return address, as [`recover`] asks.
+#[unsafe(naked)]
+unsafe extern "system" fn set_unless_code(at: *mut u8, byte: u8) {
+    core::arch::naked_asm!(
+        "mov rax, rcx",
+        "sub rax, [rip + {start}]",
+        "cmp rax, [rip + {len}]",
+        "jb 2f",
+        "jmp [rip + {set}]",
+        "2: lock inc qword ptr [rip + {count}]",
+        "ret",
+        start = sym CODE_START,
+        len = sym CODE_LEN,
+        set = sym SET_AT,
+        count = sym IN_CODE,
+    )
+}
+
+/// Arms the recovery for the known image. Call before running title code, with the original title hash,
+/// mapped base and where in the image its code lies.
+pub fn enable_jump_guard(hash: &str, base: usize, code: Range<usize>) -> bool {
     let on = hash == TITLE_HASH && base != 0 && matches_image(base) && vi8_core::ab!("jump-guard");
+    if on {
+        CODE_START.store(base + code.start, Relaxed);
+        CODE_LEN.store(code.len(), Relaxed);
+        SET_AT.store(base + SET_RVA, Relaxed);
+        // SAFETY: the call whose bytes were just compared; no title code runs yet.
+        match unsafe { crate::callhook::steer_call(base + LOAD_RVA + 8, set_unless_code as *const () as usize) } {
+            Ok(to) => CALL_TO.store(to, Relaxed),
+            Err(error) => tracing::warn!(%error, "VI8: jump guard: pointers into the title's code are not left out"),
+        }
+    }
     GUARDED_BASE.store(if on { base } else { 0 }, Relaxed);
     on
 }
 
 fn matches_image(base: usize) -> bool {
-    base.checked_add(LOAD_RVA).and_then(read) == Some(LOAD) && base.checked_add(SET_RVA).and_then(read) == Some(SET)
+    let mut load = LOAD;
+    load[9..13].copy_from_slice(&CALL_TO.load(Relaxed).to_le_bytes());
+    base.checked_add(LOAD_RVA).and_then(read) == Some(load) && base.checked_add(SET_RVA).and_then(read) == Some(SET)
 }
 
 /// What a normal thread should log, if there is something new: each of the first eight, then each doubling.
 pub fn jump_guard_notice() -> Option<String> {
     static SAID: AtomicU64 = AtomicU64::new(0);
-    let (n, said) = (SKIPPED.load(Relaxed), SAID.load(Relaxed));
+    let in_code = IN_CODE.load(Relaxed);
+    let (n, said) = (SKIPPED.load(Relaxed) + in_code, SAID.load(Relaxed));
     if n <= said || said >= 8 && n < 2 * said {
         return None;
     }
     SAID.store(n, Relaxed);
-    Some(format!("VI8 jump guard: {n} members of the title's pool that were not filled yet stepped over, each a crash before"))
+    Some(format!("VI8 jump guard: {n} members of the title's pool that were not filled yet stepped over, each a crash before ({in_code} pointed into its code)"))
 }
 
 /// For the exception handler: `true` if `ctx` now goes on past the fault. `false` leaves everything as it was.
@@ -110,7 +156,7 @@ mod tests {
         let load = LOAD_RVA - SET_RVA;
         image.bytes_mut()[..SET.len()].copy_from_slice(&SET);
         image.bytes_mut()[load..load + LOAD.len()].copy_from_slice(&LOAD);
-        assert!(!enable_jump_guard("other image", base) && !enable_jump_guard(TITLE_HASH, usize::MAX));
+        assert!(!enable_jump_guard("other image", base, 0..1) && !enable_jump_guard(TITLE_HASH, usize::MAX, 0..1));
 
         // SAFETY: the Windows structs contain integral fields, pointers and byte arrays.
         let (mut ctx, mut fault): (CONTEXT, EXCEPTION_RECORD) = unsafe { std::mem::zeroed() };
@@ -145,14 +191,40 @@ mod tests {
         assert_eq!(at(LOAD_RVA, 0, &mut ctx), None);
         image.bytes_mut()[load] ^= 1;
 
-        assert!(enable_jump_guard(TITLE_HASH, base));
+        let code = SET_RVA..BEHIND_RVA + 6;
+        assert!(enable_jump_guard(TITLE_HASH, base, code.clone()));
         assert_eq!(jump_guard_notice(), None);
+        // The call now goes to ours, and nothing else has changed.
+        let now = &image.bytes_mut()[load..load + LOAD.len()];
+        assert_eq!((&now[..9], &now[13..]), (&LOAD[..9], &LOAD[13..]));
+        let thunk = (base + BEHIND_RVA).wrapping_add_signed(i32::from_le_bytes(now[9..13].try_into().unwrap()) as isize);
+        assert_eq!(read::<6>(thunk), Some([0xff, 0x25, 0, 0, 0, 0]));
+        assert_eq!(word(thunk + 6), Some(set_unless_code as *const () as usize));
         ctx.Rip = (base + SET_RVA) as u64;
         fault.ExceptionAddress = ctx.Rip as *mut _;
         assert!(recover(&fault, &mut ctx));
         assert!(jump_guard_notice().is_some_and(|text| text.contains(" 1 members")));
         assert_eq!(jump_guard_notice(), None);
-        assert!(!enable_jump_guard(TITLE_HASH, 0));
+
+        // A pointer into the code is left out and counted; any other goes on to the setter.
+        extern "system" fn set(at: *mut u8, byte: u8) {
+            // SAFETY: the test's own byte.
+            unsafe { at.write(byte) }
+        }
+        SET_AT.store(set as *const () as usize, Relaxed);
+        let first = image.bytes_mut().as_mut_ptr();
+        let last = first.wrapping_add(code.len() - 1);
+        // SAFETY: bytes of the image and one of ours.
+        let after = |at: *mut u8| unsafe {
+            at.write(0x48);
+            set_unless_code(at, 1);
+            at.read()
+        };
+        assert_eq!([after(first), after(last)], [0x48; 2]);
+        let mut other = 0;
+        assert_eq!(after(&mut other), 1);
+        assert!(jump_guard_notice().is_some_and(|text| text.contains(" 3 members") && text.contains("(2 pointed")));
+        assert!(!enable_jump_guard(TITLE_HASH, 0, 0..1));
         assert!(!recover(&fault, &mut ctx));
     }
 }

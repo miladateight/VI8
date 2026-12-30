@@ -154,6 +154,21 @@ pub unsafe fn redirect_call(site: usize, target: usize, before: Before) -> Resul
     unsafe { write_code(site, &call) }
 }
 
+/// VI8: sends the `call rel32` at `site` straight to `to`, a function of ours anywhere in memory, by a jump near the
+/// title. Nothing is saved: `to` itself has to keep what the title relies on. Returns the call's new displacement.
+///
+/// # Safety
+/// `site` is a `call rel32` of mapped title code that no thread runs yet.
+pub(crate) unsafe fn steer_call(site: usize, to: usize) -> Result<u32> {
+    // `jmp [rip]`, and the address behind it.
+    let mut jump = vec![0xFF, 0x25, 0, 0, 0, 0];
+    jump.extend(to.to_le_bytes());
+    let displacement = rel32(site + 5, place(site, &jump)?)?;
+    // SAFETY: the caller's promise.
+    unsafe { write_code(site + 1, &displacement) }?;
+    Ok(u32::from_le_bytes(displacement))
+}
+
 /// Turns the function entry at `entry`, whose first bytes must be
 /// `prologue` (whole instructions, position independent, at least 5
 /// bytes), into a jump to a thunk that runs `before`, then the prologue,

@@ -310,6 +310,13 @@ impl LoadedImage {
         Ok(Some(original))
     }
 
+    /// VI8: where in the image its code lies: the largest section that can be executed.
+    pub fn code(&self) -> std::ops::Range<usize> {
+        const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+        let code = self.info.sections.iter().filter(|s| s.characteristics & SCN_MEM_EXECUTE != 0).max_by_key(|s| s.virtual_size);
+        code.map_or(0..0, |s| s.rva as usize..s.rva as usize + s.virtual_size as usize)
+    }
+
     fn in_code(&self, rva: u32, len: u32) -> Option<bool> {
         const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
         let end = rva.checked_add(len)?;
