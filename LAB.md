@@ -427,3 +427,20 @@ In the fast drive "even" is worse at everything. Over whole rounds 271 of 275 an
 | raised after 8 ms | 42.4, 42.5 | 27.6, 25.1 | 5, 7 | 42.2, 41.3 | 21.1, 18.8 | 21, 43 |
 
 It trades one for the other all the way: 1 and 3 ms are the fast one within its scatter in the city and no better in the drive, 8 ms is the even one. Taken out; the priority stays as it was in 0.1.4. `LARP_THIN_PRIORITY=normal-unthrottled` still gives the even city to who wants it.
+
+### The even clock could end the title (found and mended on 2026-12-30, in 0.1.4 as published)
+Three of some 174 starts kept from 0.1.4 on closed by themselves (0xC0000409; u2b7MN, IfBIOe, pi6v9b), all while the title was starting, with `min > max` out of `steady.rs`. The clock never lets a tick be shorter than a quarter of the usual one and never runs ahead of the real time; at a very short tick right behind long ones both cannot be had, and `clamp` ends the program when its least is above its most. Loads and hitches bring such ticks, so it could happen in play too. Now the least gives way. A test sends 2000 times 200 ticks from a tenth of a microsecond to 250 ms through it; it failed before with the same message.
+**It went out because the rounds that broke off were not read one by one**: the first of the three was missing from a table of that morning and nobody asked why. A round that is missing is a result.
+
+### 0.1.5 at all six places beside 0.1.4, first build (2026-12-30, 14:18)
+Three rounds each by turns, whole-program builds, frame generation 2x, cap 30, the player's settings; shown pictures a second, slowest 1 %, late ones a minute:
+| Place | 0.1.4 | 0.1.5 | | 1 % low | late |
+|---|---|---|---|---|---|
+| Road, 3 and 3 | 59.9 | 59.9 | the cap | 45.1, 46.2 | 5, 4 |
+| City, 3 and 2 | 46.1 | 49.9 | +8 % | 24.8, 26.0 | 25, 26 |
+| Coast, 3 and 2 | 52.9 | 56.4 | +7 % | 27.6, 28.4 | 31, 36 |
+| Port Gellhorn, 3 and 2 | 54.9 | 57.2 | +4 % | 25.2, 25.3 | 68, 78 |
+| Jason's house, 2 and 2 | 52.4 | 52.7 | alike | 23.6, 25.9 | 68, 44 |
+| Fast drive, 2 and 2 | 43.5 | 47.3 | +9 % | 18.7, 24.3 | 52, 30 |
+
+The third round of 0.1.5 ended at the jump to the city with an illegal instruction inside the title (0xC000001D at +0x4dd1ba4, three of its threads at once): in none of some 160 rounds before, and not again in 19 more jumps with the same build (`build/tmp/jump.sh`). Not explained.

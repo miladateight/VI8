@@ -86,7 +86,11 @@ impl Steady {
         // Far behind (the frame rate fell): the rest is caught up within a few ticks.
         let far = (deviation.abs() - self.step * 0.75).max(0.0).copysign(deviation);
         let next = expected + (deviation - far) * FOLLOW + far * 0.5;
-        self.given = (next as i64).clamp(self.given + (self.step * 0.25) as i64, real.max(self.given));
+        // Never ahead, and no smaller step than this but where less time has passed: `clamp` ends the program if the least
+        // is above the most, as it is at a short tick behind long ones.
+        let most = real.max(self.given);
+        let least = (self.given + (self.step * 0.25) as i64).min(most);
+        self.given = (next as i64).clamp(least, most);
         self.given
     }
 }
@@ -272,6 +276,33 @@ mod tests {
             assert!((mean - interval).abs() < 0.2, "{mean}");
             assert!(late.iter().all(|s| (s - interval).abs() < 4.0), "{late:?}");
             assert!(behind[60..].iter().all(|b| *b < interval), "{behind:?}");
+        }
+    }
+
+    /// Loads and hitches bring ticks of every length one after the other, a very short one behind long ones among them.
+    #[test]
+    fn no_order_of_ticks_stops_it_or_turns_it_back() {
+        // (A short tick right behind long ones: the smallest step it would like to take is longer than the time that passed.)
+        let mut clock = Steady::NEW;
+        let mut real = MS * 1000;
+        for took in [150, 150, 150, 150, 1, 1, 1, 180, 1] {
+            real += took * MS;
+            assert!(clock.next(real, FREQUENCY_10M) <= real);
+        }
+        let mut random = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..2_000 {
+            let (mut clock, mut real, mut last) = (Steady::NEW, MS * 1000, 0);
+            for _ in 0..200 {
+                random ^= random << 13;
+                random ^= random >> 7;
+                random ^= random << 17;
+                // From a tenth of a microsecond to 250 ms, short ones as often as long ones.
+                real += 1 + (10f64.powf((random >> 40) as f64 / (1u64 << 24) as f64 * 6.4)) as i64;
+                let given = clock.next(real, FREQUENCY_10M);
+                assert!(given <= real, "never ahead");
+                assert!(given > last, "each tick takes some time");
+                last = given;
+            }
         }
     }
 
