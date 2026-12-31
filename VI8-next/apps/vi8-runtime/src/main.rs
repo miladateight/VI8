@@ -524,6 +524,8 @@ fn main() -> Result<()> {
                 run::remember_window(&exe);
                 mods::start_ultrawide(exe.parent());
                 mods::load_mods();
+                // A mod's handler would see each of the console's own instructions otherwise.
+                vi8_loader::answer_console_first();
             }
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }

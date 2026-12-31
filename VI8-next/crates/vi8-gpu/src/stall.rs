@@ -22,6 +22,8 @@ mod freeze;
 pub use freeze::{disk_read, settings_applied};
 #[cfg(feature = "diagnostics")]
 pub mod ticks;
+#[cfg(windows)]
+mod unstick;
 
 /// What a thread is doing, as noted in its slot.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -320,6 +322,8 @@ impl PlannedSince {
 /// Starts the thread that watches for stalls, once.
 pub(crate) fn start() {
     static ONCE: std::sync::Once = std::sync::Once::new();
+    #[cfg(windows)]
+    unstick::start();
     if after_s() == 0 {
         return;
     }

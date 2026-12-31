@@ -517,6 +517,21 @@ fn sse4a(code: &[u8], xmm: &mut [M128A; 16]) -> Option<usize> {
     Some(len)
 }
 
+/// Does the work of an instruction the console's processor has and this one
+/// lacks, for `crate::console_first`: -1 when it did, 0 when it is none.
+///
+/// # Safety
+/// `info` is an illegal instruction's exception, being dispatched.
+pub(crate) unsafe fn answer_console(info: *mut EXCEPTION_POINTERS) -> i32 {
+    if heap_report::reporting_on_this_thread() {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    // SAFETY: forwarded from the caller.
+    let r = unsafe { crate::console_insn::emulate(&mut *(*info).ContextRecord) };
+    // SAFETY: as above.
+    if r == 0 && unsafe { emulate_amd_only(info) } { -1 } else { r }
+}
+
 pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
     // A fault inside the heap-corruption report (its unwind reading a
     // damaged frame) must not enter recovery, emulation or another report.

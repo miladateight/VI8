@@ -22,6 +22,7 @@
 //!    on, pass every thread start and end on to the attached images.
 
 pub mod callhook;
+mod console_first;
 mod console_insn;
 mod crash;
 mod frame_batch_take;
@@ -50,6 +51,7 @@ pub use crash::{
     card_wait_from, locate, log_crash, log_crashes_to, note_title_output, print_crash, report_crashes, report_unhandled,
     report_unhandled_crashes, save_crash, PsoContext, PsoPhase, PsoKind, PsoStage, with_pso_context,
 };
+pub use console_first::answer_console_first;
 pub use frame_batch_take::enable_frame_batch_take;
 pub use parachute_guard::enable_parachute_guard;
 pub use jump_guard::{enable_jump_guard, jump_guard_notice};
