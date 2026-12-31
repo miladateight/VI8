@@ -19,9 +19,10 @@ import {
   mouseButtonToToken,
   refreshBindings,
 } from './pages/keybinds'
+import { refreshKeyboard } from './pages/keyboard'
 import { appendLogs, refreshLogs, setAutoScroll, showProcessResult } from './pages/logs'
 import { cancelRemapCapture, resetRemapAction, startRemapCapture } from './pages/remap'
-import { changeMods, refreshMods, setMod } from './pages/mods'
+import { changeMods, keepModsCurrent, refreshMods, setMod } from './pages/mods'
 import {
   ingestLogMetrics,
   resetLiveMetrics,
@@ -670,11 +671,15 @@ async function main(): Promise<void> {
   void refreshReady()
   const settings = refreshSettings()
   void refreshBindings()
+  void refreshKeyboard()
   const runtimes = state.config.paths.larpExe ? refreshRuntimes(false) : undefined
   drawUpdateUi()
   if (state.boot.platform?.updateMode !== 'manual') window.setTimeout(() => {
     void checkForUpdates(false)
   }, 1200)
+
+  // VI8: new versions of the mods, once the page stands.
+  window.setTimeout(() => { void keepModsCurrent() }, 4000)
 
   // Keep the Play checklist visible while recommendations load in the background.
   void refreshSetup()

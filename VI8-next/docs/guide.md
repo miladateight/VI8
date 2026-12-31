@@ -112,7 +112,11 @@ To play with saves from LarpCity or another VI8 folder, open **Saves**. **Use th
 
 ### Mods
 
-Open **Mods → Folders** in the launcher and select **Open folder**. Copy trusted `.dll` or `.asi` files directly into the `mods` folder beside `vi8-runtime.exe`. Return to the launcher to refresh the list. Mods can access your files and run code on your PC.
+On the page **Mods** each mod has a card with one switch for everything it consists of. **Add a mod (ZIP)** takes the archive as its maker gives it, or drop it on the page: files from its folders `mods`, `plugins` and `scripts` go where they belong, installers in it are not run. Mods can access your files and run code on your PC; add only those you trust.
+
+VI8 knows some mods by name (`launcher/src-tauri/src/mods/library.rs`) and asks GitHub for their newest stable release. An update has to come from the maker's own release and to have the SHA-256 GitHub gives for it. Files of settings are not replaced, a mod that is off stays off, and every replaced file goes to `mods_backup`, from where **Back to …** brings it back. Downloads lie in `mods_downloads` until they are whole; they wait while the game runs and go on where they broke off. **Keep mods up to date** does all of this by itself when the launcher starts; it is off until you switch it on.
+
+**All files and folders** at the end of the page has the single files, the extra folder and addresses for files VI8 does not know. There **Open mods folder** opens the folder beside `vi8-runtime.exe` for copying files by hand.
 
 Use **Mods → New profile** to start with all switches off. Enable the mods you want and their loaders. Luau scripts need both VISE and the `vise-luau.asi` plugin. Select a profile to restore its native mods, VISE loader, plugins and scripts. Changes save automatically. A new file added to an existing mod folder starts in the active profile. Enable it in other profiles as needed. A newly selected folder or newly installed loader keeps its live switches until you save a selection for it. The folders and mod data are shared. Local selections stay in `mod-profiles.json` when an older launcher saves its settings. After an interrupted switch, use **Restore mod profile** before switching again. Deleting a profile returns to **Default** and keeps the files.
 
@@ -133,6 +137,10 @@ For native display sizing and custom FOV or HUD settings, set **Resolution** to 
 On Series X at **3440x1440** or **2560x1080** with default HUD scale, you can try `LARP_UW_MAP=plane` for blocky HDR text or oversized pause-map markers. It draws the interface into a separate buffer at the HUD layout size. Leave `hud_scale` blank. Remove the variable and restart to return to the standard layout.
 
 ### Mouse and keyboard
+
+**PC keys** are on from 0.1.8 on: the page **Keyboard** in the launcher shows and changes them, also while the game runs. They are a module of their own, `keyboard\vi8-keyboard.dll`, made from [JF PC Native Controls](https://git.gtahub.st/jfmmm/jf-pc-native-controls); its files `native-bindings.ini` (keys), `bindings.ini` (mouse) and `native-input.ini` (options, `Log = 1` for a log) lie beside it. The keys go into the title's own keyboard controls, no controller is played. `VI8_KEYBOARD=0` starts without it, and benchmark rounds do so by themselves. A copy of that mod in `mods` is left out.
+
+What follows is about the **classic keys**, which press the buttons of a controller. Choose them on the same page.
 
 Use **F10 → Controls** for aim sensitivity, driving, **Extra PC keys** and **Button icons**. Open **F10 → Key bindings** to remap an action. Select its key, then press a new key or mouse button. Esc cancels and Delete clears the binding.
 

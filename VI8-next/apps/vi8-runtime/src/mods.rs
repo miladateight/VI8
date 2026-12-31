@@ -223,9 +223,48 @@ fn requested_resolution() -> Option<(u32, u32)> {
     vi8_game::settings::output_choice(&std::env::var("LARP_RESOLUTION").ok()?)
 }
 
-/// Loads the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
+/// The keyboard as a mod, which VI8 has built in ([`load_keyboard`]): both would press every key twice.
+const KEYBOARD_MOD: &str = "native_input.dll";
+
+/// Whether the built-in keyboard and mouse goes in: `VI8_KEYBOARD` (0 or 1), else not in a benchmark round (its mods folder
+/// is the only one), else `Enabled` in `keyboard\\native-input.ini`, which the launcher writes. On without that line.
+fn keyboard_wanted(asked: Option<&str>, bench: bool, options: &str) -> bool {
+    match asked.map(str::trim) {
+        Some("0") => false,
+        Some("1") => true,
+        _ if bench => false,
+        _ => !options
+            .lines()
+            .filter_map(|l| l.split(['#', ';']).next()?.split_once('='))
+            .any(|(name, value)| name.trim().eq_ignore_ascii_case("Enabled") && matches!(value.trim(), "0" | "off" | "false" | "no")),
+    }
+}
+
+/// VI8: PC keys and mouse, `keyboard\\vi8-keyboard.dll` beside the core. Not a mod: it stays with `LARP_NO_MODS=1`.
+fn load_keyboard() -> bool {
+    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("keyboard"))) else { return false };
+    let dll = dir.join("vi8-keyboard.dll");
+    let bench = std::env::var("LARP_MODS_DIR_ONLY").is_ok_and(|v| v.trim() == "1");
+    let options = std::fs::read_to_string(dir.join("native-input.ini")).unwrap_or_default();
+    if !dll.is_file() || !keyboard_wanted(std::env::var("VI8_KEYBOARD").ok().as_deref(), bench, &options) {
+        return false;
+    }
+    match load_library(&dll) {
+        Ok(()) => {
+            tracing::info!("VI8 keyboard: PC keys and mouse on");
+            true
+        }
+        Err(code) => {
+            tracing::warn!(error = code, "VI8 keyboard: did not load, the classic keys are used");
+            false
+        }
+    }
+}
+
+/// Loads the built-in keyboard, then the `.dll` and `.asi` mods ([`mod_dirs`], [`load_folders`]), unless
 /// `LARP_NO_MODS=1`.
 pub fn load_mods() {
+    let keyboard = load_keyboard();
     if std::env::var("LARP_NO_MODS").is_ok_and(|v| v.trim() == "1") {
         tracing::info!("mods: off (LARP_NO_MODS=1)");
         return;
@@ -238,6 +277,13 @@ pub fn load_mods() {
                 .flatten()
                 .map(|e| e.path())
                 .filter(|p| p.is_file() && (has_ext(p, "dll") || has_ext(p, "asi")))
+                .filter(|p| {
+                    let twice = keyboard && p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(KEYBOARD_MOD));
+                    if twice {
+                        tracing::info!(path = %p.display(), "mod left out: VI8 has this keyboard built in");
+                    }
+                    !twice
+                })
                 .collect()
         })
         .collect();
@@ -263,7 +309,7 @@ pub fn load_mods() {
 
 #[cfg(test)]
 mod tests {
-    use super::{ModEvent, load_folders, mod_dirs_from};
+    use super::{ModEvent, keyboard_wanted, load_folders, mod_dirs_from};
     use std::path::PathBuf;
 
     #[test]
@@ -297,6 +343,14 @@ mod tests {
             assert_eq!(mod_dirs_from(dir, true, Some("mods".into())), [PathBuf::from("mods")]);
         }
         assert!(mod_dirs_from(None, true, None).is_empty());
+    }
+
+    #[test]
+    fn the_built_in_keyboard_is_on_unless_switched_off_or_in_a_round() {
+        assert!(keyboard_wanted(None, false, "") && keyboard_wanted(None, false, "# Enabled = 0\nMenuKey = F3"));
+        assert!(!keyboard_wanted(None, false, "MenuKey = F3\r\nenabled = 0 # classic\r\n"));
+        assert!(!keyboard_wanted(None, true, "Enabled = 1") && keyboard_wanted(Some("1"), true, "Enabled = 0"));
+        assert!(!keyboard_wanted(Some("0"), false, "Enabled = 1"));
     }
 
     fn run(folders: Vec<Vec<&str>>, fail: &[&str]) -> Vec<ModEvent> {

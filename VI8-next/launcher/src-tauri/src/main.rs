@@ -11,6 +11,7 @@ mod first_run;
 mod hardware;
 mod instance;
 mod memory;
+mod keyboard;
 mod mods;
 mod own_update;
 mod pc;
@@ -939,6 +940,30 @@ fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, na
     change_mod(&state, || mods::set_vise_item_enabled(&config, &kind, &name, enabled))
 }
 
+/// VI8: the built-in PC keys and mouse.
+#[tauri::command]
+fn load_keyboard(config: Config) -> Reply<keyboard::Keyboard> {
+    reply(keyboard::load(&config))
+}
+
+#[tauri::command]
+fn save_keyboard(
+    state: State<'_, Launcher>,
+    config: Config,
+    file: keyboard::File,
+    changes: std::collections::BTreeMap<String, String>,
+) -> Reply<keyboard::Keyboard> {
+    // The module reads its keys while the game runs, so they may change then too.
+    let _settings = settings_write(&state.settings_io)?;
+    reply(keyboard::save(&config, file, &changes))
+}
+
+#[tauri::command]
+fn reset_keyboard(state: State<'_, Launcher>, config: Config) -> Reply<keyboard::Keyboard> {
+    let _settings = settings_write(&state.settings_io)?;
+    reply(keyboard::reset(&config))
+}
+
 /// VI8: a pack of models and pictures, or all of them without a name.
 #[tauri::command]
 fn toggle_pack(state: State<'_, Launcher>, config: Config, name: Option<String>, enabled: bool) -> Reply<()> {
@@ -1212,11 +1237,23 @@ fn main() {
             list_mod_profiles,
             edit_mod_profile,
             check_mods_dir,
+            load_keyboard,
+            save_keyboard,
+            reset_keyboard,
             toggle_mod,
             open_mods_folder,
             toggle_vise,
             toggle_vise_item,
             toggle_pack,
+            mods::library::mod_library,
+            mods::library::check_mods,
+            mods::library::download_mod,
+            mods::library::update_mod,
+            mods::library::install_mod_file,
+            mods::library::restore_mod,
+            mods::library::switch_mod,
+            mods::library::set_mod_auto_update,
+            mods::library::open_mod_page,
             mods::updates::link_mod,
             mods::updates::check_mod_update,
             open_link,

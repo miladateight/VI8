@@ -110,6 +110,8 @@ class LauncherState {
   lastSaveFailure: { error: unknown } | undefined
   capturedButton: number | null = null
   capturingBind: { action: string; index: number | null } | null = null
+  /** VI8: the built-in PC keys are in, so the classic ones have no effect. */
+  pcKeys = false
   /** The controller button row waiting for the button it is to press. */
   capturingRemap: string | null = null
   lookKeysOpen = false

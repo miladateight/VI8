@@ -12,6 +12,7 @@ import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback
 import { setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
+import { keyboardPage, refreshKeyboard, stopCapture } from './pages/keyboard'
 import { resetPlaytime } from './pages/settings-launcher-rows'
 import { resetRemap } from './pages/remap'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
@@ -76,6 +77,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
+  Keyboard: { label: 'Keyboard', icon: icons.keyboard, page: keyboardPage },
   Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
@@ -156,6 +158,8 @@ function getTopbarSubtitle(): string {
       }
       return state.settingsTab === 'advanced' && !state.search && !state.changedOnly
         ? t('For troubleshooting and testing. The defaults are best for most players.') : ''
+    case 'Keyboard':
+      return t('Keys and mouse. A change is there at once, also while the game runs.')
     case 'Mods':
       return t('Changes apply the next time you play.')
     case 'Benchmark':
@@ -418,7 +422,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
+const primary: Tab[] = ['Settings', 'Keyboard', 'Mods', 'Saves', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
   get System() {
     return state.boot?.platform.actions.includes('benchmark')
@@ -501,7 +505,7 @@ function updateHints(): void {
 
 export function navigate(event: KeyboardEvent): boolean {
   if (event.isComposing || event.altKey || state.editingProfile) return false
-  if (event.ctrlKey && /^[1-4]$/.test(event.key)) {
+  if (event.ctrlKey && /^[1-5]$/.test(event.key)) {
     selectTab(primary[Number(event.key) - 1], true)
   } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && /^[qe]$/i.test(event.key) &&
       !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, :is([contenteditable], :popover-open)')) {
@@ -630,6 +634,7 @@ function normalizeTab(value: string): Tab {
     case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
     case 'Play':
     case 'Settings':
+    case 'Keyboard':
     case 'Saves':
     case 'Mods':
     case 'System':
@@ -647,6 +652,7 @@ function selectTab(destination: string, focus = false): void {
   if (state.tab !== next || sub !== state.subTab) {
     state.subTab = sub
     state.tab = next
+    stopCapture()
     if (state.tab === 'Mods') state.mods = undefined
     if (state.notice && !state.notice.error) setNotice()
     renderPane()
@@ -660,6 +666,7 @@ function selectTab(destination: string, focus = false): void {
     }
     if (state.tab === 'Saves') void refreshSaveSources()
     if (state.tab === 'Mods') void refreshMods()
+    if (state.tab === 'Keyboard') void refreshKeyboard()
   }
   if (focus) el('tab-' + primaryTab())?.focus()
   if (destination === 'Runtimes' && focus) el('runtime-section')?.scrollIntoView({ block: 'start' })
@@ -746,6 +753,12 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'mods-new':
     case 'mods-rename':
     case 'mods-delete':
+    case 'mods-library-check':
+    case 'mods-update':
+    case 'mods-update-all':
+    case 'mods-back':
+    case 'mods-page':
+    case 'mods-add':
     case 'mods-restore':
       await runModAction(name, triggerBtn)
       break
@@ -1042,7 +1055,7 @@ function mountShell(): void {
           <span class="slab"></span>
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
             aria-selected="${id === primaryTab()}">${tx(id)}
-            ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
+            ${id === 'System' || id === 'Mods' ? `<span class="badge" id="nav-badge-${id.toLowerCase()}" aria-hidden="true" hidden></span>` : ''}
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>

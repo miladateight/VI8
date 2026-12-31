@@ -945,7 +945,7 @@ test('startup recovery renders localized notices and opens only the relevant des
   }
   const state = {
     primaryTab: () => state.tab, subTabs: {}, navigate: () => false,
-    Element, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, updateSystemBadge() {},
+    Element, stopCapture() {}, capturedButton: null, drawSettingsTabContent() {}, settingsTab: "keybinds", async refreshPcChecks() {}, updateSystemBadge() {},
     app: { addEventListener(type, handler) { handlers[type] = handler } },
     document: {
       querySelector() {}, addEventListener(type, handler) { capture[type] = handler },

@@ -21,6 +21,8 @@
 
 <p align="center"><img src="art/launcher.jpg" alt="VI8" width="92%"></p>
 
+<p align="center"><img src="art/keyboard.jpg" alt="" width="46%"> &nbsp; <img src="art/mods.jpg" alt="" width="46%"></p>
+
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
 <a id="what"></a>
@@ -36,6 +38,8 @@
 | 🧠 **Puts spare memory to work** | With 32 GB the title's code and heaps lie in large pages, which spares the processor |
 | 🛟 **Survives a known crash** | The title's crash at a jump to another area is caught, and the game goes on |
 | 🖼️ **Modern upscaling** | DLSS, FSR and XeSS, at native resolution where the card has room |
+| ⌨️ **Keys as on the PC** | Every action has a key of its own, shown on a picture of the keyboard and changed with one click |
+| 🧩 **Mods in order** | One switch for each mod, updates from its maker's own page, and a way back |
 | 🔄 **Keeps itself up to date** | Finds new versions, checks their sum, installs them on one click and opens again |
 | 🎛️ **A launcher you will like** | Every setting explained, profiles, mods, saves and health checks, in 15 languages |
 

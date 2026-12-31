@@ -29,9 +29,11 @@ export type ModChange =
   | { kind: 'file'; path: string }
   | { kind: 'plugin' | 'script'; name: string }
   | { kind: 'pack'; name: string | null } // VI8: null switches all of them
+  | { kind: 'card'; name: string } // VI8: everything a mod consists of
+  | { kind: 'auto' } // VI8: new versions go in by themselves
 
 export function renderMods(list: ModList | undefined, extra: string, nativeOff: boolean, busy: boolean,
-  { checks, progress }: { checks?: ModChecks; progress?: string } = {}) {
+  { checks, progress, library }: { checks?: ModChecks; progress?: string; library?: string } = {}) {
   const refresh = `<button type="button" class="btn" id="mods-refresh" data-action="mods-refresh">${icons.refresh}${esc(t('Refresh'))}</button>`
   if (!list) return refresh
   const openButton = (kind: string, label: string, style = '') =>
@@ -109,8 +111,12 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
       ${vise.scripts.length ? `<p class="mod-note">${esc(t('Scripts require vise-luau.asi.'))} ${vise.watch ? '' : esc(t('Live reload is off.'))}</p>` : ''}
     </section>` : ''
   const on = list.mods.filter(file => file.enabled && !file.conflict && !file.shadowed).length
+  // VI8: the cards come first; every file, folder and address of one's own is below them, folded.
+  const files = library === undefined ? ['', ''] : [`<details class="mod-files" id="mod-files"><summary>${esc(t('All files and folders'))}</summary>`, '</details>']
   return `<div class="mods-page">
     ${profileBar(list.profiles, busy)}
+    ${library ?? ''}
+    ${files[0]}
     <div class="page-head">
       <p>${esc(!list.mods.length ? t('No native mods found.') : disabled ? t('Mods are off') : t('{0} of {1} mods are on', on, list.mods.length))}</p>
       ${row(t('Native mods'), { kind: 'native' }, !disabled, list.noMods ? 'LARP_NO_MODS=1' : '', list.noMods)}
@@ -148,6 +154,7 @@ export function renderMods(list: ModList | undefined, extra: string, nativeOff: 
         <p>${esc(t('Only add mods you trust. Copy .dll or .asi files directly into the mods folder.'))}</p>
       </details>
     </aside></div>
+    ${files[1]}
   </div>`
 }
 

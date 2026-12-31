@@ -426,12 +426,18 @@ function renderKeybindsTab(bindingsOnly = true): string {
     })
     .join('')
 
-  const disabledNotice = b.enabled === false
+  const disabledNotice = state.pcKeys
+    ? `<div class="experimental-warning" role="note"><strong>${tx('PC keys are on.')}</strong> ${tx('These classic keys have no effect then.')}
+        <button type="button" class="btn sm" data-tab="Keyboard">${tx('Keyboard')}</button></div>`
+    : b.enabled === false
     ? `<div class="experimental-warning" role="note">
         <strong>${tx('Keyboard and mouse')}</strong>
         ${tx('Native input')} · ${tx('Off')} (<bdi dir="ltr">bindings.ini · Enabled = 0</bdi>)
       </div>`
     : ''
+  // VI8: with the PC keys in, their page has all of this; here stays what belongs to the controller.
+  if (!bindingsOnly && state.pcKeys) return `<div class="key-classic"><p><b>${tx('PC keys are on.')}</b> ${tx('The keyboard and the mouse have a page of their own.')}</p>
+    <button type="button" class="btn" data-tab="Keyboard">${icons.keyboard}<span>${tx('Keyboard')}</span></button></div>`
   if (bindingsOnly) return `${disabledNotice}
     <div class="kb-toolbar">
       <div class="kb-toolbar-meta">

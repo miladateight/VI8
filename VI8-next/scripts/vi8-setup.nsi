@@ -109,7 +109,7 @@ Section "Install" SecInstall
   ${EndIf}
 
   ; Copy only the release payload; never delete user-downloaded runtimes
-  ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini) on upgrade.
+  ; (dlss, fsr, streamline, D3D12, xess, mfg, mods, bindings.ini, the keys in keyboard) on upgrade.
   File /r "${PAYLOAD}\*.*"
 
   ${If} $Update = 1
@@ -166,6 +166,7 @@ Section "Uninstall"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\shader-replace"
   RMDir "$INSTDIR\scripts"
+  RMDir "$INSTDIR\keyboard"
   RMDir "$INSTDIR\licenses"
   RMDir "$INSTDIR"
 

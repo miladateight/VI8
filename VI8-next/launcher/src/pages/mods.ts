@@ -3,11 +3,14 @@ import { esc } from '../ui'
 import type { ModChecks, ModSource, ModUpdate } from '../mods'
 import { setNotice } from '../feedback'
 import { renderMods, type ModChange, type ModList } from '../mods'
+import { progressText, renderLibrary, waiting, type Progress, type Shelf } from '../mod-library'
 import { saveConfig } from '../persistence'
 import { el, profileEditBlocked, tx } from '../render'
 import { state } from '../state'
 import { type Page, views } from '../views'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { open } from '@tauri-apps/plugin-dialog'
 import { confirmAction } from '../confirm'
 import { flushPendingWrites } from '../flush'
@@ -24,13 +27,16 @@ async function refreshMods(): Promise<void> {
   const root = state.config.paths.larpExe
   const extra = state.config.paths.modsDir
   try {
-    const [next, profiles] = await Promise.all([
+    const [next, profiles, cards] = await Promise.all([
       invoke<ModList>('list_mods', { config: state.config }),
       invoke<ModProfiles>('list_mod_profiles').catch(() => null),
+      invoke<Shelf>('mod_library', { config: state.config }).catch(() => undefined),
     ])
     next.profiles = profiles
     if (id !== state.modsRequest || root !== state.config.paths.larpExe || extra !== state.config.paths.modsDir) return
     state.mods = next
+    shelf = cards
+    updateModsBadge()
     if (state.tab === 'Mods') views.renderPane()
   } catch (error) {
     if (id === state.modsRequest && state.tab === 'Mods') setNotice(error, true)
@@ -79,6 +85,12 @@ async function setMod(change: ModChange, enabled: boolean): Promise<void> {
       break
     case 'pack':
       await invoke('toggle_pack', { config: state.config, name: change.name, enabled })
+      break
+    case 'card':
+      await invoke('switch_mod', { config: state.config, id: change.name, enabled })
+      break
+    case 'auto':
+      await invoke('set_mod_auto_update', { enabled })
   }
 }
 
@@ -161,8 +173,118 @@ async function chooseModFolder(clear: boolean): Promise<void> {
 const checks: ModChecks = new Map()
 let progress = ''
 
+let shelf: Shelf | undefined
+/** The download that goes on in the background, and the mods that get their new version. */
+let fetching = ''
+const queue = new Set<string>()
+let working = false
+
+/** How many mods have a newer version, on the tab itself. */
+function updateModsBadge(): void {
+  const badge = el('nav-badge-mods')
+  const count = waiting(shelf).filter(card => card.enabled).length
+  if (!badge) return
+  badge.hidden = !count
+  badge.textContent = String(count)
+  const tab = el('tab-Mods')
+  if (count) tab?.setAttribute('aria-description', t('{0} updates for mods', count))
+  else tab?.removeAttribute('aria-description')
+}
+
+function showProgress(payload: Progress): void {
+  if (payload.stage === 'download') fetching = progressText(payload)
+  else progress = progressText(payload)
+  const line = document.querySelector('#mods-progress')
+  if (line) line.textContent = progress || fetching
+  else if (state.tab === 'Mods') views.renderPane()
+}
+
+/** Until the game has ended and nothing else of the launcher is at work. */
+async function idle(): Promise<void> {
+  while (modsLocked()) await new Promise(resolve => window.setTimeout(resolve, 1000))
+}
+
+/**
+ * Fetches and puts in the newest version of each, one after the other. The download runs beside everything else and
+ * waits while the game runs; only putting the files in holds the page. One that fails keeps no other from its update.
+ */
+async function updateMods(ids: string[]): Promise<void> {
+  for (const id of ids) queue.add(id)
+  if (state.tab === 'Mods') views.renderPane()
+  if (working) return
+  working = true
+  const done: string[] = []
+  const failed: string[] = []
+  try {
+    for (const id of queue) {
+      const name = shelf?.cards.find(card => card.id === id)?.name ?? id
+      try {
+        for (let fetched = false; !fetched;) {
+          await idle()
+          fetched = await invoke('download_mod', { config: state.config, id }).then(() => true, error => {
+            if (error === 'The game is running.') return false
+            throw error
+          })
+        }
+        fetching = ''
+        await idle()
+        let problem: unknown
+        await changeMods(async () => {
+          try { done.push(`${name} ${await invoke<string>('update_mod', { config: state.config, id })}`) }
+          catch (error) { problem = error }
+        }, t('Installing {0}…', name))
+        if (problem) throw problem
+      } catch (error) {
+        failed.push(`${name}: ${t(String(error))}`)
+      }
+      fetching = ''
+      queue.delete(id)
+    }
+  } finally {
+    working = false
+    queue.clear()
+    if (state.tab === 'Mods') views.renderPane()
+  }
+  if (failed.length) setNotice([t('Not updated: {0}', failed.join('\n')), done.length ? t('Updated: {0}', done.join(', ')) : ''].filter(Boolean).join('\n'), true)
+  else if (done.length) setNotice(t('Updated: {0}', done.join(', ')))
+}
+
+async function addMods(paths: string[]): Promise<void> {
+  await changeMods(async () => {
+    const names: string[] = []
+    for (const path of paths) names.push(await invoke<string>('install_mod_file', { config: state.config, path }))
+    if (names.length) setNotice(t('Installed: {0}', names.join(', ')))
+  }, t('Installing…'))
+}
+
+async function goBack(id: string): Promise<void> {
+  const card = shelf?.cards.find(card => card.id === id)
+  if (!card || modsLocked()) return
+  if (await confirmAction(t('Back to {0}', card.before), tx('{0} goes back to the version it had before its last update.', card.name), t('Back to {0}', card.before))) {
+    await changeMods(async () => { await invoke('restore_mod', { config: state.config, id }) })
+  }
+}
+
+/** At the start: asks for new versions, and puts them in when the player wants that. Never beside a running game. */
+async function keepModsCurrent(): Promise<void> {
+  void listen<Progress>('mod-progress', ({ payload }) => showProgress(payload))
+  void getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (payload.type === 'drop' && state.tab === 'Mods' && !modsLocked()) void addMods(payload.paths.filter(path => /[.](zip|dll)$/i.test(path)))
+  })
+  try { shelf = await invoke<Shelf>('check_mods', { config: state.config, force: false }) }
+  catch { return }
+  updateModsBadge()
+  const ids = waiting(shelf).filter(card => card.enabled).map(card => card.id)
+  if (shelf.auto && ids.length && !state.firstRunPending) void updateMods(ids)
+  else if (state.tab === 'Mods') views.renderPane()
+}
+
 function renderModsPage(): string {
-  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, modsLocked(), { checks, progress })
+  const busy = modsLocked()
+  const library = state.mods && shelf
+    ? renderLibrary(state.mods, shelf, { busy, nativeOff: state.config.launch.disableNativeMods, progress: progress || fetching, queue })
+    : undefined
+  return renderMods(state.mods, state.config.paths.modsDir, state.config.launch.disableNativeMods, busy, { checks, progress, library })
 }
 
 function repositoryDialog(path: string, source?: ModSource | null): Promise<{ repo: string | null; version: string } | undefined> {
@@ -245,6 +367,7 @@ const modsPage: Page = {
 
 async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promise<void> {
   const path = triggerBtn?.dataset.path
+  const id = triggerBtn?.dataset.id
   switch (name) {
     case 'mods-link': {
       if (!path || modsLocked()) return
@@ -257,6 +380,26 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
     case 'mods-check':
       await changeMods(checkUpdates, t('Checking…'))
       break
+    case 'mods-library-check':
+      await changeMods(async () => { shelf = await invoke<Shelf>('check_mods', { config: state.config, force: true }) }, t('Checking…'))
+      break
+    case 'mods-update':
+      if (id) void updateMods([id])
+      break
+    case 'mods-update-all':
+      void updateMods(waiting(shelf).map(card => card.id))
+      break
+    case 'mods-back':
+      if (id) await goBack(id)
+      break
+    case 'mods-page':
+      if (id) await invoke('open_mod_page', { id })
+      break
+    case 'mods-add': {
+      const files = await open({ multiple: true, filters: [{ name: 'ZIP', extensions: ['zip', 'dll'] }] })
+      if (files) await addMods([files].flat())
+      break
+    }
     case 'mods-refresh':
       checks.clear()
       await refreshMods()
@@ -278,4 +421,4 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
   }
 }
 
-export { changeMods, modsPage, refreshMods, runModAction, setMod }
+export { addMods, changeMods, keepModsCurrent, modsPage, refreshMods, runModAction, setMod }

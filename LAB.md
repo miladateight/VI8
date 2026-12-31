@@ -470,3 +470,11 @@ City rounds with mods and 0.1.6, shown, one each: VISE 1.2.2 alone 47.7, with a 
 
 ### 0.1.7 before it went out (2026-12-30, 23:59)
 City alone, one round each by turns, shown: 0.1.7 47.3, 0.1.6 45.2, 0.1.7 with JF PC Native Controls 1.5.3 in the round's mods 48.4 (and 44.2 half an hour before, with its log on). No crash, nothing out of our own code: alike within what one round tells. With the mod VI8's keyboard is off, as meant.
+
+## The keyboard built in, and mods as cards (2026-12-31, 0.1.8)
+The keyboard is JF PC Native Controls 1.6.0-rc.3 with its pull request 80, built from `keyboard/` and loaded by the core itself (`load_keyboard` in `apps/vi8-runtime/src/mods.rs`) before the title is mapped, as the module wants it. Its copy in `mods` is then left out, else every key would be pressed twice. Benchmark rounds go without it (`LARP_MODS_DIR_ONLY=1`) unless `VI8_KEYBOARD=1`.
+Why not the released 1.5.3 with the left mouse button added to the attack lines: the trigger that button plays draws a gun, and with a gun out it would hit whom one stands by; 1.5.3's lock-on in a fight also came only sometimes and Space rarely blocked. Both are mended in 1.6.0 and the pull request, which asks whether a gun is in the hand.
+**A fault of our own, found by a test:** the script that makes VI8's key file cut the first three lines off with the head (the hotwire ring and the mouse in the lockpick games). A test now compares the names of all lines with the file it is made from.
+Five of the module's menu tests fail on this PC, in the unchanged 1.6.0-rc.3 as well: they type letters, and the keyboard layout here is Persian.
+**Updates of mods** were tried for real: Native Quit 0.5.1 to 0.6.0 by the button, by itself at the start, and back; the file is the maker's to the last bit.
+Real Florida 3.2.3 to 3.2.4 (1.6 GB) went through the same button: 24 files replaced, and all 6295 files there now have the sums its maker lists. That long download showed a fault: PLAY was blocked meanwhile. Downloads now run beside everything, stop while the title runs and go on where they broke off; GitHub is asked once, not three times, as it answers sixty questions an hour.

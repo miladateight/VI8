@@ -21,6 +21,8 @@
 
 <p align="center"><img src="art/launcher.jpg" alt="VI8" width="92%"></p>
 
+<p align="center"><img src="art/keyboard.jpg" alt="" width="46%"> &nbsp; <img src="art/mods.jpg" alt="" width="46%"></p>
+
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
 <a id="what"></a>
@@ -36,6 +38,8 @@
 | 🧠 **Nutzt freien Speicher** | Mit 32 GB liegen Code und Daten des Titels in großen Seiten, das entlastet den Prozessor |
 | 🛟 **Übersteht einen bekannten Absturz** | Der Absturz beim Sprung in ein anderes Gebiet wird abgefangen, das Spiel läuft weiter |
 | 🖼️ **Modernes Upscaling** | DLSS, FSR und XeSS, in nativer Auflösung, wenn die Karte Luft hat |
+| ⌨️ **Tasten wie am PC** | Jede Aktion hat ihre eigene Taste, auf einem Bild der Tastatur gezeigt und mit einem Klick geändert |
+| 🧩 **Ordnung bei den Mods** | Ein Schalter für jeden Mod, Updates von der Seite seines Machers und ein Weg zurück |
 | 🔄 **Hält sich aktuell** | Findet neue Versionen, prüft ihre Prüfsumme, installiert sie mit einem Klick und öffnet sich wieder |
 | 🎛️ **Ein Launcher, der Spaß macht** | Jede Einstellung erklärt, Profile, Mods, Spielstände und Systemprüfung, in 15 Sprachen |
 

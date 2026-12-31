@@ -98,3 +98,67 @@
   .mod-head, .mod-folder { align-items: flex-start; gap: 8px; }
   .mod-row, .mod-folder { padding-inline: 6px; }
 }
+
+/* VI8: the mods as cards. */
+.mod-top { display: flex; align-items: center; justify-content: space-between; gap: 14px 20px; flex-wrap: wrap; }
+.mod-count { display: flex; align-items: center; gap: 14px; }
+.mod-count strong { font: 800 20px/1.2 var(--font-sans); }
+.mod-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.mod-auto {
+  display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 12px 18px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--panel);
+}
+.mod-auto b { display: block; font: 700 15px/1.3 var(--font-sans); }
+.mod-auto small { color: var(--fg-muted); font-size: 13px; line-height: 1.35; }
+.mod-shelf { min-width: 0; }
+.mod-shelf > h2 { margin: 0; font: 800 17px/1.2 var(--font-sans); }
+.mod-shelf > p { margin: 3px 0 0; color: var(--fg-muted); font-size: 13.5px; }
+.mod-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 14px; margin-top: 12px; }
+.mod-card {
+  display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 15px 16px 12px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--panel); transition: opacity 0.15s, border-color 0.15s;
+}
+.mod-card:hover { border-color: var(--border-strong); }
+.mod-card.is-off .mod-mark, .mod-card.is-off .mod-title, .mod-card.is-off > p { opacity: 0.55; }
+.mod-card header { display: flex; align-items: center; gap: 12px; }
+.mod-card header .switch { flex: none; margin-inline-start: auto; }
+.mod-mark {
+  flex: none; width: 42px; height: 42px; display: grid; place-items: center; border-radius: 11px; color: #fff;
+  font: 900 16px/1 var(--font-sans); letter-spacing: -0.02em;
+  background: linear-gradient(135deg, hsl(var(--hue) 72% 52%), hsl(calc(var(--hue) + 46) 70% 38%));
+}
+.mod-title { min-width: 0; }
+.mod-title h3 { margin: 0; font: 750 15.5px/1.2 var(--font-sans); overflow-wrap: anywhere; }
+.mod-title small { color: var(--fg-muted); font-size: 12.5px; }
+.mod-card > p { margin: 0; color: var(--fg-muted); font-size: 13.5px; line-height: 1.4; }
+.mod-card .mod-failure { color: var(--warn); }
+.mod-card footer { display: flex; align-items: center; gap: 8px; margin-top: auto; min-height: 32px; flex-wrap: wrap; }
+.mod-opens { display: inline-flex; align-items: center; gap: 6px; padding: 4px 9px; border-radius: 8px; background: var(--surface); font-size: 12.5px; }
+.mod-opens svg { width: 15px; height: 15px; color: var(--fg-muted); }
+.mod-state { display: flex; align-items: center; gap: 8px; margin-inline-end: auto; font-size: 13px; color: var(--fg-muted); min-width: 0; }
+.mod-state .mod-current { display: inline-flex; align-items: center; gap: 4px; color: var(--ok); }
+.mod-state svg { width: 13px; height: 13px; }
+.icon-link { flex: none; width: 30px; height: 30px; padding: 7px; border: 0; border-radius: 8px; background: transparent; color: var(--fg-muted); cursor: pointer; }
+.icon-link:hover:enabled { background: var(--surface); color: var(--fg); }
+.icon-link svg { display: block; width: 16px; height: 16px; }
+.mod-parts summary, .mod-files > summary { cursor: pointer; color: var(--fg-muted); font-size: 13px; }
+.mod-parts summary:hover, .mod-files > summary:hover { color: var(--fg); }
+.mod-part { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; padding: 4px 0; border-bottom: 1px solid var(--line, var(--border)); font-size: 13.5px; cursor: pointer; }
+.mod-part:last-child { border-bottom: 0; }
+.mod-part bdi { overflow-wrap: anywhere; min-width: 0; }
+.mod-loose { margin-top: 10px; padding: 4px 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--panel); }
+.mod-files > summary { padding: 6px 0; font-size: 14px; }
+.mod-files[open] > summary { margin-bottom: 16px; }
+.mods-page:has(.mod-top) { gap: 0; }
+.mods-page:has(.mod-top) > * + * { margin-top: 18px; }
+.mods-page:has(.mod-top) > .mod-shelf { margin-top: 26px; }
+.mods-page:has(.mod-top) .mod-profiles { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 14px; }
+.mods-page:has(.mod-top) .mod-profiles h1 { margin: 0; font: 700 14px/1.2 var(--font-sans); color: var(--fg-muted); }
+.mods-page:has(.mod-top) .mod-profiles > p { flex-basis: 100%; margin: 0; font-size: 13px; color: var(--fg-muted); }
+.mods-page:has(.mod-top) .mod-profile-buttons { margin: 0; gap: 8px; }
+.mods-page:has(.mod-top) .mod-profile-buttons .btn { min-height: 32px; padding: 4px 14px; font-size: 14px; }
+.mod-card footer { flex-wrap: nowrap; }
+.mod-state { flex: 1 1 auto; flex-wrap: wrap; gap: 2px 8px; }
+.mod-opens { flex: none; }
+.mod-state .btn { min-height: 28px; height: auto; padding: 4px 11px; }
+.mod-state .btn.ghost { padding: 0; min-height: 0; color: var(--accent); }

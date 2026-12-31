@@ -13,6 +13,10 @@ New-Item -ItemType Directory "$load\licenses", "$load\scripts" -Force | Out-Null
 Copy-Item -LiteralPath $Core "$load\vi8-runtime.exe"; Copy-Item -LiteralPath $Launcher "$load\VI8.exe"
 Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\README.md", "$PSScriptRoot\VERSIONS.md", "$PSScriptRoot\CREDITS.md" $load
 Copy-Item "$src\scripts\get-runtimes.ps1" "$load\scripts"
+# The keyboard and mouse (keyboard\ in the source, built by build\tmp\keyboard.ps1); its files with the keys are the player's and never in here.
+New-Item -ItemType Directory "$load\keyboard" | Out-Null
+Copy-Item "$PSScriptRoot\build-vi8\keyboard\release\native_input.dll" "$load\keyboard\vi8-keyboard.dll"
+Copy-Item "$PSScriptRoot\keyboard\LICENSE" "$load\licenses\Keyboard-LICENSE.txt"
 $own = @{ 'Archivo-OFL' = 'crates\vi8-overlay\assets\OFL.txt'; 'D3D12MA-LICENSE' = 'crates\vi8-gpu\d3d12ma\LICENSE.txt'
     'D3D12MA-NOTICES' = 'crates\vi8-gpu\d3d12ma\NOTICES.txt'; 'NIS-LICENSE' = 'crates\vi8-gpu\src\nis\LICENSE.txt'
     'VI-Ultrawide-CREDITS' = 'crates\vi8-ultrawide\CREDITS.txt'; 'opus-COPYING' = 'third-party\opus-1.5.2\COPYING'
@@ -20,7 +24,7 @@ $own = @{ 'Archivo-OFL' = 'crates\vi8-overlay\assets\OFL.txt'; 'D3D12MA-LICENSE'
 foreach ($n in $own.Keys) { Copy-Item -LiteralPath "$src\$($own[$n])" "$load\licenses\$n.txt" }
 Copy-Item -LiteralPath $Shaders "$load\shader-replace" -Recurse
 $files = Get-ChildItem $load -Recurse -File
-$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^(vi8-runtime\.exe|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|shader-replace\\(nvidia-od\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
+$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^(vi8-runtime\.exe|keyboard\\vi8-keyboard\.dll|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|shader-replace\\(nvidia-od\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
 if ($odd) { throw "not on the list: $($odd.FullName -join ', ')" }
 $latin = [Text.Encoding]::GetEncoding(28591)
 foreach ($f in $files) {
