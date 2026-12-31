@@ -518,4 +518,8 @@ By mod, city, the game on five of the six cores to bring it out (`build/tmp/arms
 
 ### The scene mod's menu (own build, not part of VI8)
 
-Persian (`fa.h`), the wheel and both buttons of the mouse in its menus, nine rows instead of seventeen with the rest behind "More", a line of help for the row one is on, the way back to the row one came from, and a key strip of five keys instead of eleven. The layout check draws every page in both languages at three sizes: 168 of 168 inside the picture and clear of each other. In the title, by `menu-shot.sh`: opened, turned through and closed with the mouse, 46.9 frames a second in that round (1 % low 24.7).
+Laid out like the trainer's: a banner, the name of the page with a counter, at most ten rows of one look, a line of help, and what the mouse does. Pages for what comes next, camera, people and clothes, place and settings instead of seventeen rows in one; the list of scenes begins with how people stand, sit or lie and where; each scene says so in words, from its own tags; changed settings are kept by themselves. Persian (`fa.h`), wheel and both buttons of the mouse. The check (`ostim-test`) draws every page in both languages at three sizes and walks through them by key: 234 of 234.
+
+### The Full Mod package, from its ZIP in an empty folder (2026-12-31)
+
+Unpacked, with settings of its own and a stand-in for the title: by itself five of the six mods were in after some twenty seconds, Real Florida (1.65 GB, at 0.7 to 1.5 MB/s) after half an hour; its models and pictures are file for file those of the install in use, Modmee's core was the mended one, the mark was gone. Native Quit 0.7.0 had come out minutes before: the launcher took it instead of the 0.6.0 in the package. Both setups lay down the same files as their ZIPs. Launcher: 673 tests of the program and 514 of the page passed.
