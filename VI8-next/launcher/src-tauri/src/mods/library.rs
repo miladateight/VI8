@@ -26,6 +26,8 @@ const FILE: &str = "mod-library.json";
 const BACKUP: &str = "mods_backup";
 const STAGING: &str = "mods_new";
 const MANIFEST: &str = "manifest.json";
+/// Lies beside `VI8.exe` in the Full Mod package until its mods are in.
+const FULL_MOD: &str = "full-mod.txt";
 /// Archives on their way in, also half ones: a download goes on where it broke off.
 const DOWNLOADS: &str = "mods_downloads";
 /// What the page takes for "later": it asks again once the game has ended.
@@ -74,11 +76,13 @@ pub struct Known {
     version: Option<(&'static str, &'static str)>,
     /// Why VI8 leaves installing it to its own installer.
     own_installer: bool,
+    /// In the VI8 Full Mod, the set that goes in with one press.
+    full: bool,
 }
 
 const NONE: Known = Known {
     id: "", name: "", author: "", about: "", kind: Kind::Mod, repo: None, asset: None, opens: "", needs_vise: false, items: &[], map: &[], keep: &[],
-    optional: &[], version: None, own_installer: false,
+    optional: &[], version: None, own_installer: false, full: false,
 };
 
 pub const KNOWN: &[Known] = &[
@@ -92,13 +96,13 @@ pub const KNOWN: &[Known] = &[
         ],
         keep: &["plugins/vise-menu-settings.json", "plugins/vise-mnk.ini"],
         optional: &["plugins/vise-menu.asi", "plugins/vise-mnk.asi", "plugins/vise-console.asi", "plugins/hello.asi"],
-        version: Some(("vise-bundle.json", "\"version\": \"")),
+        version: Some(("vise-bundle.json", "\"version\": \"")), full: true,
         ..NONE
     },
     Known {
         id: "vicex", name: "ViceX", author: "DracoZs", about: "Menu with cars, weapons, places, police and much more.",
         repo: Some("DracoZs/ViceX"), asset: Some(("ViceX-", ".zip")), opens: "F4 · R1 + →", items: &["mods/vicex.dll"], map: &[("mods/", "mods/")],
-        version: Some(("mods/vicex/build.json", "\"version\":\"")), ..NONE
+        version: Some(("mods/vicex/build.json", "\"version\":\"")), full: true, ..NONE
     },
     Known {
         id: "protagonist-swap", name: "Protagonist Swap", author: "Sweet-Victory", about: "Play as someone else than Jason or Lucia.",
@@ -108,7 +112,7 @@ pub const KNOWN: &[Known] = &[
     Known {
         id: "modmee", name: "Modmee Character Editor", author: "Modmee", about: "Face, body, hair and clothes of the characters.",
         repo: Some("Modmee/modmee-character-editor"), asset: Some(("ModmeeCharacterEditor-", "-Universal.zip")), opens: "F5", needs_vise: true,
-        items: &["plugins/modmee.asi"], map: &[("payload/editor/plugins/", "plugins/")], ..NONE
+        items: &["plugins/modmee.asi"], map: &[("payload/editor/plugins/", "plugins/")], full: true, ..NONE
     },
     Known {
         id: "swipe", name: "Swipe", author: "Luskinha", about: "A dating app on the phone.", opens: "End", needs_vise: true,
@@ -118,18 +122,18 @@ pub const KNOWN: &[Known] = &[
     Known {
         id: "native-first-person", name: "Native First Person", author: "0xAuro", about: "First person with a field of view of your own.",
         repo: Some("0xAuro/NativeFirstPerson"), asset: Some(("NativeFirstPerson-v", ".zip")), needs_vise: true, items: &["plugins/NativeFirstPerson.asi"],
-        map: &[("NativeFirstPerson.", "plugins/NativeFirstPerson.")], keep: &["plugins/NativeFirstPerson.ini"], ..NONE
+        map: &[("NativeFirstPerson.", "plugins/NativeFirstPerson.")], keep: &["plugins/NativeFirstPerson.ini"], full: true, ..NONE
     },
     Known {
         id: "native-quit", name: "Native Quit", author: "0xAuro", about: "Quit the game from its pause menu.",
         repo: Some("0xAuro/NativeQuit"), asset: Some(("NativeQuit-v", ".zip")), needs_vise: true, items: &["plugins/NativeQuit.asi"],
-        map: &[("NativeQuit.", "plugins/NativeQuit.")], keep: &["plugins/NativeQuit.ini"], ..NONE
+        map: &[("NativeQuit.", "plugins/NativeQuit.")], keep: &["plugins/NativeQuit.ini"], full: true, ..NONE
     },
     Known {
         id: "real-florida", name: "Real Florida Overhaul", author: "ZBGC", about: "Real places, shops, signs, car makes and apps.", kind: Kind::World,
         repo: Some("ZBGC/Real-Florida-Overhaul"), asset: Some(("Real-Florida-Overhaul-v", ".zip")), needs_vise: true,
         items: &["scripts/real_*", "scripts/the_big_w.luau", "pack:real-*", "pack:addon"], map: &[("bin/mods/", "mods/"), ("bin/scripts/", "scripts/")],
-        version: Some(("real-florida-setup.json", "\"Real Florida Overhaul\":  \"")), ..NONE
+        version: Some(("real-florida-setup.json", "\"Real Florida Overhaul\":  \"")), full: true, ..NONE
     },
     Known {
         id: "persian", name: "Persian translation", author: "", about: "The game's texts in Persian.", items: &["mods/fa_persian.dll", "mods/fa_persian.asi"], ..NONE
@@ -236,10 +240,24 @@ pub struct Card {
     items: Vec<Item>,
 }
 
+/// One mod of the VI8 Full Mod.
 #[derive(Debug, Serialize)]
+pub struct Part {
+    id: &'static str,
+    name: &'static str,
+    author: &'static str,
+    about: &'static str,
+    installed: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Shelf {
     auto: bool,
     cards: Vec<Card>,
+    full: Vec<Part>,
+    /// This VI8 came as the Full Mod package, and its mods are not all in yet.
+    full_wanted: bool,
 }
 
 fn fits(pattern: &str, name: &str) -> bool {
@@ -351,7 +369,48 @@ pub fn shelf(base: &Path, config: &Config, list: &ModList) -> Result<Shelf> {
             latest: String::new(), update: Some(false), size: 0, checked: 0, error: String::new(), can_install: false, before: before(root, id), items,
         });
     }
-    Ok(Shelf { auto: library.auto, cards })
+    let full = KNOWN
+        .iter()
+        .filter(|m| m.full)
+        .map(|m| Part { id: m.id, name: m.name, author: m.author, about: m.about, installed: cards.iter().any(|c| c.id == m.id) })
+        .collect();
+    let full_wanted = metadata(&base.join(FULL_MOD))?.is_some();
+    Ok(Shelf { auto: library.auto, cards, full, full_wanted })
+}
+
+/// VISE takes a missing `vise.ini` for one without its overlay, which the menus of other mods are drawn with. Its reminder
+/// is off: VI8 looks for new versions itself.
+const VISE_INI: &str = "[vise]\r\nenable_overlay = true\r\nlog_level = info\r\nupdate_reminder = false\r\n";
+
+/// A mod whose maker's file has a fault VI8 has mended: `mods/modmee` in VI8's source has the change. Only that one file,
+/// known by its sum, gives way; a newer version of the mod is left as it is.
+struct Mended {
+    file: &'static str,
+    makers: &'static str,
+    /// Beside `VI8.exe`.
+    ours: &'static str,
+}
+
+const MENDED: &[Mended] = &[Mended {
+    file: "plugins/modmee_core/modmee_core.dll",
+    makers: "9fc371a2d073cbba9c1f80e461e6bfd2bf4c992ea8c95839110673786d160c9b",
+    ours: "fixes/modmee_core-0.43.8.dll",
+}];
+
+/// Puts VI8's mended files in the place of the makers' faulty ones.
+fn mend(base: &Path, root: &Path, list: &[Mended]) -> Result<()> {
+    for one in list {
+        let (here, ours) = (root.join(one.file), base.join(one.ours));
+        if metadata(&here)?.is_none() || metadata(&ours)?.is_none() {
+            continue;
+        }
+        let mut sum = Sha256::new();
+        std::io::copy(&mut fs::File::open(&here)?, &mut sum)?;
+        if format!("{:x}", sum.finalize()) == one.makers {
+            settings::atomic_write(&here, &fs::read(&ours)?)?;
+        }
+    }
+    Ok(())
 }
 
 /// Switches every part of a card.
@@ -891,6 +950,10 @@ fn update(app: &AppHandle, base: &Path, config: &Config, id: &str) -> Result<Str
     library.checked.insert(id.to_owned(), Checked { at: now(), offer: Some(offer.clone()), error: String::new() });
     note_version(root, mod_, &offer.version)?;
     save(base, &library)?;
+    if id == "vise" && metadata(&root.join("vise.ini"))?.is_none() {
+        settings::atomic_write(&root.join("vise.ini"), VISE_INI.as_bytes())?;
+    }
+    mend(base, root, MENDED)?;
     Ok(offer.version)
 }
 
@@ -973,7 +1036,7 @@ pub async fn mod_library(state: State<'_, Launcher>, config: Config) -> Reply<Sh
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         // Never in the way of an update that is running: it holds the same lock.
-        let _ = change_mod(&state, || recover(&config));
+        let _ = change_mod(&state, || recover(&config).and_then(|()| mend(&state.base, runner(&config)?, MENDED)));
         reply(shelf(&state.base, &config, &super::list(&config)))
     })
     .await
@@ -1022,6 +1085,13 @@ pub fn set_mod_auto_update(state: State<'_, Launcher>, enabled: bool) -> Reply<(
         library.auto = enabled;
         save(&state.base, &library)
     })
+}
+
+/// The mods of the Full Mod package are in: the next start does not ask for them again.
+#[tauri::command]
+pub fn full_mod_done(state: State<'_, Launcher>) -> Reply<()> {
+    let mark = state.base.join(FULL_MOD);
+    reply(metadata(&mark).and_then(|there| if there.is_some() { Ok(fs::remove_file(&mark)?) } else { Ok(()) }))
 }
 
 /// Opens a mod's page: one of the addresses above, nothing else.

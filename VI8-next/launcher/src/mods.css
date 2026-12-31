@@ -113,6 +113,12 @@
 .mod-shelf { min-width: 0; }
 .mod-shelf > h2 { margin: 0; font: 800 17px/1.2 var(--font-sans); }
 .mod-shelf > p { margin: 3px 0 0; color: var(--fg-muted); font-size: 13.5px; }
+.mod-full { padding: 18px 20px 20px; border: 1px solid var(--border-strong); border-radius: 14px; background: var(--panel); }
+.mod-full ul { list-style: none; margin: 14px 0 16px; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 12px 24px; }
+.mod-full li { min-width: 0; line-height: 1.35; }
+.mod-full li small { color: var(--fg-muted); font-size: 13px; }
+.mod-full li span { display: block; color: var(--fg-muted); font-size: 13.5px; }
+.mod-full li.is-in { opacity: 0.55; }
 .mod-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 14px; margin-top: 12px; }
 .mod-card {
   display: flex; flex-direction: column; gap: 9px; min-width: 0; padding: 15px 16px 12px;

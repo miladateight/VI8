@@ -93,3 +93,20 @@ test('what the known mods are is told in every language', async () => {
     for (const text of texts) assert.ok(catalog[text]?.trim(), `${code}: ${text}`)
   }
 })
+
+test('the Full Mod names every maker, installs what is missing and goes once all of it is in', async () => {
+  const { missing } = await import('../src/mod-library.ts')
+  const full = [
+    { id: 'vise', name: 'VISE', author: 'letilav0', about: '', installed: true },
+    { id: 'b', name: 'B & <C>', author: 'Draco', about: 'A dating app on the phone.', installed: false },
+  ]
+  const draw = (full, more = {}) => renderLibrary(list(), { auto: false, cards: [card()], full }, { busy: false, nativeOff: false, progress: '', ...more })
+  const html = draw(full)
+  assert.deepEqual(missing({ auto: false, cards: [], full }).map(part => part.id), ['b'])
+  assert.match(html, /VI8 Full Mod/)
+  assert.match(html, /by letilav0 · Installed/)
+  assert.match(html, /B &amp; &lt;C&gt;[\s\S]*by Draco/)
+  assert.match(html, /data-action="mods-full" >[\s\S]*?Install all \(1\)/)
+  assert.match(draw(full, { queue: new Set(['b']) }), /data-action="mods-full" disabled/)
+  assert.doesNotMatch(draw(full.map(part => ({ ...part, installed: true }))), /mods-full/)
+})

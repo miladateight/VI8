@@ -1,0 +1,399 @@
+diff --git a/source/src/body_lab.inc b/source/src/body_lab.inc
+index e217234..24a06fd 100644
+--- a/source/src/body_lab.inc
++++ b/source/src/body_lab.inc
+@@ -29,6 +29,27 @@ bool ready(bool allowPending=false){
+         wd_played_copy(g_doll) && !g_doll.mir && (!g_doll.want_who || g_doll.want_who==g_cc_who) &&
+         cc_pose_target() && real_player_ped().valid();
+ }
++// Own build: the body rows of the lead you do NOT play. ready() asks that the
++// edited one is the played one (real_who, wd_played_copy) - its clothes work
++// needs that - so with Jason played every body row of Lucia said "Unavailable",
++// while Surprise me, which has no such question, moved the same controls. The
++// body rows only write g_cc_over and the editor's own copy: the copy must
++// stand and be the one the page shows, nothing more. 0 = go, else the reason.
++const char* sliders_wait(){
++    if(!g_cc.open || !g_cc.loaded || g_cc_busy || g_load_now || g_load_screen)return "loading";
++    if(g_cc.cmp)return "compare";
++    if(g_pe.on || g_npc_browse || g_bs_on || g_wear_cross || g_subj.cross)return "another body";
++    if(g_game_cut)return "cutscene";
++    if(cc_file_blocked)return "file";
++    if((g_cc_who!=PERSCHAR_LUCIA && g_cc_who!=PERSCHAR_JASON) || g_cc_who!=g_who_played)return "who";
++    if(g_doll.st!=CcDoll::On || !g_doll.want || g_doll.model || g_doll.veiled || g_doll.who!=g_cc_who ||
++       (g_doll.want_who && g_doll.want_who!=g_cc_who))return "copy";
++    if(!g_subj.on || !g_subj.ptr || g_doll.ptr!=g_subj.ptr || g_subj.who!=g_cc_who)return "subject";
++    if(g_su_surp.on || g_ccm.st || lc_unconfirmed() || fc_pending() || full_pending(g_cc_who))return "pending";
++    if(!cc_pose_target())return "not seen";
++    return nullptr;
++}
++bool sliders(){return !sliders_wait();}
+ struct Back {
+     Owner owner;
+     int kind=0;
+diff --git a/source/src/creator.inc b/source/src/creator.inc
+index 9fa52b8..f777335 100644
+--- a/source/src/creator.inc
++++ b/source/src/creator.inc
+@@ -13062,6 +13062,11 @@ void cc_build(CcView& v)
+     }
+     if (std::find(pages.begin(), pages.end(), g_cc.page) == pages.end())
+         g_cc.page = pages[0];
++    // VI8's build: the first visit opens on the body, whose first rows are the ones used most.
++    if (static bool opened = false; !opened && !g_pe.on && !g_npc_browse && std::find(pages.begin(), pages.end(), int(P_BODY)) != pages.end()) {
++        opened = true;
++        g_cc.page = P_BODY;
++    }
+     v.tab = cc_tab_of(g_cc.page);
+     look_mix::sync();
+     body_lab::sync();
+@@ -13327,6 +13332,50 @@ void cc_build(CcView& v)
+     } else if (g_cc.page==P_BODY && body_lab::active()) {
+         body_lab::rows(v);
+     } else if (g_cc.page == P_BODY) {
++        // VI8's build: what is changed most, together at the top, before the page as Modmee has it. The same sliders as on
++        // the pages of the parts, so Undo, Default and saving work as there.
++        if (!cross && (g_cc_who == PERSCHAR_LUCIA || g_cc_who == PERSCHAR_JASON)) {
++            cc_row(v, 2, "Quick: the ones used most");
++            const auto quick = [&](uint32_t id, const char* name) {
++                if (const CcPair* p = cc_pair_of(id)) {
++                    if (!cg_has(p->m) && !cg_has(p->l))
++                        return;
++                    float lo = 0, hi = 0;
++                    cg_pair_range(p->m, p->l, lo, hi);
++                    const float s = cg_pair(p->m, p->l);
++                    snprintf(b, sizeof b, "%+.2f", s);
++                    cc_row_slider(v, name, std::fabs(s) < 0.005f ? "as is" : b, s, lo, hi, 0, std::fabs(s) >= 0.005f, A_PAIR, static_cast<int>(p - CC_PAIRS));
++                    return;
++                }
++                const auto c = std::find_if(g_cc_ctls.begin(), g_cc_ctls.end(), [&](const CcCtl& k) { return k.id == id; });
++                if (c == g_cc_ctls.end() || c->dead)
++                    return;
++                const auto it = g_cc_over.find(id);
++                const float base = cc_base_of(id), val = it != g_cc_over.end() ? it->second : base;
++                snprintf(b, sizeof b, "%+.2f", val - base);
++                cc_row_slider(v, name, std::fabs(val - base) < 0.005f ? "as is" : b, val, CC_MIN_CTL, CC_MAX_CTL, base, it != g_cc_over.end(), A_CTL, static_cast<int>(c - g_cc_ctls.begin()));
++            };
++            if (g_cc_who == PERSCHAR_LUCIA) {
++                quick(0x377b0101u, "Breast size");
++                quick(0x5a502ae2u, "Butt size");
++                quick(0x6c83d62bu, "Hip width");
++            } else {
++                quick(0xf8ca1901u, "Chest muscle");
++                quick(0x37657a6bu, "Arm muscle");
++                quick(0xab82da7bu, "Shoulder muscle");
++            }
++            quick(0x722b3991u, "Back");
++            quick(0xefc858c0u, "Belly");
++            quick(0xb0c81e7fu, "Waist sides");
++            quick(0x525a6395u, "Thighs");
++            if (cc_macro_n(A_MUSCLE)) {
++                const float m = cc_macro(A_MUSCLE), lo = CC_MACRO_LO[A_MUSCLE - A_FAT], hi = CC_MACRO_HI[A_MUSCLE - A_FAT];
++                snprintf(b, sizeof b, "%+.2f", m);
++                cc_row_slider(v, "Muscle, whole body", std::fabs(m) < 0.005f ? "as is" : b, std::clamp(m, lo, hi), lo, hi, 0, std::fabs(m) >= 0.005f, A_MUSCLE, 0);
++            }
++            cc_row_skin(v, g_cc_skin, A_SKIN, "as made");
++            cc_row(v, 2, "Everything else");
++        }
+         body_lab::entry(v);
+         cc_pose_row(v);
+         if (g_cc_who == PERSCHAR_LUCIA || g_cc_who == PERSCHAR_JASON)
+@@ -15106,8 +15155,14 @@ namespace shape_library {
+ // missing signed half as an edit of the available half or erase a dormant
+ // override. A manual Show all row can still probe a hidden ID on the copy.
+ bool canEdit(const CcRow& r,bool drag,float frac,int step,bool reset) {
+-    auto unavailable=[](){g_cc_note="Unavailable";return false;};
+-    if(!body_lab::ready() || !g_cfg.shape || !g_shape_ok || body_lab::active())return unavailable();
++    auto unavailable=[](){g_cc_note="This body has no such control";return false;};
++    if(const char* why=!g_cfg.shape || !g_shape_ok ? "off" : body_lab::active() ? "trying a shape" : body_lab::sliders_wait()){
++        static const char* said=nullptr;
++        if(said!=why)said=why,logf("body rows: not now (%s) - edited %08x, played %08x",why,g_cc_who,g_subj.real_who);
++        g_cc_note=body_lab::active()?"Keep or cancel the shape you are trying first":
++            "One moment - the character is still loading, then move it again";
++        return false;
++    }
+     const auto store=store_of(g_subj.ptr);
+     if(!store)return unavailable();
+     const auto live=dofs_of(store);
+@@ -15146,7 +15201,7 @@ bool canEdit(const CcRow& r,bool drag,float frac,int step,bool reset) {
+ // stay untouched, even if the profile has a value for a different rig.
+ void cc_macro_set(int act,float v)
+ {
+-    if(g_cc.page!=P_BODY || !body_lab::ready() || !g_cfg.shape || !g_shape_ok || body_lab::active() || !std::isfinite(v)){
++    if(g_cc.page!=P_BODY || !body_lab::sliders() || !g_cfg.shape || !g_shape_ok || body_lab::active() || !std::isfinite(v)){
+         g_cc_note="Wait for the character preview to settle.";
+         return;
+     }
+@@ -16379,10 +16434,13 @@ struct Binding {
+     int serial=0;
+     uint32_t wardrobe=0;
+     shape_library::Controls ids;
+-    bool same()const{return owner.same() && wardrobe==g_wd_gen;}
++    bool same()const{
++        return owner.who && owner.who==g_cc_who && owner.load==g_load_over_gen && owner.visit==g_subj.since &&
++               owner.copy==g_subj.ptr && owner.copy==g_doll.ptr && same_h(owner.standin,g_doll.h) && wardrobe==g_wd_gen;
++    }
+     bool bind(){
+         if(!g_cg_on || body_lab::active() || look_mix::active() || !g_cfg.shape ||
+-           !g_shape_ok || !body_lab::ready()){
++           !g_shape_ok || !body_lab::sliders()){
+             owner={};return false;
+         }
+         auto now=shape_library::available(store_of(g_subj.ptr));
+@@ -18054,12 +18112,67 @@ void cc_force_close(const char* why)
+     }
+     g_cc_later_note = "F5 closed by itself: a part of it kept failing. modmee.log says which one.";
+ }
++// Own build: MODMEE_TRY=1 opens F5 by itself, moves six body sliders of the lead that is played and of the other one, takes
++// each back and closes: what the log says of them is the check. Off without the variable.
++void body_rows_try()
++{
++    static int st = [] { char v[8]; return GetEnvironmentVariableA("MODMEE_TRY", v, sizeof v) ? 0 : -1; }();
++    static double at = 0;
++    static const char* why = "";
++    if (st < 0 || g_now < at)
++        return;
++    const auto rows = [](const char* whose) {
++        g_cc.page = P_BODY;
++        CcView v;
++        cc_build(v);
++        int n = 0, moved = 0;
++        for (const CcRow& r : v.rows) {
++            if (r.kind != 1 || (r.act != A_PAIR && r.act != A_CTL) || n >= 6)
++                continue;
++            ++n;
++            const auto before = g_cc_over;
++            g_cc_note.clear();
++            cc_set_row(r, true, 0.8f, 0, false);
++            const bool took = before != g_cc_over;
++            const std::string note = g_cc_note;
++            moved += took;
++            cc_set_row(r, false, 0, 0, true);
++            logf("try: %s, '%s' %s, note '%s'", whose, r.text.c_str(), took ? "moved" : "did NOT move", note.c_str());
++            g_cc_over = before;
++        }
++        logf("try: %s - %d of %d sliders moved (as Modmee asked before: %s)", whose, moved, n, body_lab::ready() ? "yes" : "no");
++    };
++    if (st == 0) {
++        if (g_cc.open || g_load_screen || g_load_now || g_game_cut || !real_player_ped().valid())
++            return;
++        cc_toggle();
++        at = g_now + 2, st = g_cc.open ? 1 : 0;
++        logf("try: F5 %s", g_cc.open ? "is open" : "did not open");
++        return;
++    }
++    const char* wait = body_lab::sliders_wait();
++    if (wait) {
++        if (why != wait)
++            why = wait, logf("try: waits - %s", wait);
++        return;
++    }
++    if (st == 1) {
++        rows("the one played");
++        su_who_pick(g_cc_who == PERSCHAR_LUCIA ? 2 : 1);
++        st = 2, at = g_now + 2;
++    } else if (st == 2 && g_cc_who != g_subj.real_who) {
++        rows("the other one");
++        cc_toggle();
++        st = -1;
++        logf("try: done");
++    }
++}
+ // F5 as a part of the tick. A fault costs the rest of its work in this tick; with three close together it closes and rests a
+ // moment. It is never switched off: the next press of the key opens it again.
+ void cc_tick_part()
+ {
+     static steady::Part part{"F5", true};
+-    if (!steady_part(part, [] { cc_tick(); })) {
++    if (!steady_part(part, [] { cc_tick(); body_rows_try(); })) {
+         npc_fx::pause();
+         if (!part.ready(GetTickCount64()))
+             cc_force_close("its own work was cut off three times in a row");
+diff --git a/source/src/facemesh.inc b/source/src/facemesh.inc
+index 839cdaf..cf308a8 100644
+--- a/source/src/facemesh.inc
++++ b/source/src/facemesh.inc
+@@ -73,9 +73,55 @@ void fm_join(HANDLE& thread)
+     CloseHandle(thread);
+     thread=nullptr;
+ }
++// VI8's build: what the search costs, by kind of question, and the dearest single ones. The clock of the PC with each, to
++// lay them beside the pictures that came late.
++struct FmCost {
++    LARGE_INTEGER hz{}, at{};
++    double asks = 0, reads = 0, ask_most = 0, read_most = 0, begun = 0;
++    uint64_t nask = 0, nread = 0;
++    MEMORY_BASIC_INFORMATION ask_in{}, read_in{};
++    std::string dear;
++    FmCost() { QueryPerformanceFrequency(&hz); }
++    void start() { QueryPerformanceCounter(&at); }
++    double stop() const
++    {
++        LARGE_INTEGER now;
++        QueryPerformanceCounter(&now);
++        return double(now.QuadPart - at.QuadPart) / double(hz.QuadPart);
++    }
++    void note(const char* what, double s, const MEMORY_BASIC_INFORMATION& m)
++    {
++        if (s < 0.2 || dear.size() > 1500)
++            return;
++        SYSTEMTIME t;
++        GetLocalTime(&t);
++        char b[200];
++        snprintf(b, sizeof b, " | %s took %.2f s until %02d:%02d:%02d.%03d (region %.1f MB, state %lx, type %lx, protect %lx)", what, s, t.wHour, t.wMinute,
++                 t.wSecond, t.wMilliseconds, m.RegionSize / 1048576.0, m.State, m.Type, m.Protect);
++        dear += b;
++    }
++};
++std::string g_fm_cost;  // the last search's bill, logged by the game's thread
++// MODMEE_SEARCH, for the rounds that compare (4 unless it is set): 0 as Modmee does it, 1 the same at the usual priority, 2 no search at all,
++// 3 not in mapped files nor in memory the processor reads uncached, 4 as 3 with a pause after every few looks
++int fm_mode()
++{
++    char v[8] = {};
++    return GetEnvironmentVariableA("MODMEE_SEARCH", v, sizeof v) ? atoi(v) : 4;
++}
+ DWORD WINAPI fm_find_thread(void*)
+ {
+     FmFind& J = g_fmf;
++    const int mode = fm_mode();
++    if (mode == 2) {
++        J.secs = 0;
++        g_fm_cost = "fm search: left out (mode 2)";
++        J.state.store(2);
++        return 0;
++    }
++    uint64_t looks = 0, left_files = 0, left_slow = 0;
++    FmCost cost;
++    uint64_t kinds[4] = {};  // MB looked at: private, mapped, image, write combined among them
+     LARGE_INTEGER t0, t1, qf;
+     QueryPerformanceFrequency(&qf);
+     QueryPerformanceCounter(&t0);
+@@ -92,7 +138,15 @@ DWORD WINAPI fm_find_thread(void*)
+             J.ranges.push_back(alloc);
+         holds = false;
+     };
+-    while (VirtualQuery(reinterpret_cast<const void*>(a), &mbi, sizeof mbi) == sizeof mbi && !g_fm_stopping) {
++    const auto ask = [&] {
++        cost.start();
++        const bool ok = VirtualQuery(reinterpret_cast<const void*>(a), &mbi, sizeof mbi) == sizeof mbi;
++        const double s = cost.stop();
++        cost.asks += s, ++cost.nask, cost.ask_most = std::max(cost.ask_most, s);
++        cost.note("a VirtualQuery", s, mbi);
++        return ok;
++    };
++    while (ask() && !g_fm_stopping) {
+         const uintptr_t base = reinterpret_cast<uintptr_t>(mbi.BaseAddress), end = base + mbi.RegionSize;
+         const uintptr_t owner = mbi.State == MEM_FREE ? 0 : reinterpret_cast<uintptr_t>(mbi.AllocationBase);
+         if (owner != alloc.lo) {
+@@ -103,13 +157,34 @@ DWORD WINAPI fm_find_thread(void*)
+         const bool full = J.found.size() >= 64;
+         if (full && !holds)
+             break;  // enough heads, and the allocation of the last one is measured
+-        const bool ok = !full && mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && (mbi.Protect & 0xFF) != 0;
++        bool ok = !full && mbi.State == MEM_COMMIT && !(mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) && (mbi.Protect & 0xFF) != 0;
++        if (ok && mode >= 3) {
++            wchar_t name[8];
++            if (mbi.Type == MEM_IMAGE || (mbi.Type == MEM_MAPPED && (K32GetMappedFileNameW(me, mbi.BaseAddress, name, 8) != 0 || GetLastError() == ERROR_INSUFFICIENT_BUFFER)))
++                ok = false, left_files += mbi.RegionSize;
++            else if (mbi.Protect & (PAGE_WRITECOMBINE | PAGE_NOCACHE))
++                ok = false, left_slow += mbi.RegionSize;
++        }
++        if (mode == 4 && (++looks & 63) == 0)
++            Sleep(1);
++        if (ok) {
++            kinds[mbi.Type == MEM_PRIVATE ? 0 : mbi.Type == MEM_MAPPED ? 1 : 2] += mbi.RegionSize;
++            if (mbi.Protect & (PAGE_WRITECOMBINE | PAGE_NOCACHE))
++                kinds[3] += mbi.RegionSize;
++        }
+         if (ok)
+             for (uintptr_t p = (base + 0xFFFF) & ~uintptr_t(0xFFFF); p + 0x80 <= end; p += 0x10000) {
+                 if (g_fm_stopping) break;
++                if (mode == 4 && (++looks & 1023) == 0)
++                    Sleep(1);
+                 uint64_t v = 0;
+                 SIZE_T got = 0;
+-                if (!ReadProcessMemory(me, reinterpret_cast<const void*>(p), &v, 8, &got) || got != 8)
++                cost.start();
++                const bool there = ReadProcessMemory(me, reinterpret_cast<const void*>(p), &v, 8, &got) && got == 8;
++                const double s = cost.stop();
++                cost.reads += s, ++cost.nread, cost.read_most = std::max(cost.read_most, s);
++                cost.note("a read", s, mbi);
++                if (!there)
+                     continue;
+                 total += 8;
+                 if (v != FM_SIG_L0)
+@@ -121,6 +196,10 @@ DWORD WINAPI fm_find_thread(void*)
+                 if (fm_parse(p, hdr, b)) {
+                     J.found.push_back(b);
+                     holds = true;
++                    char w[140];
++                    snprintf(w, sizeof w, " | a head in a region of %.1f MB, type %lx, protect %lx", mbi.RegionSize / 1048576.0, mbi.Type, mbi.Protect);
++                    if (cost.dear.size() < 1500)
++                        cost.dear += w;
+                 }
+             }
+         if (end <= a)
+@@ -131,6 +210,13 @@ DWORD WINAPI fm_find_thread(void*)
+     QueryPerformanceCounter(&t1);
+     J.gb = total / 1073741824.0;
+     J.secs = double(t1.QuadPart - t0.QuadPart) / double(qf.QuadPart);
++    {
++        char b[420];
++        snprintf(b, sizeof b, "fm search: %.1f s, mode %d - %llu VirtualQuery %.2f s (dearest %.3f), %llu reads %.2f s (dearest %.3f); looked at %llu MB private, %llu mapped, %llu image, %llu of them write combined or uncached", J.secs, fm_mode(), (unsigned long long)cost.nask, cost.asks, cost.ask_most, (unsigned long long)cost.nread, cost.reads, cost.read_most, (unsigned long long)(kinds[0] >> 20), (unsigned long long)(kinds[1] >> 20), (unsigned long long)(kinds[2] >> 20), (unsigned long long)(kinds[3] >> 20));
++        g_fm_cost = b + cost.dear;
++        snprintf(b, sizeof b, "; left out: %llu MB of files, %llu MB uncached", (unsigned long long)(left_files >> 20), (unsigned long long)(left_slow >> 20));
++        g_fm_cost += b;
++    }
+     J.state.store(2);
+     return 0;
+ }
+@@ -234,6 +320,7 @@ void fm_find_start(bool say)
+     g_fmf.ranges.clear();
+     g_fmf.say = say;
+     g_fmf.state.store(1);
++    logf("fm search: begins");
+     fm_join(g_fmf.th);
+     g_fmf.th = CreateThread(nullptr, 0, [](void*) -> DWORD {
+         if (!steady_thread("the search for the head", [] { fm_find_thread(nullptr); })) {
+@@ -243,7 +330,7 @@ void fm_find_start(bool say)
+         return 0;
+     }, nullptr, 0, nullptr);
+     if (g_fmf.th)
+-        SetThreadPriority(g_fmf.th, THREAD_PRIORITY_BELOW_NORMAL);
++        SetThreadPriority(g_fmf.th, fm_mode() == 1 || fm_mode() == 4 ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_BELOW_NORMAL);
+     else
+         g_fmf.state.store(0);
+ }
+@@ -265,6 +352,9 @@ void fm_tick()
+     if (g_fmf.state.load() != 2)
+         return;
+     g_fmf.state.store(0);
++    if (!g_fm_cost.empty())
++        logf("%s", g_fm_cost.c_str());
++    g_fm_cost.clear();
+     bool changed = g_fmf.found.size() != g_fm_blobs.size();
+     for (size_t i = 0; !changed && i < g_fm_blobs.size(); ++i)
+         changed = g_fm_blobs[i].at != g_fmf.found[i].at;
+diff --git a/source/src/jiggle.inc b/source/src/jiggle.inc
+index 4d66e18..4b18bf3 100644
+--- a/source/src/jiggle.inc
++++ b/source/src/jiggle.inc
+@@ -329,14 +329,11 @@ struct HlFr {
+     uintptr_t f;
+     float z, lift;
+ };
+-std::atomic_flag g_hl_lk = ATOMIC_FLAG_INIT;
++// Own build: whoever waits here sleeps. A loop without an end kept the cores from the very thread that held the lock.
++SRWLOCK g_hl_lk = SRWLOCK_INIT;
+ struct HlLock {
+-    HlLock()
+-    {
+-        while (g_hl_lk.test_and_set(std::memory_order_acquire))
+-            _mm_pause();
+-    }
+-    ~HlLock() { g_hl_lk.clear(std::memory_order_release); }
++    HlLock() { AcquireSRWLockExclusive(&g_hl_lk); }
++    ~HlLock() { ReleaseSRWLockExclusive(&g_hl_lk); }
+ };
+ struct HlEv {
+     uint8_t kind, act, flag, pad;  // kind 0 pose routine, 1 pose job, 2 copy, 3 tree result

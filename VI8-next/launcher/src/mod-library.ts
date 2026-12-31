@@ -10,11 +10,16 @@ export type Card = {
   needsVise: boolean; enabled: boolean; version: string; latest: string; update: boolean | null; size: number; checked: number
   error: string; canInstall: boolean; before: string; items: Item[]
 }
-export type Shelf = { auto: boolean; cards: Card[] }
+/** One mod of the VI8 Full Mod. */
+export type Part = { id: string; name: string; author: string; about: string; installed: boolean }
+export type Shelf = { auto: boolean; cards: Card[]; full?: Part[]; fullWanted?: boolean }
 export type Progress = { id: string; name: string; stage: string; bytes: number; total: number }
 
 /** Mods with a newer version that VI8 can put in. */
 export const waiting = (shelf: Shelf | undefined) => shelf?.cards.filter(card => card.update && card.canInstall) ?? []
+
+/** What is not in yet of the VI8 Full Mod, in the order it goes in: what the others need comes first. */
+export const missing = (shelf: Shelf | undefined) => shelf?.full?.filter(part => !part.installed) ?? []
 
 const change = (value: ModChange) => encodeURIComponent(JSON.stringify(value))
 const itemChange = ({ kind, name, path }: Item): ModChange => kind === 'file' ? { kind, path } : { kind, name }
@@ -66,6 +71,18 @@ function cardHtml(card: Card, busy: boolean, viseOn: boolean, queued: boolean): 
   </article>`
 }
 
+/** The set that goes in with one press. Gone once all of it is in: every mod has its card then. */
+function fullMod(shelf: Shelf, busy: boolean, queue: ReadonlySet<string>): string {
+  const left = missing(shelf)
+  if (!left.length) return ''
+  const waits = left.filter(part => !queue.has(part.id))
+  return `<section class="mod-shelf mod-full"><h2>VI8 Full Mod</h2>
+    <p>${esc(t('Good mods in one go. VI8 fetches each from its own maker\'s page. About 1.7 GB in all.'))}</p>
+    <ul>${(shelf.full ?? []).map(part => `<li${part.installed ? ' class="is-in"' : ''}><b><bdi>${esc(part.name)}</bdi></b> <small>${esc(t('by {0}', part.author))}${part.installed ? ` · ${esc(t('Installed'))}` : ''}</small><span>${esc(t(part.about))}</span></li>`).join('')}</ul>
+    <button type="button" class="btn primary" id="mods-full" data-action="mods-full" ${busy || !waits.length ? 'disabled' : ''}>${icons.download}${esc(t('Install all ({0})', left.length))}</button>
+  </section>`
+}
+
 /** Files that belong to no card. */
 export function loose(list: ModList, shelf: Shelf): { label: string; change: ModChange; enabled: boolean; conflict: boolean }[] {
   const taken = new Set(shelf.cards.flatMap(card => card.items.map(item => item.kind === 'file' ? item.path : `${item.kind}:${item.name}`)))
@@ -102,6 +119,7 @@ export function renderLibrary(list: ModList, shelf: Shelf, { busy, nativeOff, pr
     ${progress ? `<p class="callout" role="status" id="mods-progress">${esc(progress)}</p>` : ''}
     <label class="mod-auto"><span><b>${esc(t('Keep mods up to date'))}</b><small>${esc(t('New versions come from the makers\' own pages when VI8 starts. The version before stays, to go back to.'))}</small></span>
       ${renderSwitch('mod', change({ kind: 'auto' }), 'Keep mods up to date', shelf.auto, busy)}</label>
+    ${fullMod(shelf, busy, queue)}
     ${section('mod', 'Mods')}
     ${section('world', 'World and looks')}
     ${section('base', 'Needed by other mods', 'Switch these off and the mods that need them stop working.')}

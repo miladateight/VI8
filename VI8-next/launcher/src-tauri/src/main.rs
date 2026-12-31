@@ -1253,6 +1253,7 @@ fn main() {
             mods::library::restore_mod,
             mods::library::switch_mod,
             mods::library::set_mod_auto_update,
+            mods::library::full_mod_done,
             mods::library::open_mod_page,
             mods::updates::link_mod,
             mods::updates::check_mod_update,

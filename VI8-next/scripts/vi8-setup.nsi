@@ -29,7 +29,12 @@ Unicode True
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
-Name "${APP_NAME} ${VERSION}"
+!ifdef FULL
+  !define TITLE "${APP_NAME} Full Mod"
+!else
+  !define TITLE "${APP_NAME}"
+!endif
+Name "${TITLE} ${VERSION}"
 OutFile "${OUTFILE}"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
 InstallDirRegKey HKCU "${APP_KEY}" "InstallDir"
@@ -42,7 +47,7 @@ ShowUnInstDetails show
 !define MUI_ABORTWARNING
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
-!define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${VERSION}"
+!define MUI_WELCOMEPAGE_TITLE "Install ${TITLE} ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "This wizard installs ${APP_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${APP_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\VI8.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
@@ -168,6 +173,8 @@ Section "Uninstall"
   RMDir "$INSTDIR\scripts"
   RMDir "$INSTDIR\keyboard"
   RMDir "$INSTDIR\licenses"
+  RMDir "$INSTDIR\fixes"
+  RMDir "$INSTDIR\mods_downloads"
   RMDir "$INSTDIR"
 
   ; Clean registry entries

@@ -288,3 +288,36 @@ fn github_is_asked_once_for_a_check_a_download_and_an_update() {
     save(&p.root, &library).unwrap();
     assert!(offered(&p.root, mod_, |_| bail!("asked again")).is_err());
 }
+
+#[test]
+fn the_full_mod_starts_with_what_the_others_need_and_can_be_fetched() {
+    let full: Vec<_> = KNOWN.iter().filter(|m| m.full).collect();
+    assert_eq!(full[0].id, "vise");
+    assert_eq!(full.last().unwrap().id, "real-florida", "the big one last");
+    for m in &full {
+        assert!(m.repo.is_some() && m.asset.is_some() && !m.own_installer && !m.author.is_empty(), "{}", m.id);
+    }
+    let place = a_place();
+    let look = || shelf(&place.root, &place.config, &crate::mods::list(&place.config)).unwrap();
+    assert!(!look().full_wanted && look().full.iter().all(|p| !p.installed || p.id == "vise"));
+    place.put(FULL_MOD, "");
+    place.put("mods/vicex.dll", "x");
+    assert!(look().full_wanted && look().full.iter().any(|p| p.id == "vicex" && p.installed));
+}
+
+#[test]
+fn only_the_makers_faulty_file_gives_way_to_the_mended_one() {
+    let place = a_place();
+    let list = [Mended { file: "plugins/m/core.dll", makers: "2689367b205c16ce32ed4200942b8b8b1e262dfc70d9bc9fbc77c49699a4f1df", ours: "fixes/core.dll" }];
+    let mend = || mend(&place.root, &place.root, &list).unwrap();
+    mend();
+    place.put("plugins/m/core.dll", "ok");
+    mend();
+    assert_eq!(place.at("plugins/m/core.dll").as_deref(), Some("ok"), "no mended file beside VI8");
+    place.put("fixes/core.dll", "mended");
+    mend();
+    assert_eq!(place.at("plugins/m/core.dll").as_deref(), Some("mended"));
+    place.put("plugins/m/core.dll", "newer");
+    mend();
+    assert_eq!(place.at("plugins/m/core.dll").as_deref(), Some("newer"));
+}

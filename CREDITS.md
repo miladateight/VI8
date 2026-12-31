@@ -38,3 +38,7 @@ VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its ups
 - **DropItLikeItsHot** (DILIH, `RicerBoy/DropItLikeItsHot`, GPL-3.0-or-later) provided `LARP_FILLED_LEVELS` (`#764`) and `DILIH_CULL_FIRST` (`cullwatch`), ported as `cullfirst` (`LARP_CULL_FIRST`) to wait for depth-pyramid and culling pipelines.
 - **MiniXS** (`Androtim/MiniXS`, GPL-3.0-or-later) and **Boxon** (`CaullenOmdahl/Boxon`, GPL-3.0-or-later) provided the `descriptor::remake` / `with_host_or_pending` fixes (`#469`/`#471`) and 64-way address-striped `watch.rs` + 4 KiB dirty tracking + 2 MiB `cold_skip` + hybrid `frame.rs` spin-sleep + dynamic MMCSS `"Games"` worker boost (`MiniXS #482`).
 - **[jfmmm/jf-pc-native-controls](https://git.gtahub.st/jfmmm/jf-pc-native-controls)** 1.6.0-rc.3 (GPL-3.0-or-later), after **Night6767/NativeKeyboardandMouse**, is VI8's keyboard and mouse since 0.1.8: `keyboard/`, with its pull request 80 (punching with the left mouse button), VI8's own default keys, a key for the high beam and its files in a folder of their own.
+
+## The mods of the VI8 Full Mod
+
+None of them is VI8's work. Who made which, and under what licence, is in [mods/FULL-MOD.md](mods/FULL-MOD.md): **VISE** by letilav0, **ViceX** by Draco, **Modmee Character Editor** by Modmee and contributors, **Native First Person** and **Native Quit** by 0xAuro, **Real Florida Overhaul** by ZBGC.

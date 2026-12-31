@@ -511,3 +511,11 @@ By mod, city, the game on five of the six cores to bring it out (`build/tmp/arms
 **VISE 1.2.5** puts its handler before ours and writes a line for every instruction of the console that this processor lacks and the core answers: 47000 in half a minute. `vi8-loader/src/console_first.rs` now answers them first; none in its log since.
 **Wrong turns, for the record:** Swipe, Mandy's voice, the disk and Modmee's memory search were each suspected before; each was ruled out by measuring. Two crashes in some 55 starts with Modmee, both in the second in which it shapes the body: 0xC000000D in ntdll (a title thread returned to address 0) and run-2iaUkp. Not explained.
 **0.1.9 as installed** (core 98DBFE7F5988, all six cores, all mods in, VISE 1.2.5, city, shown): 46.8 and 44.8 on average, 1 % low 25.3 and 25.0, longest in flight 55 and 53 ms, no freeze over a second; the rescuer acted three times and twice, at the start of the flight. 0.1.8 without mods gave 47.7 that morning.
+
+### The Persian translation, once instead of twice (2026-12-31, evening)
+
+`mods` held it as `.asi` and as `.dll`, the same bytes, and VI8 loads both kinds. By its own log the first copy did everything (texts, font, speaker names; 376 097 texts put in within ten minutes of play), the second found the title changed already, waited two minutes and gave up, with 49 MB of tables in memory. One file alone hooks the same places and has put in the same 38 texts by the time the title's menu stands. The benchmark cannot fly with the translation in: it changes the code `virage.dll` looks for ("xbox helper: unexpected code, nothing patched"), under any file name, and the round waits a quarter of an hour for the city. A control round without it: 47.0, 1 % low 25.4, longest 49 ms.
+
+### The scene mod's menu (own build, not part of VI8)
+
+Persian (`fa.h`), the wheel and both buttons of the mouse in its menus, nine rows instead of seventeen with the rest behind "More", a line of help for the row one is on, the way back to the row one came from, and a key strip of five keys instead of eleven. The layout check draws every page in both languages at three sizes: 168 of 168 inside the picture and clear of each other. In the title, by `menu-shot.sh`: opened, turned through and closed with the mouse, 46.9 frames a second in that round (1 % low 24.7).

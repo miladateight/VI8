@@ -65,6 +65,7 @@ Frames a second, place by place. The bright number is the average, the one insid
 |---|---|---|
 | **Setup** | `VI8-…-Setup.exe` | Installs for you alone, without administrator rights |
 | **Portable** | `VI8-…-portable.zip` | Unpack it anywhere and start `VI8.exe` |
+| **Full Mod** | `VI8-Full-Mod-…` | VI8 with a set of good mods that go in by themselves: [which, and whose they are](mods/FULL-MOD.md). About 1.7 GB more come from the makers' pages at the first start |
 
 The programs are not signed, so Windows may ask before the first start. `SHA256SUMS.txt` on the same page tells whether a download is whole. From 0.0.22 on VI8 updates itself.
 

@@ -21,6 +21,7 @@ Beyond speed: the title's crash at a jump to another area is caught; the stalls 
 
 | Version | What came |
 |---|---|
+| **0.1.9** | A mod whose threads loop without an end no longer stops the picture for seconds. **VI8 Full Mod**: a set of good mods, each from its maker's own page, with one press or as a package of its own. A fault in Modmee 0.43.8 that locked its body sliders is mended. Speed as 0.1.8 |
 | **0.1.8** | PC keys and mouse built in, with a page that shows them on a picture of the keyboard; mods as cards with one switch each, updates from their makers' pages and a way back; mods from a ZIP. Speed as 0.1.5 |
 | **0.1.7** | The arrow keys can fly, keys and a script for turn signals, a switch for every pack of models and textures. Speed as 0.1.5 |
 | **0.1.6** | A rare crash at a jump to another area, for which 0.0.15 had opened the door: the title's own fault could write into its code. Speed as 0.1.5 |

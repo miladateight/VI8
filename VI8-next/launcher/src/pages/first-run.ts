@@ -12,6 +12,7 @@ import { cardLacks } from '../tune'
 import { esc } from '../ui'
 import { views } from '../views'
 import { refineFailureNotice } from './logs'
+import { wantedMods } from './mods'
 import { importSaveSource, refreshSaveSources, useSaveSource } from './saves'
 import { saveDate, slotCount } from './saves/confirm'
 import './first-run.css'
@@ -247,6 +248,7 @@ export async function finishSetup(): Promise<void> {
     state.firstRunPending = false
     saves = undefined
     redrawSetup('topbar-launch')
+    wantedMods()
   } catch {
     // The save queue shows the error. Leave Finish available to retry.
   } finally {

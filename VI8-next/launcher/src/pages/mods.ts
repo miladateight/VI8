@@ -3,7 +3,7 @@ import { esc } from '../ui'
 import type { ModChecks, ModSource, ModUpdate } from '../mods'
 import { setNotice } from '../feedback'
 import { renderMods, type ModChange, type ModList } from '../mods'
-import { progressText, renderLibrary, waiting, type Progress, type Shelf } from '../mod-library'
+import { missing, progressText, renderLibrary, waiting, type Progress, type Shelf } from '../mod-library'
 import { saveConfig } from '../persistence'
 import { el, profileEditBlocked, tx } from '../render'
 import { state } from '../state'
@@ -249,6 +249,20 @@ async function updateMods(ids: string[]): Promise<void> {
   else if (done.length) setNotice(t('Updated: {0}', done.join(', ')))
 }
 
+/** The VI8 Full Mod: what is not in yet of it. What did not work out is still on the page, to try again. */
+async function installFullMod(): Promise<void> {
+  await updateMods(missing(shelf).map(part => part.id))
+  if (shelf?.fullWanted && !missing(shelf).length) await invoke('full_mod_done').catch(() => undefined)
+}
+
+/** The package that is called Full Mod puts its mods in by itself, once VI8 is set up. */
+function wantedMods(): boolean {
+  if (!shelf?.fullWanted || state.firstRunPending) return false
+  if (missing(shelf).length) setNotice(t('The mods of the VI8 Full Mod are on their way. The Mods page shows how far they are.'))
+  void installFullMod()
+  return true
+}
+
 async function addMods(paths: string[]): Promise<void> {
   await changeMods(async () => {
     const names: string[] = []
@@ -274,6 +288,7 @@ async function keepModsCurrent(): Promise<void> {
   try { shelf = await invoke<Shelf>('check_mods', { config: state.config, force: false }) }
   catch { return }
   updateModsBadge()
+  if (wantedMods()) return
   const ids = waiting(shelf).filter(card => card.enabled).map(card => card.id)
   if (shelf.auto && ids.length && !state.firstRunPending) void updateMods(ids)
   else if (state.tab === 'Mods') views.renderPane()
@@ -389,6 +404,9 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
     case 'mods-update-all':
       void updateMods(waiting(shelf).map(card => card.id))
       break
+    case 'mods-full':
+      void installFullMod()
+      break
     case 'mods-back':
       if (id) await goBack(id)
       break
@@ -421,4 +439,4 @@ async function runModAction(name: string, triggerBtn?: HTMLButtonElement): Promi
   }
 }
 
-export { addMods, changeMods, keepModsCurrent, modsPage, refreshMods, runModAction, setMod }
+export { addMods, changeMods, keepModsCurrent, modsPage, refreshMods, runModAction, setMod, wantedMods }

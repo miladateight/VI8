@@ -65,6 +65,7 @@ Bilder pro Sekunde, Ort für Ort. Die helle Zahl ist der Durchschnitt, die Zahl 
 |---|---|---|
 | **Setup** | `VI8-…-Setup.exe` | Installiert nur für dich, ohne Administratorrechte |
 | **Portabel** | `VI8-…-portable.zip` | Irgendwo entpacken und `VI8.exe` starten |
+| **Full Mod** | `VI8-Full-Mod-…` | VI8 mit einer Auswahl guter Mods, die von selbst hineinkommen: [welche, und von wem](mods/FULL-MOD.md). Beim ersten Start kommen etwa 1,7 GB von den Seiten ihrer Macher dazu |
 
 Die Programme sind nicht signiert, Windows fragt daher eventuell vor dem ersten Start nach. Mit `SHA256SUMS.txt` auf derselben Seite prüfst du, ob der Download vollständig ist. Ab 0.0.22 aktualisiert sich VI8 selbst.
 
