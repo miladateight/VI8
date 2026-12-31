@@ -478,3 +478,24 @@ Why not the released 1.5.3 with the left mouse button added to the attack lines:
 Five of the module's menu tests fail on this PC, in the unchanged 1.6.0-rc.3 as well: they type letters, and the keyboard layout here is Persian.
 **Updates of mods** were tried for real: Native Quit 0.5.1 to 0.6.0 by the button, by itself at the start, and back; the file is the maker's to the last bit.
 Real Florida 3.2.3 to 3.2.4 (1.6 GB) went through the same button: 24 files replaced, and all 6295 files there now have the sums its maker lists. That long download showed a fault: PLAY was blocked meanwhile. Downloads now run beside everything, stop while the title runs and go on where they broke off; GitHub is asked once, not three times, as it answers sixty questions an hour.
+
+### 0.1.8 before it went out (2026-12-31, 04:38 to 07:18)
+**What the first rounds showed, and what was wrong with them.** The first ones flew as Series X: a click of mine while looking at the pages had changed that setting, noticed by comparing the rounds' own files. Put back; only the rounds after 05:12 are held against others.
+**The keyboard cost speed.** The same core by turns, shown: with its keyboard 45.4 44.5 44.8 43.9, without 46.8 45.6 48.4. A stopwatch in the module said why: every tenth input update it walks over the title's controls, 5700 reads of a few bytes, each a question to Windows, 6.5 ms on the title's input thread and under its lock, at worst 23 ms; and 0.75 ms in every update for the rest, most of it asking for the same keys again.
+Now a walk reads whole pages and keeps them for its length (`Pages`), what several steps ask about the mouse is looked up once an update, and Windows is asked for a key once an update (`windows_has`): 270 reads and 1.7 ms for the walk, 0.33 ms for the rest. Over an update that is 0.5 ms where it was 1.4.
+City, twelve rounds by turns, all fair, shown:
+
+| | Mean of four | 1 % low | Late pictures a minute | Longest |
+|---|---|---|---|---|
+| 0.1.8 with its keyboard | 47.5 (47.1 to 47.8) | 25.4 | 22 | 58 ms |
+| 0.1.8 without it | 47.7 (46.9 to 48.5) | 23.9 | 30 | 70 ms |
+| 0.1.7 | 47.1 (46.7 to 47.5) | 22.9 | 37 | 71 ms |
+
+Alike in the mean; that the slowest pictures are no worse is all the last columns say with four rounds each.
+All six places with the first keyboard, as Series X, one round: 59.8, 42.9, 51.9, 53.8, 49.8, 38.7. A second one as Series S broke off after three (59.8, 47.8, 53.2) as Windows' load counters stopped, no fault of the core.
+
+**Three rounds that went wrong**, each read:
+- run-eZim83 stood still at the start. Two threads were each inside `NtSuspendThread` and had stopped the other: the benchmark's module and VISE, both putting in hooks. Only a benchmark round has both (`build/tmp/whostops.ps1` shows it).
+- run-OPDhGn, 0.1.8: the graphics driver called address 0 inside a Present, 26 s after the start, then no picture for five minutes. The second fault inside this driver in all rounds kept (the first: run-hnCQzm, 28 December). Not explained.
+- run-2iaUkp, 0.1.8 without its keyboard: the title read address 0 at +0x164a335, in the second in which the mod Modmee had its model ready and began with the player's body; its log ends there. Never seen before in 800 rounds.
+All three had the mods Swipe and Modmee in, 29 rounds; 20 rounds of the same night without them had no fault.

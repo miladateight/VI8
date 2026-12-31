@@ -434,7 +434,40 @@ fn write_default_bindings() {
     crate::migrate::offer(&path, &moved);
 }
 
+/// What the walks over the title's controls take of its input thread, said once a minute.
+static WALKS: Watch = Watch::new("the walk over the title's controls");
+/// And everything else of an input update.
+static STEPS: Watch = Watch::new("the rest of an input update");
+
+/// A stopwatch: how long a thing took on average and at most, and how often it asked for memory.
+struct Watch {
+    name: &'static str,
+    /// Since when, times, microseconds together, the longest, reads.
+    now: std::sync::Mutex<(Option<std::time::Instant>, u32, u64, u64, u64)>,
+}
+
+impl Watch {
+    const fn new(name: &'static str) -> Self {
+        Self { name, now: std::sync::Mutex::new((None, 0, 0, 0, 0)) }
+    }
+
+    fn note(&self, took: std::time::Duration, reads: u64) {
+        let us = took.as_micros() as u64;
+        let mut now = self.now.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let since = *now.0.get_or_insert_with(std::time::Instant::now);
+        *now = (now.0, now.1 + 1, now.2 + us, now.3.max(us), now.4 + reads);
+        if since.elapsed() >= std::time::Duration::from_secs(60) {
+            let n = u64::from(now.1);
+            tracing::info!(times = n, mean_us = now.2 / n, longest_us = now.3, reads_each = now.4 / n, "native input: {}", self.name);
+            *now = (None, 0, 0, 0, 0);
+        }
+    }
+}
+
 unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
+    let (began, reads) = (std::time::Instant::now(), READS.load(Ordering::Relaxed));
+    UPDATES.fetch_add(1, Ordering::Relaxed);
+    let _keys = OneLook::begin();
     larp_hle::standalone::enginepad::read_keys();
     subscribe_keyboard();
     if KBM_SUBSCRIBED.load(Ordering::Relaxed) {
@@ -469,8 +502,11 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
         feed_action_buttons();
         feed_menu_scroll();
         crate::phone_overlay::frame(PHONE_OUT.load(Ordering::Relaxed), our_window_in_front() && larp_hle::native::mouse_captured());
+        STEPS.note(began.elapsed(), READS.load(Ordering::Relaxed) - reads);
         if BIND_FRAME.fetch_add(1, Ordering::Relaxed).is_multiple_of(10) {
+            let (began, reads) = (std::time::Instant::now(), READS.load(Ordering::Relaxed));
             bind_keyboard();
+            WALKS.note(began.elapsed(), READS.load(Ordering::Relaxed) - reads);
         }
     }
 }
@@ -479,6 +515,9 @@ pub(crate) const CONTROLS_COUNT: usize = 0xab7_7bd4;
 pub(crate) const CONTROL_SIZE: usize = 0x160;
 const SOURCES_CAP: usize = 0xab7_7e80;
 
+/// How often Windows was asked for a piece of memory ([`Watch`]).
+static READS: AtomicU64 = AtomicU64::new(0);
+
 /// Copies `len` bytes at `at` of this process, or `None`.
 pub(crate) fn copy(at: u64, len: usize) -> Option<Vec<u8>> {
     use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
@@ -486,12 +525,49 @@ pub(crate) fn copy(at: u64, len: usize) -> Option<Vec<u8>> {
     if at < 0x1_0000 || (at >> 47) != 0 || len == 0 || len > (64 << 20) {
         return None;
     }
+    READS.fetch_add(1, Ordering::Relaxed);
     let mut buf = vec![0u8; len];
     let mut done = 0usize;
     // SAFETY: a copy of our own process's memory into our buffer; a missing
     // page makes the call fail.
     let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), at as *const _, buf.as_mut_ptr().cast(), len, &mut done) };
     (ok != 0 && done == len).then_some(buf)
+}
+
+/// What one walk over the title's controls has read, whole pages of it. The walk looks at thousands of small records
+/// that lie close together; asking Windows for each of them alone held the title's input thread, and the lock it has
+/// then, for milliseconds. Only for the length of a walk, and [`Pages::forget`] after every write.
+#[derive(Default)]
+pub(crate) struct Pages {
+    kept: std::collections::HashMap<u64, Option<Vec<u8>>>,
+}
+
+impl Pages {
+    const SIZE: u64 = 0x1000;
+
+    /// As [`copy`].
+    pub(crate) fn copy(&mut self, at: u64, len: usize) -> Option<Vec<u8>> {
+        // A long piece is one call as it is.
+        if len as u64 > Self::SIZE {
+            return copy(at, len);
+        }
+        if at < 0x1_0000 || (at >> 47) != 0 || len == 0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(len);
+        while out.len() < len {
+            let from = at + out.len() as u64;
+            let page = from & !(Self::SIZE - 1);
+            let bytes = self.kept.entry(page).or_insert_with(|| copy(page, Self::SIZE as usize)).as_ref()?;
+            let start = (from - page) as usize;
+            out.extend_from_slice(&bytes[start..bytes.len().min(start + len - out.len())]);
+        }
+        Some(out)
+    }
+
+    fn forget(&mut self) {
+        self.kept.clear();
+    }
 }
 
 pub(crate) fn rd_u32(b: &[u8], o: usize) -> u32 {
@@ -511,6 +587,8 @@ pub(crate) fn rd_u64(b: &[u8], o: usize) -> u64 {
 /// (`0x1d67c0`) does with `0x1d69d0`; inactive ones get listed by the game when their
 /// context activates.
 static BIND_FRAME: AtomicU64 = AtomicU64::new(0);
+/// Input updates so far.
+static UPDATES: AtomicU64 = AtomicU64::new(0);
 const SYSTEM_LOCK: usize = 0xab7_7b98;
 pub(crate) const LOCK_FN: usize = 0x4b40;
 pub(crate) const UNLOCK_FN: usize = 0x4d9_dab0;
@@ -2456,6 +2534,11 @@ fn feed_mouse_buttons() {
 /// The value (key + 8) of `key`'s source record, found or made by the game's
 /// own find-or-insert; checked to hold `key`.
 fn record_value(find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize, base: usize, key: u32) -> Option<u64> {
+    record_value_by(copy, find_insert, base, key)
+}
+
+/// [`record_value`], what it checks read by `read`.
+fn record_value_by(mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>, find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> usize, base: usize, key: u32) -> Option<u64> {
     let mut out = [0u8; 0x40];
     find_insert(base + SOURCES_CAP, out.as_mut_ptr(), &key);
     let gbase = u64::from_le_bytes(out[0..8].try_into().unwrap());
@@ -2464,13 +2547,18 @@ fn record_value(find_insert: extern "win64" fn(usize, *mut u8, *const u32) -> us
         return None;
     }
     let val = gbase + (idx >> 4) * 0x790 + (idx & 0xf) * 0x78 + 0x18;
-    let k = copy(val - 8, 4)?;
+    let k = read(val - 8, 4)?;
     (rd_u32(&k, 0) == key).then_some(val)
 }
 
 /// Whether the record list at `list` ({cap, count, ptr}) holds mapping `m`.
 fn list_has(list: u64, m: u64) -> bool {
-    let Some(h) = copy(list, 0x10) else { return true }; // unreadable: never append
+    list_has_by(copy, list, m)
+}
+
+/// [`list_has`], read by `read`.
+fn list_has_by(mut read: impl FnMut(u64, usize) -> Option<Vec<u8>>, list: u64, m: u64) -> bool {
+    let Some(h) = read(list, 0x10) else { return true }; // unreadable: never append
     let (n, p) = (rd_u32(&h, 4) as usize, rd_u64(&h, 8));
     if n == 0 {
         return false;
@@ -2478,7 +2566,7 @@ fn list_has(list: u64, m: u64) -> bool {
     if n > 4096 {
         return true;
     }
-    copy(p, n * 8).is_none_or(|l| (0..n).any(|q| rd_u64(&l, q * 8) == m))
+    read(p, n * 8).is_none_or(|l| (0..n).any(|q| rd_u64(&l, q * 8) == m))
 }
 
 /// Takes mapping `m` off the record list at `list`, the rest in their order. Under the system's lock.
@@ -2502,11 +2590,11 @@ fn list_remove(list: u64, m: u64) -> bool {
 
 /// The game's controller preset, from its Jump and Aim mappings ([`crate::presets`]). A new preset rebuilds
 /// the game's mappings, which this walk then binds afresh.
-fn note_preset(c: &[u8], count: usize, cands: &[u64]) {
+fn note_preset(pages: &mut Pages, c: &[u8], count: usize, cands: &[u64]) {
     let (jump, aim) = (crate::presets::jump_hash(), crate::presets::aim_hash());
     let (mut on_jump, mut on_aim) = (None, None);
     for &m in cands {
-        let Some(mb) = copy(m, 0x18 + 2) else { continue };
+        let Some(mb) = pages.copy(m, 0x18 + 2) else { continue };
         let ctl = usize::from(u16::from_le_bytes([mb[0x18], mb[0x19]]));
         if ctl >= count {
             continue;
@@ -2516,12 +2604,12 @@ fn note_preset(c: &[u8], count: usize, cands: &[u64]) {
         if slot.is_some() {
             continue;
         }
-        let Some(sh) = copy(rd_u64(&mb, 0x10), 0x10) else { continue };
+        let Some(sh) = pages.copy(rd_u64(&mb, 0x10), 0x10) else { continue };
         let (cnt, eptr) = (rd_u32(&sh, 4) as usize, rd_u64(&sh, 8));
         if cnt == 0 || cnt > 32 {
             continue;
         }
-        let Some(e) = copy(eptr, cnt * 12) else { continue };
+        let Some(e) = pages.copy(eptr, cnt * 12) else { continue };
         // First and second sources: a pad button may be either once native input has bound the set.
         *slot = Some((0..cnt).flat_map(|j| [rd_u32(&e, j * 12), rd_u32(&e, j * 12 + 4)]).collect::<Vec<u32>>());
         if on_jump.is_some() && on_aim.is_some() {
@@ -2583,27 +2671,29 @@ fn bind_keyboard() {
             // Every mapping: those on the controls' own lists, and those the pad sources'
             // records list (context mappings, e.g. the car's: VEH_BRAKE's
             // active mapping was not on its control's list).
-            let cands = mapping_candidates(base as u64, &c, count);
-            note_preset(&c, count, &cands);
+            let (mut pages, mut known) = (Pages::default(), presses);
+            let cands = mapping_candidates(&mut pages, base as u64, &c, count);
+            note_preset(&mut pages, &c, count, &cands);
             {
                 for m in cands {
-                    let Some(mb) = copy(m, 0x48) else { continue };
+                    let Some(mb) = pages.copy(m, 0x48) else { continue };
                     let ctl = usize::from(u16::from_le_bytes([mb[0x18], mb[0x19]]));
                     if ctl >= count {
                         continue;
                     }
                     let obj = &c[ctl * CONTROL_SIZE..(ctl + 1) * CONTROL_SIZE];
                     let set = rd_u64(&mb, 0x10);
-                    let Some(sh) = copy(set, 0x10) else { continue };
+                    let Some(sh) = pages.copy(set, 0x10) else { continue };
                     let (cap, cnt, eptr) = (rd_u32(&sh, 0) as usize, rd_u32(&sh, 4) as usize, rd_u64(&sh, 8));
                     if cnt == 0 || cnt > 32 || cap < cnt {
                         continue;
                     }
-                    let Some(e) = copy(eptr, cnt * 12) else { continue };
+                    let Some(e) = pages.copy(eptr, cnt * 12) else { continue };
                     let entries: Vec<(u32, u32, u32)> = (0..cnt).map(|j| (rd_u32(&e, j * 12), rd_u32(&e, j * 12 + 4), rd_u32(&e, j * 12 + 8))).collect();
                     // Its entries as they are now in the next walk.
                     if rd_u32(obj, 0x128) == lockon_hash() && swap_lockon(find_insert, append, base, m, set, eptr, &entries) {
                         sets += 1;
+                        pages.forget();
                         continue;
                     }
                     // Keys this set should also hold: per pad button entry without a second source.
@@ -2666,6 +2756,7 @@ fn bind_keyboard() {
                             hash,
                         ) {
                             sets += 1;
+                            pages.forget();
                             added += 1;
                         }
                         continue;
@@ -2725,6 +2816,11 @@ fn bind_keyboard() {
                         let mut out = [0u8; 0x40];
                         find_insert(base + SOURCES_CAP, out.as_mut_ptr(), &key);
                     }
+                    // A stand-in new in this walk had its record made just now, which can move the others.
+                    let now = PRESSES.lock().map_or(0, |c| c.len());
+                    if std::mem::replace(&mut known, now) != now {
+                        pages.forget();
+                    }
                     if !want.is_empty() || !replace.is_empty() {
                         // A mapping (0x60, built by 0x1405630)
                         // keeps one 8-byte STATE per source entry (+0x48 cap, +0x4c count,
@@ -2741,6 +2837,7 @@ fn bind_keyboard() {
                             // combines the two, larger wins), the count unchanged.
                             if patch_seconds(m, &entries, table, alloc, false, 0, None, false, hash == action_hash(LEAN_ACTION), hash) {
                                 sets += 1;
+                                pages.forget();
                                 added += 1;
                             }
                             continue;
@@ -2813,6 +2910,7 @@ fn bind_keyboard() {
                             tracing::info!(action = %format_args!("{hash:#010x}"), "native input: grab is off the left mouse's pretend RT (its own key and a controller's RT only)");
                         }
                         sets += 1;
+                        pages.forget();
                         added += want.len() as u64;
                     }
                     // Mirror the game's own listing: wherever the game lists this mapping
@@ -2823,14 +2921,15 @@ fn bind_keyboard() {
                     // ones left dangling pointers).
                     if mb[0x41] == 1 {
                         for &(src, source) in &mine {
-                            let Some(pval) = record_value(find_insert, base, src) else { continue };
+                            let Some(pval) = record_value_by(|at, len| pages.copy(at, len), find_insert, base, src) else { continue };
                             for which in 0..2u64 {
-                                if !list_has(pval + which * 0x10, m) {
+                                if !list_has_by(|at, len| pages.copy(at, len), pval + which * 0x10, m) {
                                     continue;
                                 }
-                                let Some(kval) = record_value(find_insert, base, source) else { continue };
-                                if !list_has(kval + which * 0x10, m) {
+                                let Some(kval) = record_value_by(|at, len| pages.copy(at, len), find_insert, base, source) else { continue };
+                                if !list_has_by(|at, len| pages.copy(at, len), kval + which * 0x10, m) {
                                     append(kval as usize, (kval + which * 0x10) as usize, m as usize);
+                                    pages.forget();
                                     listed += 1;
                                 }
                             }
@@ -4058,14 +4157,18 @@ fn strongest(active: impl Iterator<Item = PointMode>) -> Option<PointMode> {
 
 /// The mode of the pointing actions whose mapping is active now (+0x41 == 1, control index
 /// unchanged), position before delta; a reel's only while `aim` is held.
+/// Several steps of an input update ask: the title's memory is read for the first of them.
 fn pointing_active(aim: bool) -> Option<PointMode> {
-    let maps = POINTING_MAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    strongest(
-        maps.iter()
-            .filter(|&&(m, ctl, _)| copy(m + 0x18, 0x30).is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) == ctl && b[0x29] == 1))
-            .map(|x| x.2)
-            .filter(|&mode| aim || mode != PointMode::Reel),
-    )
+    static ON: std::sync::Mutex<(u64, Vec<PointMode>)> = std::sync::Mutex::new((u64::MAX, Vec::new()));
+    let update = UPDATES.load(Ordering::Relaxed);
+    let mut on = ON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if on.0 != update {
+        let maps = POINTING_MAPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pages = Pages::default();
+        let runs = |b: Vec<u8>, ctl: u16| u16::from_le_bytes([b[0], b[1]]) == ctl && b[0x29] == 1;
+        *on = (update, maps.iter().filter(|x| pages.copy(x.0 + 0x18, 0x30).is_some_and(|b| runs(b, x.1))).map(|x| x.2).collect());
+    }
+    strongest(on.1.iter().copied().filter(|&mode| aim || mode != PointMode::Reel))
 }
 
 /// Whether leaving `was` for `now` owes the sources one explicit zero.
@@ -4540,6 +4643,46 @@ fn created_fits(mb: &[u8], class: u64, ctl: Option<usize>, anchors: &[Anchor], a
 }
 
 #[cfg(test)]
+mod one_look_tests {
+    use super::{ASKED, OneLook, windows_has};
+
+    #[test]
+    fn answers_are_kept_for_one_update_only() {
+        let kept = |vk: usize| ASKED.with_borrow(|a| a.and_then(|a| a[vk]));
+        // F24, which no one presses.
+        assert!(!windows_has(0x87) && kept(0x87).is_none(), "outside an update nothing is kept");
+        {
+            let _keys = OneLook::begin();
+            assert!(!windows_has(0x87) && kept(0x87) == Some(false));
+            assert!(!windows_has(0x1000), "a number that is no key is asked for as before");
+            std::thread::spawn(|| assert!(ASKED.with_borrow(|a| a.is_none()), "another thread asks for itself")).join().unwrap();
+        }
+        assert!(kept(0x87).is_none());
+    }
+}
+
+#[cfg(test)]
+mod pages_tests {
+    use super::{Pages, copy};
+
+    #[test]
+    fn a_walk_reads_through_pages_what_it_would_have_read_piece_by_piece() {
+        let mut held: Vec<u8> = (0..0x5000u32).map(|i| (i * 7 >> 3) as u8).collect();
+        let at = held.as_ptr() as u64;
+        let mut pages = Pages::default();
+        for (from, len) in [(0, 1), (0xff8, 0x10), (0x123, 0x48), (0x1ffd, 0x1000), (0x10, 0x4000), (0x2fff, 2)] {
+            assert_eq!(pages.copy(at + from, len), copy(at + from, len), "{len:#x} bytes at {from:#x}");
+        }
+        // What it wrote itself it sees only after `forget`.
+        held[0x800] ^= 0xff;
+        std::hint::black_box(&mut held);
+        pages.forget();
+        assert_eq!(pages.copy(at + 0x800, 1), copy(at + 0x800, 1));
+        assert_eq!((pages.copy(0x8000, 8), pages.copy(at, 0), pages.copy(1 << 47, 8)), (None, None, None));
+    }
+}
+
+#[cfg(test)]
 mod created_tests {
     use super::{Anchor, anchor_mapping, created_fits};
 
@@ -4586,10 +4729,11 @@ fn created_mappings_pass(
     }
     let anchor_of = |hash: u32| wanted.iter().find(|x| x.0 == hash).map(|x| x.1);
     // The anchors' mappings, from the game's own lists.
-    let anchors: Vec<Anchor> = mapping_candidates(base, c, count)
+    let mut pages = Pages::default();
+    let anchors: Vec<Anchor> = mapping_candidates(&mut pages, base, c, count)
         .into_iter()
         .filter_map(|m| {
-            let mb = copy(m, 0x48)?;
+            let mb = pages.copy(m, 0x48)?;
             let ctl = usize::from(u16::from_le_bytes([mb[0x18], mb[0x19]]));
             let action = (ctl < count).then(|| rd_u32(&c[ctl * CONTROL_SIZE..(ctl + 1) * CONTROL_SIZE], 0x128))?;
             wanted.iter().any(|x| x.1 == action).then(|| Anchor { action, owner: rd_u64(&mb, 8), active: mb[0x41] == 1, stamp: mb[0x1a] })
@@ -5119,7 +5263,7 @@ mod melee_mouse_tests {
 
 /// Mapping objects to patch: every control's own list, plus every mapping the
 /// records of the pad sources (0x3000-0x3013) list in A or B. Deduplicated.
-pub(crate) fn mapping_candidates(base: u64, c: &[u8], count: usize) -> Vec<u64> {
+pub(crate) fn mapping_candidates(pages: &mut Pages, base: u64, c: &[u8], count: usize) -> Vec<u64> {
     let mut out: Vec<u64> = Vec::new();
     for i in 0..count {
         let obj = &c[i * CONTROL_SIZE..(i + 1) * CONTROL_SIZE];
@@ -5127,7 +5271,7 @@ pub(crate) fn mapping_candidates(base: u64, c: &[u8], count: usize) -> Vec<u64> 
         if n == 0 || n > 16 {
             continue;
         }
-        if let Some(list) = copy(mptr, n * 8) {
+        if let Some(list) = pages.copy(mptr, n * 8) {
             out.extend((0..n).map(|k| rd_u64(&list, k * 8)));
         }
     }
@@ -5145,7 +5289,7 @@ pub(crate) fn mapping_candidates(base: u64, c: &[u8], count: usize) -> Vec<u64> 
                         if n == 0 || n > 256 {
                             continue;
                         }
-                        if let Some(l) = copy(p, n * 8) {
+                        if let Some(l) = pages.copy(p, n * 8) {
                             out.extend((0..n).map(|q| rd_u64(&l, q * 8)));
                         }
                     }
@@ -5200,10 +5344,46 @@ pub(crate) fn key_down(vk: u32) -> bool {
     }
 }
 
+thread_local! {
+    /// Inside an input update, on its thread alone: the keys already asked for in it. Dozens of actions ask for the same
+    /// few keys, and each question to Windows costs the title's thread as much as a small read.
+    static ASKED: std::cell::RefCell<Option<[Option<bool>; 256]>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Lets [`windows_has`] keep its answers until it goes.
+struct OneLook;
+
+impl OneLook {
+    fn begin() -> Self {
+        ASKED.with_borrow_mut(|a| *a = Some([None; 256]));
+        Self
+    }
+}
+
+impl Drop for OneLook {
+    fn drop(&mut self) {
+        ASKED.with_borrow_mut(|a| *a = None);
+    }
+}
+
+/// Whether Windows has `vk` down.
+fn windows_has(vk: u32) -> bool {
+    if let Some(known) = ASKED.with_borrow(|asked| asked.as_ref().and_then(|a| a.get(vk as usize).copied().flatten())) {
+        return known;
+    }
+    // SAFETY: a plain query.
+    let down = unsafe { GetAsyncKeyState(vk as i32) } < 0;
+    ASKED.with_borrow_mut(|asked| {
+        if let Some(kept) = asked.as_mut().and_then(|a| a.get_mut(vk as usize)) {
+            *kept = Some(down);
+        }
+    });
+    down
+}
+
 /// `vk` as Windows has it, but not a mouse button the game is not to see ([`larp_hle::native::button_down`]).
 fn async_down(vk: u32) -> bool {
-    // SAFETY: a plain query.
-    larp_hle::native::button_down(vk, unsafe { GetAsyncKeyState(vk as i32) } < 0)
+    larp_hle::native::button_down(vk, windows_has(vk))
 }
 
 /// Each frame (input update): wheel notches become pulses of the WheelUp / WheelDown virtual

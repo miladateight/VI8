@@ -17,7 +17,7 @@ use larp_hle::mouselook::phone as touch;
 use larp_hle::standalone::{MenuAct, menu_key, menu_mouse, menu_open, turn_menu};
 use larp_loader::callhook::{self, Regs};
 
-use crate::native_input::{CONTROL_SIZE, CONTROLS_COUNT, action_hash, copy, mapping_candidates, phone_out, rd_u32, rd_u64};
+use crate::native_input::{CONTROL_SIZE, CONTROLS_COUNT, Pages, action_hash, copy, mapping_candidates, phone_out, rd_u32, rd_u64};
 use crate::phone_mouse::{self, LEFT, MIDDLE, RIGHT};
 
 /// `(state, entry, flags)`: an action's value now; its value the frame before. The state is in the action, at [`STATE`].
@@ -277,8 +277,9 @@ fn actions_on(base: usize) -> HashSet<u32> {
             AT[i].store(controls + (control * CONTROL_SIZE) as u64, Relaxed);
         }
     }
-    for mapping in mapping_candidates(base as u64, &all, count) {
-        let Some(m) = copy(mapping, 0x48) else { continue };
+    let mut pages = Pages::default();
+    for mapping in mapping_candidates(&mut pages, base as u64, &all, count) {
+        let Some(m) = pages.copy(mapping, 0x48) else { continue };
         let control = usize::from(u16::from_le_bytes([m[0x18], m[0x19]]));
         if control < count && m[0x41] == 1 {
             on.insert(name(control));
