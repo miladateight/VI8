@@ -19,17 +19,7 @@ const DLL: &str = "vi8-keyboard.dll";
 const DEFAULT_KEYS: &str = include_str!("../../../../keyboard/docs/vi8-bindings.ini");
 /// The mouse file as the module writes it (`DEFAULT_BINDINGS_INI` in its `mnk.rs`).
 const DEFAULT_MOUSE: &str = include_str!("../../../../keyboard/docs/vi8-mouse.ini");
-const DEFAULT_OPTIONS: &str = "\
-# VI8's keyboard and mouse: its options. The keys are in native-bindings.ini, the mouse in bindings.ini.
-# 0: VI8's classic keys instead, which press a controller's buttons. Read when the game starts.
-Enabled = 1
-# The key that opens the keyboard's own menu in the game (any key, or none). Read when the game starts.
-MenuKey = none
-Language = auto
-PhoneOnly = 0
-# 1: writes native-input.log here, anew at each start.
-Log = 0
-";
+const DEFAULT_OPTIONS: &str = include_str!("../../../../keyboard/docs/vi8-input.ini");
 /// The mouse options the page has, with what the module takes without a line.
 const MOUSE: [(&str, &str); 14] = [
     ("AimSensitivity", "0.0015"),

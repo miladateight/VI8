@@ -11,7 +11,10 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleFileNameW;
 const OPTIONS: &str = "native-input.ini";
 /// A key Windows has not given out: no key opens the menu.
 const NO_KEY: u8 = 0x07;
-/// Written as the options file when there is none.
+/// Written as the options file when there is none. (VI8 ships options of its own; the tests are about the original ones.)
+#[cfg(not(test))]
+const DEFAULT_OPTIONS: &str = include_str!("../../../docs/vi8-input.ini");
+#[cfg(test)]
 const DEFAULT_OPTIONS: &str = include_str!("../../../docs/native-input.example.ini");
 
 /// Sets the folder, the log and the options up, and turns the launcher's keyboard path off (not for the phone alone:
@@ -179,6 +182,13 @@ mod tests {
         assert_eq!(menu_key("MenuKey = none"), Some(NO_KEY));
         assert_eq!(menu_key("MenuKey ="), Some(NO_KEY));
         assert_eq!(menu_key("MenuKey = Mouse1"), None);
+    }
+
+    #[test]
+    fn vi8s_options_leave_every_key_to_the_player() {
+        let vi8 = include_str!("../../../docs/vi8-input.ini");
+        assert_eq!(menu_key(vi8), Some(NO_KEY));
+        assert!(!logging(vi8) && !phone_only(vi8) && option(vi8, "Enabled").is_some_and(yes));
     }
 
     #[test]

@@ -7,7 +7,7 @@ This is [JF PC Native Controls](https://git.gtahub.st/jfmmm/jf-pc-native-control
 (GPL-3.0-or-later), version 1.6.0-rc.3, with its pull request 80 (punching with the left mouse button), and these changes of VI8:
 
 - its files lie in the folder of the DLL when that is called `keyboard`;
-- its own menu may sit on any key, or on none;
+- its own menu may sit on any key, and sits on none until the player gives it one (`docs/vi8-input.ini`);
 - the high beam has a key (`HighBeam`);
 - other default keys: `docs/vi8-bindings.ini`, made from `docs/native-bindings.example.ini` by `docs/vi8-bindings.pl`.
 
