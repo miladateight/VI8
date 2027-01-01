@@ -548,10 +548,17 @@ fn make_native(config: &Config, root: &Path, cancel: &CancellationToken) -> Resu
     let play = crate::process::benchmark_command(config.clone())?;
     let mut start = crate::process::native::start(&play, config, root, false)?;
     let scratch = tempfile::tempdir_in(root)?;
-    let said = root.join("engines").join("native-start.log");
+    let said = crate::process::native::data_dir(root).join("benchmark-start.log");
     start.env("DARNER_DATA_DIR", scratch.path()).stdin(Stdio::null()).stdout(File::create(&said)?).stderr(Stdio::null());
+    // (`VI8_NATIVE_LOOK=1`, for trials: no round, the game with the player's mods and no saves, left to whoever looks at it.)
+    if std::env::var_os("VI8_NATIVE_LOOK").is_some() {
+        let _ = scratch.keep();
+        start.spawn()?.wait()?;
+        anyhow::bail!("Left running to be looked at");
+    }
+    start.env("DARNER_NO_MODS", "1").env("DARNER_NO_PROXIES", "1");
     let done = cancel.child_token();
-    let (watch, program) = (done.clone(), root.join("engines").join("native").join("native").join("darner.exe"));
+    let (watch, program) = (done.clone(), crate::process::native::game_in(root));
     let watcher = std::thread::spawn(move || {
         let begins = format!("native         {}", program.display());
         while !watch.is_cancelled() {
@@ -800,7 +807,7 @@ pub fn run(
     let root = core.parent().context("Invalid engine path")?.to_owned();
     let native = crate::process::native::chosen(config);
     if native {
-        core = crate::process::native::game_in(crate::process::native::program(&root).parent().context("Invalid engine path")?);
+        core = crate::process::native::game_in(&root);
     }
     let game = std::path::absolute(config.paths.game_dir.join(GAME_EXE))?;
     let data = config::data_dir(&config.paths.data_dir)?;
@@ -812,6 +819,11 @@ pub fn run(
     };
     // VI8: settings on trial for this round alone (`VI8_SET=draw_scale=50%;tessellation=low`).
     let title_settings = settings::rewrite(&title_settings, &trial_settings())?;
+    let title_settings = if native {
+        crate::process::native::fitted(&title_settings, &crate::hardware::detect().arch)?
+    } else {
+        title_settings
+    };
     // (`VI8_VIRAGE`: another version of the benchmark, to compare the engines with one that knows both.)
     let package = match std::env::var_os("VI8_VIRAGE") {
         Some(package) => package.into(),
@@ -879,7 +891,7 @@ pub fn run(
             let snapshot = settings_for_run(&mut runner, &play, &config, &values, &overrides);
             isolate_mods(&mut runner, &mods);
             let (prefix, cache) = if native {
-                crate::process::native::renamed(&mut runner, &root, &mods);
+                crate::process::native::renamed(&mut runner, &root);
                 ("DARNER_", root.join(crate::process::native::CACHE))
             } else {
                 ("LARP_", config.paths.cache_dir.clone())
@@ -903,10 +915,12 @@ pub fn run(
                 .arg(&dir)
                 .arg("--cache")
                 .arg(&cache)
-                .arg("--mods-dir")
-                .arg(&mods)
                 .args(["--env-prefix", prefix, "--startup-timeout", "900"])
                 .args(port_args(&play));
+            // (The native engine takes the benchmark's mod from the benchmark itself.)
+            if !native {
+                runner.arg("--mods-dir").arg(&mods);
+            }
             let mut meta = Metadata {
                 batch: batch.clone(),
                 variant,

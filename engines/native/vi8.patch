@@ -1,0 +1,422 @@
+diff --git a/native/crates/darner-loader/src/console_first.rs b/native/crates/darner-loader/src/console_first.rs
+new file mode 100644
+index 0000000..c641baf
+--- /dev/null
++++ b/native/crates/darner-loader/src/console_first.rs
+@@ -0,0 +1,117 @@
++//! (From VI8, `vi8-loader/src/console_first.rs`, GPL-3.0-or-later.) Answers the console's own instructions ([`crate::console_insn`]) before any
++//! mod's exception handler sees them.
++//!
++//! The title runs some that this PC's processor lacks, a thousand a second and
++//! more, and each comes as an exception that our handler answers. That one
++//! stands last in line, so that the guards of the graphics side go first, and
++//! a mod's handler stands before it as well. VISE from 1.2.5 on takes every
++//! such exception for a crash and writes a line to its log for it: 47000 lines
++//! in half a minute (31 December 2026), each written on the title's thread.
++//!
++//! So a second handler of ours, for these instructions alone, stands first.
++//! Windows puts whoever comes last with "first" at the front, and a mod may
++//! come at any time: it is put there again and again, soon at the start and
++//! every minute later.
++
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++use std::time::Duration;
++
++use windows_sys::Win32::Foundation::EXCEPTION_ILLEGAL_INSTRUCTION;
++use windows_sys::Win32::System::Diagnostics::Debug::{
++    AddVectoredExceptionHandler, EXCEPTION_POINTERS, RemoveVectoredExceptionHandler,
++};
++
++const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
++/// The longest between two turns to the front of the line.
++const LONGEST: Duration = Duration::from_secs(60);
++
++unsafe extern "system" fn first(info: *mut EXCEPTION_POINTERS) -> i32 {
++    // SAFETY: the system passes valid exception pointers.
++    if unsafe { (*(*info).ExceptionRecord).ExceptionCode } != EXCEPTION_ILLEGAL_INSTRUCTION {
++        return EXCEPTION_CONTINUE_SEARCH;
++    }
++    // SAFETY: as above; this is the exception being dispatched.
++    unsafe { crate::crash::answer_console(info) }
++}
++
++/// Puts [`first`] at the front of the line, then takes its old place away: at
++/// no moment is it out of the line.
++fn to_the_front() -> bool {
++    static PLACE: Mutex<usize> = Mutex::new(0);
++    let mut place = PLACE.lock().unwrap_or_else(|e| e.into_inner());
++    // SAFETY: the handler stays valid for the process lifetime; the old place
++    // is ours and taken away once.
++    unsafe {
++        let new = AddVectoredExceptionHandler(1, Some(first));
++        if new.is_null() {
++            return false;
++        }
++        let old = std::mem::replace(&mut *place, new as usize);
++        if old != 0 {
++            RemoveVectoredExceptionHandler(old as *const _);
++        }
++    }
++    true
++}
++
++/// Starts answering first, and keeps to the front of the line. Once.
++pub fn answer_console_first() {
++    static STARTED: AtomicBool = AtomicBool::new(false);
++    if STARTED.swap(true, Relaxed) {
++        return;
++    }
++    to_the_front();
++    let _ = std::thread::Builder::new().name("darner-front".into()).stack_size(64 << 10).spawn(|| {
++        let mut wait = Duration::from_secs(1);
++        loop {
++            std::thread::sleep(wait);
++            to_the_front();
++            wait = (wait * 2).min(LONGEST);
++        }
++    });
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::atomic::AtomicU32;
++    use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc};
++
++    static SEEN: AtomicU32 = AtomicU32::new(0);
++
++    /// A mod's handler that takes every such exception for a crash.
++    unsafe extern "system" fn nosy(info: *mut EXCEPTION_POINTERS) -> i32 {
++        // SAFETY: the system passes valid exception pointers.
++        if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
++            SEEN.fetch_add(1, Relaxed);
++        }
++        EXCEPTION_CONTINUE_SEARCH
++    }
++
++    #[test]
++    fn a_mods_handler_sees_none_of_the_consoles_instructions() {
++        // SAFETY: fresh memory of ours, filled with `rdpru; ret` and called as
++        // what it is: it reads a counter named by rcx into rax.
++        let read: unsafe extern "system" fn(u64) -> u64 = unsafe {
++            let code = VirtualAlloc(std::ptr::null(), 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
++            assert!(!code.is_null());
++            std::ptr::copy_nonoverlapping([0x0Fu8, 0x01, 0xFD, 0xC3].as_ptr(), code, 4);
++            std::mem::transmute(code)
++        };
++        assert!(to_the_front());
++        // SAFETY: stays valid for the process lifetime; the code above.
++        unsafe {
++            // It comes later and stands before ours...
++            assert!(!AddVectoredExceptionHandler(1, Some(nosy)).is_null());
++            read(0);
++            let before = SEEN.load(Relaxed);
++            // ...until ours goes to the front again.
++            assert!(to_the_front());
++            read(0);
++            assert_eq!(SEEN.load(Relaxed), before);
++            // (A processor that has the instruction raises nothing at all.)
++            assert!(before <= 1);
++        }
++    }
++}
+diff --git a/native/crates/darner-loader/src/crash.rs b/native/crates/darner-loader/src/crash.rs
+index 26d1a30..2b7764d 100644
+--- a/native/crates/darner-loader/src/crash.rs
++++ b/native/crates/darner-loader/src/crash.rs
+@@ -458,6 +458,18 @@ fn sse4a(code: &[u8], xmm: &mut [M128A; 16]) -> Option<usize> {
+     Some(len)
+ }
+ 
++/// Does the work of an instruction the console's processor has and this one
++/// lacks, for `crate::console_first`: -1 when it did, 0 when it is none.
++///
++/// # Safety
++/// `info` is an illegal instruction's exception, being dispatched.
++pub(crate) unsafe fn answer_console(info: *mut EXCEPTION_POINTERS) -> i32 {
++    // SAFETY: forwarded from the caller.
++    let r = unsafe { crate::console_insn::emulate(&mut *(*info).ContextRecord) };
++    // SAFETY: as above.
++    if r == 0 && unsafe { emulate_amd_only(info) } { -1 } else { r }
++}
++
+ pub(crate) unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+     // SAFETY: the system passes valid exception pointers.
+     let fault = unsafe { &*(*info).ExceptionRecord };
+diff --git a/native/crates/darner-loader/src/lib.rs b/native/crates/darner-loader/src/lib.rs
+index e7037d0..5868c6b 100644
+--- a/native/crates/darner-loader/src/lib.rs
++++ b/native/crates/darner-loader/src/lib.rs
+@@ -22,6 +22,7 @@
+ //!    on, pass every thread start and end on to the attached images.
+ 
+ pub mod callhook;
++mod console_first;
+ mod console_insn;
+ mod crash;
+ mod parachute_guard;
+@@ -45,6 +46,7 @@ mod tls;
+ mod tls_watch;
+ mod windows;
+ 
++pub use console_first::answer_console_first;
+ pub use crash::{
+     before_a_crash_ends_it, step_over_checks, locate, log_crash, last_report, log_crashes_to, note_title_output, report_crashes, report_unhandled,
+     report_unhandled_crashes, take_back_the_reports, tell_about_memory,
+diff --git a/native/crates/darner-pc/src/engine/mod.rs b/native/crates/darner-pc/src/engine/mod.rs
+index ce448a4..1aa1467 100644
+--- a/native/crates/darner-pc/src/engine/mod.rs
++++ b/native/crates/darner-pc/src/engine/mod.rs
+@@ -33,6 +33,7 @@ mod record_guard;
+ mod record_room;
+ mod reflection_tiles;
+ mod requests;
++mod ring_turns;
+ pub mod shapes;
+ mod shared_shader;
+ mod small;
+@@ -141,6 +142,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
+     // SAFETY: as above.
+     unsafe { looks::install(base) };
+     // SAFETY: by contract.
++    unsafe { ring_turns::install(base) };
++    // SAFETY: by contract.
+     unsafe { finer::install(base) };
+     // (Ends of the game players met, kept from happening.)
+     record_guard::install(crate::title::BUILD, base);
+diff --git a/native/crates/darner-pc/src/engine/ring_turns.rs b/native/crates/darner-pc/src/engine/ring_turns.rs
+new file mode 100644
+index 0000000..e20043b
+--- /dev/null
++++ b/native/crates/darner-pc/src/engine/ring_turns.rs
+@@ -0,0 +1,200 @@
++//! Workers wait for their turn in a ring without keeping the processor (from VI8, `vi8-runtime/src/hooks/queue_turn.rs`, GPL-3.0-or-later).
++//! `DARNER_RING_TURNS=0` leaves it as the engine has it.
++//!
++//! The engine's workers put work into rings. Each takes a place, fills it, and publishes it once all before it have: at +0x2426c3 it tries
++//! `lock cmpxchg` on the ring's published index over and over until its turn comes, without a pause. On the console every worker has a processor. On a
++//! PC with six they share them with everything else: when the one whose turn it is loses its processor between the two steps, the others spin on all
++//! of them and keep it from coming back, until Windows lifts the starved thread at last. That is a picture that takes 0.3 seconds to several.
++//!
++//! The first try stays in the engine's place. A worker whose turn it is not pauses, then gives its processor to whoever is ready, then sleeps.
++use std::sync::atomic::{AtomicU16, AtomicU64, Ordering::{AcqRel, Relaxed}};
++use std::time::{Duration, Instant};
++
++/// `mov eax, edi; lock cmpxchg [rsi+14h], dx; jne -10`: only its own last
++/// instruction and the one before it enter it, both at its first byte.
++const LOOP: usize = 0x24_26C3;
++const ORIGINAL: [u8; 10] = [0x89, 0xF8, 0x66, 0xF0, 0x0F, 0xB1, 0x56, 0x14, 0x75, 0xF6];
++
++/// A `pause` is about 140 cycles here, so this is a microsecond: far more than the
++/// two steps take when nobody lost a processor.
++const PAUSES: u32 = 32;
++const YIELDS: u32 = 16;
++const NAP: Duration = Duration::from_micros(50);
++
++/// Puts it into the engine.
++///
++/// # Safety
++/// The title lies at `base`, and none of its code runs yet.
++pub(super) unsafe fn install(base: usize) {
++    if std::env::var("DARNER_RING_TURNS").is_ok_and(|v| v.trim() == "0") {
++        tracing::info!("the engine: workers spin for their turn in a ring, as it has them (DARNER_RING_TURNS=0)");
++        return;
++    }
++    // SAFETY: by contract; whole instructions, entered at the first alone.
++    match unsafe { darner_loader::call_stub(base + LOOP, &ORIGINAL, &stub()) } {
++        Ok(()) => tracing::info!("the engine: workers give up their processor while they wait for their turn in a ring"),
++        Err(e) => tracing::warn!("the engine: workers spin for their turn in a ring: {e}"),
++    }
++}
++
++/// The title's try; only when it fails does it go to [`late`].
++fn stub() -> Vec<u8> {
++    let mut code = ORIGINAL[..8].to_vec();
++    code.extend([0x75, 0x01, 0xC3]); // jne +1; ret
++    code.extend([0x48, 0xB8]); // mov rax, late
++    code.extend((late as *const () as u64).to_le_bytes());
++    code.extend([0xFF, 0xE0]); // jmp rax
++    code
++}
++
++/// [`turn`] with the loop's registers (ring in rsi, the awaited index in edi, the
++/// next in dx), and eax as the loop leaves it. Every other register is kept.
++#[unsafe(naked)]
++extern "system" fn late() {
++    core::arch::naked_asm!(
++        "push rcx", "push rdx", "push r8", "push r9", "push r10", "push r11",
++        "push rbp",
++        "mov rbp, rsp",
++        "sub rsp, 224",
++        "and rsp, -32",
++        "vmovdqu ymmword ptr [rsp + 32], ymm0", "vmovdqu ymmword ptr [rsp + 64], ymm1",
++        "vmovdqu ymmword ptr [rsp + 96], ymm2", "vmovdqu ymmword ptr [rsp + 128], ymm3",
++        "vmovdqu ymmword ptr [rsp + 160], ymm4", "vmovdqu ymmword ptr [rsp + 192], ymm5",
++        "lea rcx, [rsi + 0x14]",
++        "movzx r8d, dx",
++        "movzx edx, di",
++        "call {turn}",
++        "vmovdqu ymm0, ymmword ptr [rsp + 32]", "vmovdqu ymm1, ymmword ptr [rsp + 64]",
++        "vmovdqu ymm2, ymmword ptr [rsp + 96]", "vmovdqu ymm3, ymmword ptr [rsp + 128]",
++        "vmovdqu ymm4, ymmword ptr [rsp + 160]", "vmovdqu ymm5, ymmword ptr [rsp + 192]",
++        "mov rsp, rbp",
++        "pop rbp",
++        "pop r11", "pop r10", "pop r9", "pop r8", "pop rdx", "pop rcx",
++        "mov eax, edi",
++        "ret",
++        turn = sym turn,
++    )
++}
++
++static YIELDED: AtomicU64 = AtomicU64::new(0);
++static SLEPT: AtomicU64 = AtomicU64::new(0);
++static LONGEST_US: AtomicU64 = AtomicU64::new(0);
++/// Seconds since the first sleep at which the last line was written.
++static TOLD: AtomicU64 = AtomicU64::new(0);
++
++/// Waits until `*index` is `mine` and makes it `next`.
++///
++/// # Safety
++/// `index` is a live ring's published index.
++unsafe extern "system" fn turn(index: *const AtomicU16, mine: u16, next: u16) {
++    // SAFETY: the caller's.
++    let index = unsafe { &*index };
++    let (mut tries, mut since) = (0u32, None);
++    loop {
++        // A load first: waiting workers share the line instead of tearing it from the one at work.
++        if index.load(Relaxed) == mine && index.compare_exchange(mine, next, AcqRel, Relaxed).is_ok() {
++            break;
++        }
++        tries = tries.saturating_add(1);
++        if tries <= PAUSES {
++            std::hint::spin_loop();
++        } else if tries <= PAUSES + YIELDS {
++            if tries == PAUSES + 1 {
++                YIELDED.fetch_add(1, Relaxed);
++            }
++            std::thread::yield_now();
++        } else {
++            since.get_or_insert_with(Instant::now);
++            std::thread::sleep(NAP);
++        }
++    }
++    if let Some(since) = since {
++        slept(since.elapsed());
++    }
++}
++
++/// Counts a wait that slept, and says once a minute how many there were.
++#[cold]
++fn slept(waited: Duration) {
++    static FIRST: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
++    let now = FIRST.get_or_init(Instant::now).elapsed().as_secs();
++    SLEPT.fetch_add(1, Relaxed);
++    LONGEST_US.fetch_max(waited.as_micros() as u64, Relaxed);
++    let told = TOLD.load(Relaxed);
++    if now >= told + 60 && TOLD.compare_exchange(told, now, Relaxed, Relaxed).is_ok() {
++        tracing::info!(
++            "ring turns: {} gave up the processor, {} slept, longest {:.1} ms",
++            YIELDED.swap(0, Relaxed), SLEPT.swap(0, Relaxed), LONGEST_US.swap(0, Relaxed) as f64 / 1e3,
++        );
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use std::sync::Arc;
++    use std::sync::atomic::AtomicU32;
++
++    #[test]
++    fn the_loop_ends_where_it_began() {
++        assert_eq!(LOOP + ORIGINAL.len(), 0x24_26CD);
++        assert_eq!(ORIGINAL[9] as i8, -(ORIGINAL.len() as i8));
++    }
++
++    /// The loop in a page of our own, called with a ring as the title's registers have it.
++    #[test]
++    fn the_patched_loop_waits_for_its_turn_and_keeps_the_registers() {
++        #[link(name = "kernel32")]
++        unsafe extern "system" {
++            fn VirtualAlloc(at: *const u8, bytes: usize, how: u32, protect: u32) -> *mut u8;
++        }
++        #[repr(C)]
++        struct Ring { before: [u8; 0x14], index: AtomicU16 }
++        // SAFETY: a page of ours: the loop, then `ret`; nothing runs it before the stub is in.
++        let code = unsafe {
++            let page = VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x40);
++            assert!(!page.is_null());
++            std::ptr::copy_nonoverlapping(ORIGINAL.as_ptr(), page, 10);
++            page.add(10).write(0xC3);
++            darner_loader::call_stub(page as usize, &ORIGINAL, &stub()).unwrap();
++            page as usize
++        };
++        let run = move |ring: &Ring, mine: u16| -> [u64; 4] {
++            let (a, c, d, r8);
++            // SAFETY: the loop uses rsi, edi and dx, and eax for itself.
++            unsafe {
++                core::arch::asm!(
++                    "push rsi", "push rdi", "mov rsi, r12", "mov edi, r13d", "call r14", "pop rdi", "pop rsi",
++                    in("r12") ring, in("r13") u64::from(mine), in("r14") code,
++                    out("rax") a, inout("rcx") 0x1111u64 => c, inout("rdx") u64::from(mine.wrapping_add(1)) => d,
++                    inout("r8") 0x8888u64 => r8, out("r9") _, out("r10") _, out("r11") _,
++                );
++            }
++            [a, c, d, r8]
++        };
++        let ring = Arc::new(Ring { before: [0; 0x14], index: AtomicU16::new(65_500) });
++        assert_eq!(ring.before.len(), 0x14);
++        // More threads than processors, across the index's end, each at its own places.
++        const THREADS: u32 = 24;
++        const EACH: u32 = 200;
++        let done = Arc::new(AtomicU32::new(0));
++        let place = Arc::new(AtomicU32::new(65_500));
++        std::thread::scope(|s| {
++            for _ in 0..THREADS {
++                let (ring, done, place) = (ring.clone(), done.clone(), place.clone());
++                s.spawn(move || for _ in 0..EACH {
++                    let mine = place.fetch_add(1, Relaxed) as u16;
++                    if mine % 97 == 0 {
++                        std::thread::sleep(Duration::from_millis(2));
++                    }
++                    let kept = run(&ring, mine);
++                    assert_eq!(kept, [u64::from(mine), 0x1111, u64::from(mine.wrapping_add(1)), 0x8888]);
++                    done.fetch_add(1, Relaxed);
++                });
++            }
++        });
++        assert_eq!(done.load(Relaxed), THREADS * EACH);
++        assert_eq!(ring.index.load(Relaxed), 65_500u32.wrapping_add(THREADS * EACH) as u16);
++        assert!(YIELDED.load(Relaxed) > 0 && SLEPT.load(Relaxed) > 0, "the late ones did not only spin");
++    }
++}
+diff --git a/native/crates/darner-pc/src/mods.rs b/native/crates/darner-pc/src/mods.rs
+index 72666bd..a34faf2 100644
+--- a/native/crates/darner-pc/src/mods.rs
++++ b/native/crates/darner-pc/src/mods.rs
+@@ -255,6 +255,11 @@ fn proxies(program: &Path, is_file: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+ 
+ /// Loads them. (By their full path, so ours go on calling Windows' own: a pad is read as without one.)
+ fn load_proxies(program: &Path) {
++    // (`DARNER_NO_PROXIES=1`: none of them, for a benchmark that checks the title's code before it flies.)
++    if std::env::var("DARNER_NO_PROXIES").is_ok_and(|v| v.trim() == "1") {
++        tracing::info!("mods: the loaders beside darner.exe are left out (DARNER_NO_PROXIES=1)");
++        return;
++    }
+     for proxy in proxies(program, Path::is_file) {
+         match load_library(&proxy) {
+             Ok(()) => tracing::info!(path = %proxy.display(), "mods: the loader beside darner.exe is loaded"),
+diff --git a/native/crates/darner-pc/src/start.rs b/native/crates/darner-pc/src/start.rs
+index 6b8b647..3584412 100644
+--- a/native/crates/darner-pc/src/start.rs
++++ b/native/crates/darner-pc/src/start.rs
+@@ -188,6 +188,8 @@ fn set_up() -> Result<Option<usize>, String> {
+     }
+     // (Others' changes go into the program as it is, before ours.)
+     mods::load_mods();
++    // (A mod's handler would see each of the console's own instructions otherwise, and some write a line for it.)
++    darner_loader::answer_console_first();
+     let image = darner_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
+     let base = image.base();
+     // SAFETY: the program of this build, and nothing of it has run.

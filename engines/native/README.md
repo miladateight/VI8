@@ -1,0 +1,13 @@
+# The Native engine
+
+[Darner](https://git.gtahub.st/TrustNo1/Darner) is by **TrustNo1** and its contributors, and the way it takes is from **Hustler** by **CoinTosser**; both are GPL-3.0-or-later. VI8 does not claim either. It offers Darner as a second engine beside its own core (Settings → Advanced → Engine), starts it with the player's choices and keeps its saves, settings and caches apart (`data-native`, `cache-native`).
+
+Instead of hosting the title, this engine makes a Windows program of it on the player's PC, from the player's own copy, and draws it with a Direct3D 12 renderer of its own. The first start makes the title's shaders and takes long. Nothing of the title is part of this repository, and the title's folder is only read.
+
+Built from tag `v2026.12.30.01`, commit `ff37fe3ab4c2653c641c1792d7e5d363b0c464c4`, with `vi8.patch`:
+
+- **Freezes of a third of a second to some seconds on processors with few cores.** The title's workers wait for their turn in a ring by trying without a pause; on six cores they can keep every one of them from the very worker they wait for. They give the processor up now (`engine/ring_turns.rs`, as in VI8's own core; `DARNER_RING_TURNS=0` leaves it as it was).
+- **A mod loader that writes a line for every illegal instruction.** The title uses some instructions of the console's processor that this PC's lacks, a thousand a second and more, and the engine answers each as an exception. VISE from 1.2.5 on takes them for crashes. They are answered before any mod sees them now (`darner-loader/console_first.rs`, as in VI8's own core).
+- `DARNER_NO_PROXIES=1` leaves the mod loader beside `darner.exe` out, for benchmark rounds.
+
+`build.ps1` fetches that tag, applies the patch and makes `darner.exe`.
