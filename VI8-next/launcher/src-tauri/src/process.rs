@@ -37,6 +37,7 @@ mod gpu_details;
 mod output;
 pub(crate) use output::Output;
 use output::read_lines;
+pub(crate) mod native;
 mod plan;
 #[cfg(windows)]
 pub(crate) use plan::export_playtest_plan;

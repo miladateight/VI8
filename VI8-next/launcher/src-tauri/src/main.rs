@@ -1087,7 +1087,7 @@ fn setup_launcher(app: &AppHandle) -> Result<()> {
 }
 
 /// VI8: with `VI8_BENCH=FILE` the launcher flies the rounds the file asks for by itself, one line each, parted by tabs: the
-/// track, then variables for that round alone (`VI8_CAP=30`, `VI8_SET=frame_pacing=on`), `CORE=PATH` for the core to put in first.
+/// track, then variables for that round alone (`VI8_CAP=30`, `VI8_SET=frame_pacing=on`), `CORE=PATH` for the core to put in first, `ENGINE=native` for the other engine.
 /// For comparisons by turns, with nobody at the mouse.
 fn fly_asked(state: &Launcher) {
     let Some(file) = std::env::var_os("VI8_BENCH") else { return };
@@ -1112,6 +1112,8 @@ fn fly(state: &Launcher, track: &str, set: &[(&str, &str)]) -> Result<()> {
     for (name, value) in set {
         if *name == "CORE" {
             fs::copy(value, &config.paths.larp_exe).context("Putting the core in")?;
+        } else if *name == "ENGINE" {
+            config.launch.engine = (*value).into();
         } else {
             // SAFETY: Windows guards its environment itself, and only this thread starts rounds.
             unsafe { std::env::set_var(name, value) };
@@ -1123,7 +1125,7 @@ fn fly(state: &Launcher, track: &str, set: &[(&str, &str)]) -> Result<()> {
     let active = ActiveBenchmark(&state.benchmark);
     let flown = benchmark::run(&state.base, &config, &request, &cancel);
     drop(active);
-    for (name, _) in set.iter().filter(|(name, _)| *name != "CORE") {
+    for (name, _) in set.iter().filter(|(name, _)| !matches!(*name, "CORE" | "ENGINE")) {
         // SAFETY: as above.
         unsafe { std::env::remove_var(name) };
     }

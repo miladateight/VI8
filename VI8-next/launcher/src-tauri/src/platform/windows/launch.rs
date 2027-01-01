@@ -1,3 +1,4 @@
+mod left_behind;
 use std::process::Command;
 pub fn command(path: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(path);
@@ -61,6 +62,8 @@ pub(crate) fn validate_runtime(_: &Path) -> Result<()> {
 pub(crate) struct RunningChild {
     pub(crate) child: std::process::Child,
     stop_deadline: Option<Instant>,
+    /// A start that hands over: the program of the game it starts and leaves behind (the native engine's).
+    pub(crate) hands_over: Option<std::path::PathBuf>,
 }
 impl RunningChild {
     pub(crate) fn spawn(
@@ -71,10 +74,22 @@ impl RunningChild {
         Ok(Self {
             child: installation.spawn(cmd).context("Starting vi8-runtime.exe")?,
             stop_deadline: None,
+            hands_over: None,
         })
     }
     pub(crate) fn poll(&mut self, cancel: bool) -> Result<Option<std::process::ExitStatus>> {
         let exit = self.child.try_wait()?;
+        if exit.is_some_and(|exit| exit.success())
+            && let Some(game) = self.hands_over.as_deref().filter(|game| left_behind::runs(game))
+        {
+            if cancel
+                && let Some(pid) = left_behind::process_of(game)
+                && force_stop(&mut self.stop_deadline, Instant::now(), || left_behind::ask_to_close(pid))
+            {
+                left_behind::kill(pid);
+            }
+            return Ok(None);
+        }
         if !cancel || exit.is_some() {
             return Ok(exit);
         }
@@ -236,6 +251,7 @@ mod stop_tests {
         RunningChild {
             child,
             stop_deadline: None,
+            hands_over: None,
         }
     }
 

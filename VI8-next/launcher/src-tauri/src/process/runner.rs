@@ -233,6 +233,10 @@ impl Runner {
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;
         let mut first = planned(&ctx, &config, &root, kind, false)?;
+        let native = kind == Kind::Play && native::chosen(&config);
+        if native {
+            first = native::start(&first, &config, &root, true)?;
+        }
         self.check_cancelled()?;
         let overrides = if kind == Kind::Play {
             let changes = ctx.settings_changes(&config, changes);
@@ -435,7 +439,7 @@ impl Runner {
                 .unwrap()
                 .adjusted(output.attempt, "LARP_MOUSE_RAW_THREAD=0 (TrueKeys)");
         }
-        if matches!(kind, Kind::Play | Kind::Shaders) {
+        if matches!(kind, Kind::Play | Kind::Shaders) && native::hands_over(&first).is_none() {
             crate::pcsetup::repair_bundled_promoted_sidecars(config, root);
             warn_foreign_shaders(config, root, output);
             warn_shader_pack_mismatch(config, root, output);
@@ -448,7 +452,7 @@ impl Runner {
                     bindings.display()
                 ));
             }
-            if nvidia {
+            if nvidia && native::hands_over(&first).is_none() {
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
             }
         }
@@ -517,7 +521,12 @@ impl Runner {
             .as_secs();
         #[cfg(target_os = "linux")]
         let core = proton_core(&command);
+        let hands_over = native::hands_over(&command);
         let mut running = crate::platform::RunningChild::spawn(command, &mut output.installation)?;
+        #[cfg(windows)]
+        {
+            running.hands_over = hands_over;
+        }
         let mut playtime = crate::playtime::Session::start(
             &output.app.state::<crate::Launcher>().base,
             output.status.kind,

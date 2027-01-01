@@ -245,6 +245,14 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'engine',
+    label: 'Engine',
+    description:
+      'VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.',
+    control: 'select',
+    choices: [['vi8', 'VI8'], ['native', 'Native (trial)']],
+  },
+  {
     key: 'asyncCompute',
     label: 'Async Compute Queue',
     description: 'Boosts GPU performance. Turn off if your driver crashes.',
@@ -746,6 +754,7 @@ export const advancedEngineFields: string[] = [
   'rain_fix',
   'dlssInt8',
   'upscaler_sharpener',
+  'engine',
   'asyncCompute',
   'prepareMode',
   'lazyPipelines',

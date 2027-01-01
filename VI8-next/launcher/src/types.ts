@@ -51,6 +51,7 @@ export interface LaunchOptions {
   rt: string
   mipBias: number | null
   subrenderWorkers: number
+  engine: 'vi8' | 'native'
   lazyPipelines: boolean
   prepareMode: 'full' | 'balanced' | 'fast'
   hidePipelineBanner: boolean

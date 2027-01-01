@@ -94,6 +94,8 @@ pub struct LaunchOptions {
     pub mip_bias: Option<f32>,
     /// Zero lets the runtime choose based on the available CPU threads.
     pub subrender_workers: u8,
+    /// Which engine Play starts ([`crate::process::native::ENGINES`]): VI8's own core, or the native one.
+    pub engine: String,
     pub lazy_pipelines: bool,
     pub prepare_mode: String,
     // Older profiles encode Full here. Only settings.ini controls the active mode.
@@ -202,6 +204,7 @@ impl Default for LaunchOptions {
             rt: "hardware".into(),
             mip_bias: None,
             subrender_workers: 0,
+            engine: "vi8".into(),
             lazy_pipelines: false,
             prepare_mode: "full".into(),
             legacy_perf_overlay: None,
@@ -528,6 +531,11 @@ impl Config {
             launch.dlss_int8 = defaults.dlss_int8;
             dirty = true;
         }
+        if !crate::process::native::ENGINES.contains(&launch.engine.as_str()) {
+            eprintln!("Repaired invalid launcher config ({scope}): engine {:?} -> {:?}", launch.engine, defaults.engine);
+            launch.engine = defaults.engine;
+            dirty = true;
+        }
         if !PREPARE_MODES.contains(&launch.prepare_mode.as_str()) {
             eprintln!(
                 "Repaired invalid launcher config ({scope}): prepare_mode {:?} -> {:?}",
@@ -706,6 +714,7 @@ impl Config {
             options.mip_bias.is_none_or(f32::is_finite),
             "Mip bias must be a finite number"
         );
+        ensure!(crate::process::native::ENGINES.contains(&options.engine.as_str()), "Choose VI8 or Native as the engine");
         ensure!(
             PREPARE_MODES.contains(&options.prepare_mode.as_str()),
             "Choose a supported shader preparation mode"

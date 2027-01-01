@@ -541,6 +541,34 @@ fn settings_for_run(
     snapshot
 }
 
+/// Has the native engine make the game's program and its shaders, which its own start does: that is started, and ended with the
+/// game once the game begins.
+#[cfg(windows)]
+fn make_native(config: &Config, root: &Path, cancel: &CancellationToken) -> Result<()> {
+    let play = crate::process::benchmark_command(config.clone())?;
+    let mut start = crate::process::native::start(&play, config, root, false)?;
+    let scratch = tempfile::tempdir_in(root)?;
+    let said = root.join("engines").join("native-start.log");
+    start.env("DARNER_DATA_DIR", scratch.path()).stdin(Stdio::null()).stdout(File::create(&said)?).stderr(Stdio::null());
+    let done = cancel.child_token();
+    let (watch, program) = (done.clone(), root.join("engines").join("native").join("native").join("darner.exe"));
+    let watcher = std::thread::spawn(move || {
+        let begins = format!("native         {}", program.display());
+        while !watch.is_cancelled() {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if fs::read_to_string(&said).is_ok_and(|text| text.lines().any(|line| line.trim_end() == begins)) {
+                watch.cancel();
+            }
+        }
+    });
+    let made = supervise(start, &done);
+    let begun = done.is_cancelled();
+    done.cancel();
+    let _ = watcher.join();
+    ensure!(!cancel.is_cancelled(), "Stopped");
+    if begun { Ok(()) } else { made.context("The Native engine could not make the game's program") }
+}
+
 /// Play's core arguments between `--execute` and the title's own arguments.
 fn port_args(play: &Command) -> Vec<String> {
     play.get_args()
@@ -768,7 +796,12 @@ pub fn run(
         .map(|variant| variant_config(config, variant, request.uncapped))
         .collect::<Result<_>>()?;
     // Ordinary Win32 paths: a verbatim prefix would reach the game's virtual drive.
-    let core = std::path::absolute(&config.paths.larp_exe)?;
+    let mut core = std::path::absolute(&config.paths.larp_exe)?;
+    let root = core.parent().context("Invalid engine path")?.to_owned();
+    let native = crate::process::native::chosen(config);
+    if native {
+        core = crate::process::native::game_in(crate::process::native::program(&root).parent().context("Invalid engine path")?);
+    }
     let game = std::path::absolute(config.paths.game_dir.join(GAME_EXE))?;
     let data = config::data_dir(&config.paths.data_dir)?;
     // (`VI8_DEFAULTS`: a round as a new installation flies it, without the player's settings.)
@@ -779,8 +812,13 @@ pub fn run(
     };
     // VI8: settings on trial for this round alone (`VI8_SET=draw_scale=50%;tessellation=low`).
     let title_settings = settings::rewrite(&title_settings, &trial_settings())?;
-    let Some(package) = install(base, cancel)? else {
-        return Ok(());
+    // (`VI8_VIRAGE`: another version of the benchmark, to compare the engines with one that knows both.)
+    let package = match std::env::var_os("VI8_VIRAGE") {
+        Some(package) => package.into(),
+        None => match install(base, cancel)? {
+            Some(package) => package,
+            None => return Ok(()),
+        },
     };
     let track = if matches!(
         request.track.as_str(),
@@ -830,6 +868,9 @@ pub fn run(
             }
             fs::create_dir_all(&mods)?;
             clear_leftover_mod(&mods)?;
+            if native {
+                make_native(&config, &root, cancel)?;
+            }
             let dir = tempfile::Builder::new()
                 .prefix("run-")
                 .tempdir_in(&history)?
@@ -837,6 +878,12 @@ pub fn run(
             let mut runner = Command::new(package.join("virage.exe"));
             let snapshot = settings_for_run(&mut runner, &play, &config, &values, &overrides);
             isolate_mods(&mut runner, &mods);
+            let (prefix, cache) = if native {
+                crate::process::native::renamed(&mut runner, &root, &mods);
+                ("DARNER_", root.join(crate::process::native::CACHE))
+            } else {
+                ("LARP_", config.paths.cache_dir.clone())
+            };
             runner
                 .current_dir(&package)
                 .stdin(Stdio::null())
@@ -855,10 +902,10 @@ pub fn run(
                 .arg("--runs")
                 .arg(&dir)
                 .arg("--cache")
-                .arg(&config.paths.cache_dir)
+                .arg(&cache)
                 .arg("--mods-dir")
                 .arg(&mods)
-                .args(["--env-prefix", "LARP_", "--startup-timeout", "900"])
+                .args(["--env-prefix", prefix, "--startup-timeout", "900"])
                 .args(port_args(&play));
             let mut meta = Metadata {
                 batch: batch.clone(),

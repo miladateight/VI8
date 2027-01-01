@@ -335,6 +335,11 @@ export const settingCopy: Record<string, SettingCopy> = {
   scaling_mode: { label: 'Render scale', description: 'Render resolution when upscaling is TAAU.' },
   taa: { label: 'Temporal anti-aliasing', description: 'Smooths jagged edges by blending several frames.' },
   motion_blur_scale: { label: 'Motion blur strength' },
+  engine: {
+    label: 'Engine',
+    description:
+      'VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.',
+  },
   asyncCompute: {
     label: 'Async compute',
     description:
