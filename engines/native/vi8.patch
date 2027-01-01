@@ -773,12 +773,13 @@ index 0000000..e20043b
 +}
 diff --git a/native/crates/darner-pc/src/engine/unstick.rs b/native/crates/darner-pc/src/engine/unstick.rs
 new file mode 100644
-index 0000000..584f493
+index 0000000..6ed22ab
 --- /dev/null
 +++ b/native/crates/darner-pc/src/engine/unstick.rs
 @@ -0,0 +1,241 @@
 +//! Ends the stalls of two to seven seconds that a processor with few cores gets into when threads that turn in a loop keep every core (from VI8,
-+//! `vi8-gpu/src/stall/unstick.rs`, GPL-3.0-or-later). `DARNER_UNSTICK=0` leaves it out.
++//! `vi8-gpu/src/stall/unstick.rs`, GPL-3.0-or-later). Only with `DARNER_UNSTICK=1`: here it made pauses
++//! longer (1 January 2027, twice: in rounds, and in a game of three hours, where it mostly met the threads that unpack the world and compile).
 +//!
 +//! [`super::ring_turns`] mends the one loop of the engine's that is known. There are others, of the engine's, the driver's and of mods: whoever has what
 +//! they wait for loses its processor, the others turn on all of them, and it gets none until Windows lifts a thread that has stood ready for some four
@@ -891,8 +892,7 @@ index 0000000..584f493
 +}
 +
 +pub(super) fn start() {
-+    if std::env::var("DARNER_UNSTICK").is_ok_and(|v| v.trim() == "0") {
-+        tracing::info!("the engine: threads that turn while a picture is late are left alone (DARNER_UNSTICK=0)");
++    if !std::env::var("DARNER_UNSTICK").is_ok_and(|v| v.trim() == "1") {
 +        return;
 +    }
 +    static ONCE: std::sync::Once = std::sync::Once::new();
@@ -2686,6 +2686,208 @@ index 72d1d80..38af641 100644
          }
          Note::NoUse => tracing::warn!("PC renderer: the card crawls ({ms:.0} ms a frame) by copies too: the next start is without them again"),
      }
+diff --git a/native/crates/darner-pc/src/render/flipwait.rs b/native/crates/darner-pc/src/render/flipwait.rs
+new file mode 100644
+index 0000000..07f61f2
+--- /dev/null
++++ b/native/crates/darner-pc/src/render/flipwait.rs
+@@ -0,0 +1,196 @@
++//! NVIDIA's flip tracker rests while it only waits (from VI8, `vi8-gpu/src/streamline/flipwait.rs`, GPL-3.0-or-later; `DARNER_FLIP_REST=0` lets it
++//! spin). DLSS frame generation keeps a thread that watches when pictures reach the display. Between two looks it asks the clock again and again until
++//! the time has come: 0.4 of a core, on six that are all needed. The clock it asks is the runtime library's `_Query_perf_counter`, through the import
++//! table of `sl.dlss_g.dll`. That one place is given a function of ours: on that thread, once it has done nothing but ask for a while, it sleeps for a
++//! moment before it answers. Every other thread gets the clock as it is, and nothing on the disk changes.
++use std::cell::Cell;
++use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
++use std::time::Duration;
++
++use windows_sys::Win32::Foundation::LocalFree;
++use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
++use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
++use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadDescription};
++
++/// Two questions no further apart than this have nothing between them (the clock counts 10 MHz).
++const NEAR: i64 = 40;
++/// How long it only asks before it is put to sleep, and for how long.
++const PATIENCE: i64 = 200;
++const REST: Duration = Duration::from_micros(500);
++
++type Counter = unsafe extern "C" fn() -> i64;
++
++/// The function as it was.
++static WAS: AtomicUsize = AtomicUsize::new(0);
++static TRACKERS: AtomicU32 = AtomicU32::new(0);
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++enum Who {
++    /// Not named yet, looked at so many times.
++    Unknown(u16),
++    Tracker,
++    Other,
++}
++
++/// What a thread has asked lately.
++#[derive(Clone, Copy)]
++struct Asking {
++    who: Who,
++    last: i64,
++    /// When it began to do nothing but ask.
++    since: i64,
++}
++
++impl Asking {
++    const NEW: Self = Self { who: Who::Unknown(0), last: 0, since: 0 };
++
++    /// It asks at `now`: whether it has only asked for so long that it may rest.
++    fn idle(&mut self, now: i64) -> bool {
++        if now - self.last > NEAR {
++            self.since = now;
++        }
++        self.last = now;
++        now - self.since >= PATIENCE
++    }
++
++    /// Its rest ended at `now`. Nothing it did, so what follows is a new wait.
++    fn rested(&mut self, now: i64) {
++        (self.last, self.since) = (now, now);
++    }
++}
++
++thread_local!(static ASKING: Cell<Asking> = const { Cell::new(Asking::NEW) });
++
++fn who(name: &str, looks: u16) -> Who {
++    match name {
++        n if n.ends_with("flip-tracker") => Who::Tracker,
++        // (A thread is named soon after it starts, not before.)
++        "" if looks < 500 => Who::Unknown(looks + 1),
++        _ => Who::Other,
++    }
++}
++
++/// What this thread is called.
++fn my_name() -> String {
++    let mut name = std::ptr::null_mut();
++    // SAFETY: this thread's own pseudo-handle; the system allocates the string, and it is freed once.
++    unsafe {
++        if GetThreadDescription(GetCurrentThread(), &mut name) < 0 || name.is_null() {
++            return String::new();
++        }
++        let len = (0..).take_while(|&i| *name.add(i) != 0).count();
++        let text = String::from_utf16_lossy(std::slice::from_raw_parts(name, len));
++        LocalFree(name.cast());
++        text
++    }
++}
++
++unsafe extern "C" fn counter() -> i64 {
++    // SAFETY: the function that was in the table, stored before this one was put there.
++    let was: Counter = unsafe { std::mem::transmute(WAS.load(Relaxed)) };
++    // SAFETY: takes nothing and only reads the clock.
++    let mut now = unsafe { was() };
++    let _ = ASKING.try_with(|cell| {
++        let mut asking = cell.get();
++        if asking.who == Who::Other {
++            return;
++        }
++        if let Who::Unknown(looks) = asking.who {
++            asking.who = who(&my_name(), looks);
++            if asking.who == Who::Tracker && TRACKERS.fetch_add(1, Relaxed) == 0 {
++                tracing::info!("frame generation: its flip tracker asks the clock through ours, and rests while it only waits");
++            }
++        }
++        if asking.who == Who::Tracker && asking.idle(now) {
++            std::thread::sleep(REST);
++            // SAFETY: as above.
++            now = unsafe { was() };
++            asking.rested(now);
++        }
++        cell.set(asking);
++    });
++    now
++}
++
++/// The places of a loaded module's import table.
++fn places(module: usize) -> impl Iterator<Item = *mut usize> {
++    // SAFETY: the headers of a module the loader mapped: `e_lfanew`, then the 64-bit optional header's directory 12.
++    let (at, bytes) = unsafe {
++        let header = module + (module as *const u8).add(0x3c).cast::<u32>().read_unaligned() as usize;
++        let directory = (header + 24 + 112 + 12 * 8) as *const u32;
++        (directory.read_unaligned() as usize, directory.add(1).read_unaligned() as usize)
++    };
++    (0..if at == 0 { 0 } else { bytes / size_of::<usize>() }).map(move |i| (module + at + i * size_of::<usize>()) as *mut usize)
++}
++
++/// Puts ours into the import table of Streamline's frame generation, once that is loaded.
++pub(super) fn install() {
++    if WAS.load(Relaxed) != 0 || std::env::var("DARNER_FLIP_REST").is_ok_and(|v| v.trim() == "0") {
++        return;
++    }
++    let module = |name: &str| {
++        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
++        // SAFETY: a terminated name; takes no count of the module, which stays loaded as long as frame generation runs.
++        unsafe { GetModuleHandleW(wide.as_ptr()) }
++    };
++    let (generation, runtime) = (module("sl.dlss_g.dll"), module("msvcp140.dll"));
++    if generation.is_null() || runtime.is_null() {
++        return;
++    }
++    // SAFETY: a loaded module and a terminated name.
++    let Some(f) = (unsafe { GetProcAddress(runtime, c"_Query_perf_counter".as_ptr().cast()) }) else { return };
++    WAS.store(f as usize, Relaxed);
++    let mut changed = 0;
++    for place in places(generation as usize) {
++        // SAFETY: a place of the module's import table, as its own header says.
++        if unsafe { place.read() } != f as usize {
++            continue;
++        }
++        let mut had = 0;
++        // SAFETY: as above; the loader leaves the table read-only, and it is so again behind this.
++        unsafe {
++            if VirtualProtect(place.cast(), size_of::<usize>(), PAGE_READWRITE, &mut had) != 0 {
++                (*place.cast::<AtomicUsize>()).store(counter as *const () as usize, Relaxed);
++                VirtualProtect(place.cast(), size_of::<usize>(), had, &mut had);
++                changed += 1;
++            }
++        }
++    }
++    tracing::info!("frame generation: {changed} places of its clock are ours");
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn flipwait_only_a_thread_that_does_nothing_but_ask_rests() {
++        let mut a = Asking::NEW;
++        let mut now = 1_000_000;
++        // It works between its questions: never.
++        for _ in 0..1000 {
++            now += NEAR + 1;
++            assert!(!a.idle(now));
++        }
++        // It only asks: after its patience, not before.
++        let began = now;
++        while !a.idle(now) {
++            assert!(now - began < PATIENCE);
++            now += 3;
++        }
++        assert!(now - began >= PATIENCE);
++        // The next wait has to be waited for again.
++        now += 5000;
++        a.rested(now);
++        assert!(!a.idle(now + 3));
++    }
++
++    #[test]
++    fn flipwait_the_tracker_is_known_by_its_name() {
++        assert_eq!(who("nv.sl.dlss_g.thread.flip-tracker", 0), Who::Tracker);
++        assert_eq!(who("nv.sl.dlss_g.thread.pacer", 0), Who::Other);
++        assert_eq!((who("", 3), who("", 500)), (Who::Unknown(4), Who::Other));
++        let name = std::thread::Builder::new().name("x.flip-tracker".into()).spawn(my_name).unwrap().join().unwrap();
++        assert_eq!(name, "x.flip-tracker");
++    }
++}
 diff --git a/native/crates/darner-pc/src/render/generate.rs b/native/crates/darner-pc/src/render/generate.rs
 index c5c5af0..ad6a4fa 100644
 --- a/native/crates/darner-pc/src/render/generate.rs
@@ -2706,8 +2908,20 @@ index c5c5af0..ad6a4fa 100644
  /// What it does now, for the menu.
  pub(crate) fn status() -> String {
      // (Without an upscaler it waits for good, and why is said below.)
+diff --git a/native/crates/darner-pc/src/render/mod.rs b/native/crates/darner-pc/src/render/mod.rs
+index 17e9dab..6733761 100644
+--- a/native/crates/darner-pc/src/render/mod.rs
++++ b/native/crates/darner-pc/src/render/mod.rs
+@@ -78,6 +78,7 @@ mod handed;
+ mod given_back;
+ pub(crate) mod glass;
+ mod groups;
++mod flipwait;
+ pub(crate) mod files;
+ pub(crate) mod host_cache;
+ mod files_card;
 diff --git a/native/crates/darner-pc/src/render/streamline.rs b/native/crates/darner-pc/src/render/streamline.rs
-index 19611cc..5c4d369 100644
+index 19611cc..df5ce71 100644
 --- a/native/crates/darner-pc/src/render/streamline.rs
 +++ b/native/crates/darner-pc/src/render/streamline.rs
 @@ -558,6 +558,11 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
@@ -2722,6 +2936,14 @@ index 19611cc..5c4d369 100644
          return out(why);
      }
      let folders = folders();
+@@ -635,6 +640,7 @@ fn hands_over(sl: &Sl, device: &ID3D12Device) -> Result<ID3D12CommandQueue, Stri
+         reflex_sleep: get!(abi::FEATURE_REFLEX, c"slReflexSleep", abi::SlReflexSleep),
+         set_marker: get!(abi::FEATURE_PCL, c"slPCLSetMarker", abi::SlPclSetMarker),
+     };
++    super::flipwait::install();
+     let front: ID3D12Device = in_front(sl, device)?;
+     // SAFETY: a plain creation; then the queue behind that one, which comes with a reference of its own.
+     let (queue, native) = unsafe {
 diff --git a/native/crates/darner-pc/src/screenshot.rs b/native/crates/darner-pc/src/screenshot.rs
 index eb4dda2..37036ff 100644
 --- a/native/crates/darner-pc/src/screenshot.rs
@@ -2988,3 +3210,71 @@ index e4d83ae..15b033b 100644
      set(&mut out, relocations + 4, &(bytes + RELOCATION).to_le_bytes());
  
      // Read back as any reader of such files would.
+diff --git a/native/crates/darner-pc/src/system/streamed.rs b/native/crates/darner-pc/src/system/streamed.rs
+index 0afc194..010add8 100644
+--- a/native/crates/darner-pc/src/system/streamed.rs
++++ b/native/crates/darner-pc/src/system/streamed.rs
+@@ -667,8 +667,12 @@ extern "system" fn begin(bytes: usize, _memory: usize) -> bool {
+ /// Whether the engine is to make textures smaller that are over their budget, for a card with so much of its `[used, room]`: from when
+ /// it has more than Windows gives it until there is some room again, or they would come and go. (Not from where the budgets give back, a tenth before
+ /// that: a card of 10 GB is beyond that most of the time and runs well.) While they are within their budget they are as large as ever.
+-fn shrinks(now: bool, memory: Option<[u64; 2]>) -> bool {
++fn shrinks(now: bool, memory: Option<[u64; 2]>, [out, pool]: [u64; 2]) -> bool {
+     const ROOM_AGAIN: u64 = 512 << 20;
++    // (The pool is what all of the streamed world lies in: once textures fill it, roads and houses are refused. From VI8.)
++    if out > pool / 16 * 15 || (now && out > pool / 8 * 7) {
++        return true;
++    }
+     match memory {
+         Some([used, room]) if used > room => true,
+         Some([used, room]) if room - used >= ROOM_AGAIN => false,
+@@ -677,11 +681,11 @@ fn shrinks(now: bool, memory: Option<[u64; 2]>) -> bool {
+     }
+ }
+ 
+-/// Once a second, with `DARNER_PC_TEXTURES_SHRINK=1` (a test): [`shrinks`].
++/// Once a second: [`shrinks`]. `DARNER_PC_TEXTURES_SHRINK=0` leaves them large.
+ fn shrink() {
+     static WANTED: OnceLock<bool> = OnceLock::new();
+     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+-    if !*WANTED.get_or_init(|| std::env::var("DARNER_PC_TEXTURES_SHRINK").is_ok_and(|v| v.trim() == "1")) {
++    if !*WANTED.get_or_init(|| !std::env::var("DARNER_PC_TEXTURES_SHRINK").is_ok_and(|v| v.trim() == "0")) {
+         return;
+     }
+     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+@@ -692,10 +696,12 @@ fn shrink() {
+     // SAFETY: a byte of the engine's that it only reads, for as long as the program runs.
+     let says = unsafe { AtomicU8::from_ptr((super::base() + place::SHRINKS) as *mut u8) };
+     let now = says.load(Relaxed) != 0;
+-    let to = shrinks(now, crate::render::card_memory_used());
++    // SAFETY: numbers of the engine's, for as long as the program runs.
++    let pool = [place::USED, place::BUDGET].map(|rva| unsafe { AtomicU64::from_ptr((super::base() + rva) as *mut u64) }.load(Relaxed));
++    let to = shrinks(now, crate::render::card_memory_used(), pool);
+     if to != now {
+         says.store(to.into(), Relaxed);
+-        let what = if to { "the card is full: textures over their budget are made smaller" } else { "the card has room: textures are as large as the engine wants them" };
++        let what = if to { "the card or the pool is full: textures over their budget are made smaller" } else { "there is room: textures are as large as the engine wants them" };
+         tracing::info!("streamed memory: {what}");
+     }
+ }
+diff --git a/native/crates/darner-pc/src/system/streamed_tests.rs b/native/crates/darner-pc/src/system/streamed_tests.rs
+index f41ba91..845a7d7 100644
+--- a/native/crates/darner-pc/src/system/streamed_tests.rs
++++ b/native/crates/darner-pc/src/system/streamed_tests.rs
+@@ -347,10 +347,12 @@ fn all_kinds_of_lists_in_any_order() {
+ #[test]
+ fn textures_are_made_smaller_from_a_full_card_until_there_is_room() {
+     let mib = |used: u64, room: u64| Some([used << 20, room << 20]);
+-    assert!(shrinks(false, mib(9150, 9147)));
+-    assert!(shrinks(true, mib(9147, 9147)) && shrinks(true, mib(8700, 9147)), "it does not come and go at the limit");
+-    assert!(!shrinks(false, mib(8800, 9147)), "close to it is not over it");
+-    assert!(!shrinks(true, mib(8600, 9147)) && !shrinks(true, None));
++    assert!(shrinks(false, mib(9150, 9147), [1, 3977]));
++    assert!(shrinks(true, mib(9147, 9147), [1, 3977]) && shrinks(true, mib(8700, 9147), [1, 3977]), "it does not come and go at the limit");
++    assert!(!shrinks(false, mib(8800, 9147), [1, 3977]), "close to it is not over it");
++    assert!(!shrinks(true, mib(8600, 9147), [1, 3977]) && !shrinks(true, None, [1, 3977]));
++    assert!(shrinks(false, mib(100, 9147), [3800, 3977]) && shrinks(true, mib(100, 9147), [3600, 3977]), "a full pool");
++    assert!(!shrinks(false, mib(100, 9147), [3600, 3977]) && !shrinks(true, mib(100, 9147), [3400, 3977]));
+ }
+ 
+ #[test]

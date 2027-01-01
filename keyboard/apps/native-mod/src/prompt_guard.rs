@@ -463,6 +463,11 @@ pub fn grab_free(vk: u32) -> bool {
     KEYS.lock().unwrap_or_else(PoisonError::into_inner).grabs.iter().any(|g| g.0 == vk && g.1.grab)
 }
 
+/// Whether `vk`, held, is no prompt's: a key of the grab on a prompt is that prompt's alone (E is the turn signal at the wheel as well).
+pub fn off_prompts(live: &Live, vk: u32) -> bool {
+    !grab_keys(live).contains(&vk) || grab_free(vk)
+}
+
 /// Whether `vk`, held, may let go of someone.
 pub fn release_free(vk: u32) -> bool {
     KEYS.lock().unwrap_or_else(PoisonError::into_inner).grabs.iter().any(|g| g.0 == vk && g.1.release)

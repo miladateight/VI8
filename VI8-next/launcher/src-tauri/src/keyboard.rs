@@ -158,6 +158,35 @@ fn changed(text: &str, changes: &Lines) -> String {
     out.join(end) + end
 }
 
+/// The lines whose keys stood on one another until 0.2.1, as they were and as they are: the radio on the reload's key, the trunk's and the wheel's
+/// buttons on two things each, picking up a weapon on the wheel's key.
+const APART: [(&str, Option<&str>); 9] = [
+    ("INPUT_HUD_QUICK_SELECT_NEXT_ITEM", Some("WheelDown")),
+    ("INPUT_HUD_QUICK_SELECT_PREV_ITEM", Some("WheelUp")),
+    ("WheelTab", Some("Mouse2, E")),
+    ("INPUT_HUD_QUICK_SELECT_NEXT_WHEEL", Some("none, E")),
+    ("INPUT_VEH_OPEN_VEHICLE_MENU", Some("none, R")),
+    ("INPUT_TAG_TARGET", Some("none, Mouse1")),
+    ("INPUT_DETONATE", Some("none, G")),
+    ("INPUT_PICKUP", None),
+    ("INPUT_DRAW_WEAPON_DRIVING", None),
+];
+const DONE: &str = "# VI8 keys: 2";
+
+/// Once for a file of an earlier version, before the game starts: [`APART`]. A line the player has changed stays theirs.
+pub fn take_apart(dir: &Path) -> Result<()> {
+    let path = dir.join(File::Keys.name());
+    let Some(text) = read(&path)?.filter(|text| !text.contains(DONE)) else { return Ok(()) };
+    let (own, shipped) = (lines(&text), lines(DEFAULT_KEYS));
+    let changes: Lines = APART
+        .iter()
+        .filter(|(name, was)| value(&own, name) == *was)
+        .filter_map(|(name, _)| Some(((*name).to_owned(), value(&shipped, name)?.to_owned())))
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    settings::atomic_write(&path, format!("{DONE}{end}{}", changed(&text, &changes)).as_bytes())
+}
+
 pub fn save(config: &Config, file: File, changes: &Lines) -> Result<Keyboard> {
     let known = |name: &str| match file {
         File::Keys => value(&lines(DEFAULT_KEYS), name).is_some() && !name.eq_ignore_ascii_case("MigratedTo"),
@@ -217,6 +246,26 @@ mod tests {
         assert!(!shown.installed && shown.enabled && shown.keys == shown.defaults && shown.menu_key == "none");
         assert_eq!((shown.keys["BlinkerLeft"].as_str(), shown.keys["HighBeam"].as_str()), ("Q", "T"));
         assert_eq!(std::fs::read_dir(root.path().join("keyboard")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn keys_that_stood_on_one_another_are_taken_apart_once() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("native-bindings.ini");
+        take_apart(root.path()).unwrap();
+        assert!(!path.exists());
+        std::fs::write(&path, "MoveUp = W\nWheelTab = Mouse2, E\nINPUT_DETONATE = none, U\nINPUT_VEH_OPEN_VEHICLE_MENU = none, R\n").unwrap();
+        take_apart(root.path()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let now = lines(&text);
+        assert!(text.starts_with(DONE));
+        assert_eq!((now["WheelTab"].as_str(), now["INPUT_VEH_OPEN_VEHICLE_MENU"].as_str(), now["INPUT_PICKUP"].as_str()), ("Mouse2", "none, N", "none, E"));
+        assert_eq!(now["INPUT_DETONATE"], "none, U", "the player's own");
+        // Put back by hand: it stays.
+        std::fs::write(&path, text.replace("none, N", "none, R")).unwrap();
+        take_apart(root.path()).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("none, R"));
+        assert!(DEFAULT_KEYS.contains(DONE));
     }
 
     #[test]

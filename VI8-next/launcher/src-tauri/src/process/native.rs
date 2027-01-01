@@ -108,6 +108,9 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         child.env("DARNER_NO_MODS", "1");
     } else if root.join("keyboard").join("vi8-keyboard.dll").is_file() {
         // (Beside the folder `mods`, which it reads by itself: VI8's keyboard and mouse, with the player's keys.)
+        if let Err(why) = crate::keyboard::take_apart(&root.join("keyboard")) {
+            eprintln!("The keys of an earlier version stay as they are: {why:#}");
+        }
         child.env("DARNER_MODS_DIR", root.join("keyboard"));
     }
     // (It would ask Windows for administrator rights to write the driver's profile. VI8 has a page for that.)

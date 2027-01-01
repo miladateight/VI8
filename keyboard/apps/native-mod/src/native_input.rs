@@ -6246,7 +6246,9 @@ mod vi8_keys {
 
     #[test]
     fn vi8s_file_has_every_line_of_the_one_it_is_made_from() {
-        assert_eq!(names(VI8), names(DEFAULT_BINDINGS), "run docs/vi8-bindings.pl again");
+        let own = names(VI8);
+        let missing: Vec<&str> = names(DEFAULT_BINDINGS).into_iter().filter(|n| !own.contains(n)).collect();
+        assert!(missing.is_empty(), "run docs/vi8-bindings.pl and vi8-keys-2.pl again: {missing:?}");
         assert_eq!(file_version(VI8), file_version(DEFAULT_BINDINGS));
         assert_eq!(with_later_lines(VI8, &super::Moved::new()), None);
     }
@@ -6261,6 +6263,24 @@ mod vi8_keys {
             assert_eq!(live.actions[&action_hash(name)].keys, [0x52, 0x01], "{name}");
         }
         assert!(lockon_follows_lt(&live, action_hash("INPUT_INTERACT_LOCKON"), LT_SOURCE, false), "the right mouse locks on in a fight");
+    }
+
+    #[test]
+    fn vi8s_keys_do_not_stand_on_one_another() {
+        let live = native_live::parse(VI8, pad_source);
+        let keys = |name: &str| live.actions[&action_hash(name)].clone();
+        // The trunk and the wheel: the mouse buttons select and switch, and step through nothing.
+        for name in ["INPUT_HUD_QUICK_SELECT_NEXT_ITEM", "INPUT_HUD_QUICK_SELECT_PREV_ITEM"] {
+            assert!(keys(name).blocked && !keys(name).keys.iter().any(|k| [1, 2].contains(k)), "{name}");
+        }
+        assert_eq!((live.wheel_tab.as_slice(), keys("INPUT_HUD_QUICK_SELECT_AUDIO_VOLUME_INCREASE").keys.as_slice()), (&[2][..], &[0x45][..]));
+        // The radio has a key that nothing else has.
+        assert_eq!(keys("INPUT_VEH_OPEN_VEHICLE_MENU").keys, [0x4E]);
+        assert_eq!(live.actions.values().filter(|a| a.keys.contains(&0x4E)).count(), 1);
+        assert!(!live.buttons.values().flatten().any(|&k| k == 0x4E));
+        // A weapon on the ground is not the wheel's key, and a gun at the wheel not the turn signal's.
+        assert!(keys("INPUT_PICKUP").blocked && keys("INPUT_PICKUP").keys == [0x45]);
+        assert!(keys("INPUT_DRAW_WEAPON_DRIVING").blocked && keys("INPUT_DRAW_WEAPON_DRIVING").keys == [0x09]);
     }
 
     #[test]

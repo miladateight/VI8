@@ -164,7 +164,7 @@ pub fn frame(base: usize) {
     static STATE: Mutex<State> = Mutex::new(State { keys: Keys { held: [false; 2], ended: false }, on: None, said: false });
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
     let play = our_window_in_front() && larp_hle::native::mouse_captured();
-    let held: Held = crate::native_live::read(|live| [&live.blinkers[0], &live.blinkers[1]].map(|keys| play && keys.iter().any(|&vk| vk_down(vk))));
+    let held: Held = crate::native_live::read(|live| [&live.blinkers[0], &live.blinkers[1]].map(|keys| play && keys.iter().any(|&vk| vk_down(vk) && crate::prompt_guard::off_prompts(live, vk))));
     if held == state.keys.held && state.on.is_none() {
         return;
     }
