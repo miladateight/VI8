@@ -36,8 +36,10 @@ pub(super) fn take(config: &mut Config) {
     let core = config.paths.larp_exe.clone();
     config.paths.larp_exe = core.with_file_name(CORE);
     config.paths.shader_replace = core.with_file_name(SHADERS);
+    // (Its shaders are made otherwise: none of them is any use to VI8's own core, nor the other way round.)
+    config.paths.cache_dir = config.paths.cache_dir.join("rx");
     // (The native engine needs mesh shaders.)
-    config.launch.engine = crate::process::native::ENGINES[0].into();
+    config.launch.engine = crate::process::native::CLASSIC.into();
 }
 
 #[cfg(test)]
@@ -67,10 +69,12 @@ mod tests {
         assert!(has_core(&core) && !has_core(&root.path().join("mine.exe")));
         let mut config = Config::default();
         config.paths.larp_exe = core;
-        config.launch.engine = "native".into();
+        let cache = root.path().join("cache");
+        config.paths.cache_dir = cache.clone();
         take(&mut config);
         assert_eq!(config.paths.larp_exe, root.path().join(CORE));
         assert_eq!(config.paths.shader_replace, root.path().join(SHADERS));
-        assert_eq!(config.launch.engine, "vi8");
+        assert_eq!(config.launch.engine, "classic");
+        assert_eq!(config.paths.cache_dir, cache.join("rx"));
     }
 }

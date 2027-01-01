@@ -15,6 +15,11 @@ function preparationInputs(profile = state.config.launch.console): string {
     ...effects.map(key => state.values[key])])
 }
 
+// It makes its shaders at its own start, and uses none of those that are prepared for the first engine.
+function usesNative(): boolean {
+  return !!state.boot?.native && state.config.launch.engine === 'native' && !state.pc?.oldRadeon
+}
+
 let activeInputs: { paths: string; settings: string; profile: string } | undefined
 // Benchmark variants can use a different profile from the one currently selected.
 const preparedProfiles = new Map<string, string>()
@@ -22,6 +27,7 @@ let preparedInputs: string | undefined
 let launchAfter = false
 
 function shadersReady(profile?: string): boolean {
+  if (usesNative()) return true
   if (profile !== undefined) return preparedProfiles.get(profile) === preparationInputs(profile)
   return !!preparedInputs && preparedInputs === preparationInputs()
 }
@@ -60,4 +66,4 @@ function finishPreparation(): boolean {
   return requested && state.ready && !state.cacheWrite && (!state.cacheEdit || state.cacheEdit.value === state.config.paths.cacheDir)
 }
 
-export { beginPreparation, finishPreparation, playWhenDone, setPlayWhenDone, shadersReady }
+export { beginPreparation, finishPreparation, playWhenDone, setPlayWhenDone, shadersReady, usesNative }

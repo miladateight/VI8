@@ -1,10 +1,12 @@
-# vi8-pack.ps1 0.0.18 CORE.exe LAUNCHER.exe : makes the files of one release in "dist\0.0.18": a setup, a portable zip, SHA256SUMS.txt.
+# vi8-pack.ps1 0.2.0 CORE.exe LAUNCHER.exe DARNER.exe : makes the files of one release in "dist\0.0.18": a setup, a portable zip, SHA256SUMS.txt.
 # With -FullMod FOLDER the same twice more as "VI8-Full-Mod-...": VI8 with the mark that has it put the mods in at its first start
 # (mods\FULL-MOD.md), and the archives of FOLDER, unchanged as their makers released them, so that these need no download.
-# Only the files named here go in: both programs, the replacement shaders (ours, no game data), the scripts and the licences.
+# With -OldRadeon FOLDER the core for Radeon cards before the RX 6000 goes in too: FOLDER\vi8-runtime.exe (branch legacy-gpu) and FOLDER\shader-replace.
+# Only the files named here go in: the programs, the replacement shaders (ours, no game data), the scripts and the licences.
 # Refuses when a file holds a private path, an e-mail address or anything not on the list. Needs NSIS (makensis) for the setup.
 param([Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version, [Parameter(Mandatory)][string]$Core,
-      [Parameter(Mandatory)][string]$Launcher, [string]$Shaders, [string]$FullMod)
+      [Parameter(Mandatory)][string]$Launcher, [Parameter(Mandatory)][string]$Native, [string]$Shaders, [string]$FullMod,
+      [string]$OldRadeon)
 $ErrorActionPreference = 'Stop'
 if (-not $Shaders) { $Shaders = "$PSScriptRoot\vodka-win64\shader-replace" }
 $src = "$PSScriptRoot\VI8-next"; $dist = "$PSScriptRoot\dist\$Version"; $load = "$dist\VI8"
@@ -15,6 +17,14 @@ New-Item -ItemType Directory "$load\licenses", "$load\scripts" -Force | Out-Null
 Copy-Item -LiteralPath $Core "$load\vi8-runtime.exe"; Copy-Item -LiteralPath $Launcher "$load\VI8.exe"
 Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\README.md", "$PSScriptRoot\VERSIONS.md", "$PSScriptRoot\CREDITS.md" $load
 Copy-Item "$src\scripts\get-runtimes.ps1" "$load\scripts"
+# The engine (engines\native).
+Copy-Item -LiteralPath $Native "$load\darner.exe"; Copy-Item "$PSScriptRoot\build\native\darner\LICENSE" "$load\licenses\Darner-LICENSE.txt"
+Copy-Item "$PSScriptRoot\build\native\darner\NOTICE.md" "$load\licenses\Darner-NOTICE.txt"
+Copy-Item "$PSScriptRoot\build\native\darner\THIRD-PARTY-NOTICES.md" "$load\licenses\Darner-THIRD-PARTY-NOTICES.txt"
+if ($OldRadeon) {
+    Copy-Item -LiteralPath "$OldRadeon\vi8-runtime.exe" "$load\vi8-runtime-rx.exe"; Copy-Item -LiteralPath "$OldRadeon\shader-replace" "$load\shader-replace-rx" -Recurse
+    Copy-Item "$PSScriptRoot\engines\old-radeon\FidelityFX-LICENSE.txt" "$load\licenses"
+}
 # The keyboard and mouse (keyboard\ in the source, built by build\tmp\keyboard.ps1); its files with the keys are the player's and never in here.
 New-Item -ItemType Directory "$load\keyboard" | Out-Null
 Copy-Item "$PSScriptRoot\build-vi8\keyboard\release\native_input.dll" "$load\keyboard\vi8-keyboard.dll"
@@ -32,7 +42,7 @@ Copy-Item "$PSScriptRoot\mods\modmee\README.md" "$load\fixes\modmee.md"; Copy-It
 
 function Out-Package([string]$Name, [string[]]$Defines) {
 $files = Get-ChildItem $load -Recurse -File
-$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^(vi8-runtime\.exe|keyboard\\vi8-keyboard\.dll|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|fixes\\(modmee_core-[\d.]+\.dll|modmee\.md)|full-mod\.txt|FULL-MOD\.md|mods_downloads\\(VISE-Runner-Bundle|NativeFirstPerson|NativeQuit|ModmeeCharacterEditor)-[\w.-]+\.zip|shader-replace\\(nvidia-od\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
+$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^((vi8-runtime|vi8-runtime-rx|darner)\.exe|keyboard\\vi8-keyboard\.dll|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|fixes\\(modmee_core-[\d.]+\.dll|modmee\.md)|full-mod\.txt|FULL-MOD\.md|mods_downloads\\(VISE-Runner-Bundle|NativeFirstPerson|NativeQuit|ModmeeCharacterEditor)-[\w.-]+\.zip|shader-replace(-rx)?\\((nvidia-od|wave64|no-ray|no-ray64)\\)?(heap-\d+\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
 if ($odd) { throw "not on the list: $($odd.FullName -join ', ')" }
 $latin = [Text.Encoding]::GetEncoding(28591)
 foreach ($f in $files) {
@@ -43,7 +53,8 @@ foreach ($f in $files) {
     }
 }
 $list = $files | ForEach-Object { 'Delete "$INSTDIR\' + $_.FullName.Substring($load.Length + 1) + '"' }
-if (Test-Path "$load\shader-replace\nvidia-od") { $list = @($list) + 'RMDir "$INSTDIR\shader-replace\nvidia-od"' }
+$list = @($list) + (Get-ChildItem "$load\shader-replace*" -Recurse -Directory | Sort-Object { $_.FullName.Length } -Descending | ForEach-Object { 'RMDir "$INSTDIR\' + $_.FullName.Substring($load.Length + 1) + '"' })
+if (Test-Path "$load\shader-replace-rx") { $list = @($list) + 'RMDir "$INSTDIR\shader-replace-rx"' }
 Set-Content "$dist\uninstall.nsh" $list -Encoding ascii
 $setup = "$dist\$Name-$Version-Setup.exe"
 & $nsis /V2 @Defines "/DVERSION=$Version" "/DPAYLOAD=$load" "/DICON=$src\launcher\src-tauri\icons\icon.ico" "/DOUTFILE=$setup" "/DUNINSTALL_FILES=$dist\uninstall.nsh" "$src\scripts\vi8-setup.nsi"

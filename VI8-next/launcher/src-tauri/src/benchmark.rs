@@ -24,20 +24,43 @@ use crate::{
     settings::{self, DEFAULT, SETTINGS, Values},
 };
 
-const VERSION: &str = "0.7.3+vi8.1";
-const PACKAGE: &str = "virage-v0.7.3-vi8.1-win-x64";
-// VI8's own build of VIrage 0.7.3 (GPL-3.0-or-later). Its source, with what VI8 changed in vi8.patch, is beside it in the
-// same release.
-const SHA256: &str = "9f0eabbcface325935364e1ccd91c24b491e89512fc55ee7bee3cdd63d25f3c9";
-const PACKAGE_URL: &str = "https://github.com/miladateight/VI8/releases/download/tools/virage-v0.7.3-vi8.1-win-x64.zip";
+/// A build of VIrage (GPL-3.0-or-later), from VI8's own releases, where its source lies beside it.
+#[derive(Debug, PartialEq)]
+struct Package {
+    version: &'static str,
+    name: &'static str,
+    sha256: &'static str,
+    url: &'static str,
+}
+
+/// For VI8's first core: VI8's own build of VIrage 0.7.3 (what VI8 changed is in `vi8.patch` beside its source).
+const CLASSIC: Package = Package {
+    version: "0.7.3+vi8.1",
+    name: "virage-v0.7.3-vi8.1-win-x64",
+    sha256: "9f0eabbcface325935364e1ccd91c24b491e89512fc55ee7bee3cdd63d25f3c9",
+    url: "https://github.com/miladateight/VI8/releases/download/tools/virage-v0.7.3-vi8.1-win-x64.zip",
+};
+/// For the native engine, which the one above does not know: VIrage 1.1.2 as its makers built it.
+const NATIVE: Package = Package {
+    version: "1.1.2",
+    name: "virage-v1.1.2-win-x64",
+    sha256: "387703bc62c8e44c2cbf9a6fe3af3fd9f782b0f5963d8e18be1a2893b0bc84b7",
+    url: "https://github.com/miladateight/VI8/releases/download/tools/virage-v1.1.2-win-x64.zip",
+};
+
+fn package_for(native: bool) -> &'static Package {
+    if native { &NATIVE } else { &CLASSIC }
+}
 
 #[test]
 fn the_benchmark_package_comes_from_vi8s_own_releases() {
     let url = |s: &str| reqwest::Url::parse(s).unwrap();
-    assert!(PACKAGE_URL.ends_with(&format!("/{PACKAGE}.zip")));
-    let from = [url(PACKAGE_URL)];
-    assert!(crate::own_update::may_redirect(&from, &url("https://release-assets.githubusercontent.com/a?b=c")));
-    assert!(!crate::own_update::may_redirect(&from, &url("https://example.org/a")));
+    for package in [&CLASSIC, &NATIVE] {
+        assert!(package.url.ends_with(&format!("/{}.zip", package.name)) && package.sha256.len() == 64);
+        let from = [url(package.url)];
+        assert!(crate::own_update::may_redirect(&from, &url("https://release-assets.githubusercontent.com/a?b=c")));
+        assert!(!crate::own_update::may_redirect(&from, &url("https://example.org/a")));
+    }
 }
 const DISTURBED: &str = "Benchmark was disturbed by background load or window focus loss.";
 const DOWNLOAD_LIMIT: u64 = 256 * 1024 * 1024;
@@ -258,7 +281,8 @@ fn cache_ready(root: &Path) -> bool {
     false
 }
 
-pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
+pub fn overview(base: &Path, control: &Control, cache_dir: &Path, native: bool) -> Overview {
+    let package = package_for(native);
     let active = control.active.load(Ordering::Acquire);
     let mut runs: Vec<_> = directories(&base.join("benchmarks"))
         .into_iter()
@@ -286,14 +310,14 @@ pub fn overview(base: &Path, control: &Control, cache_dir: &Path) -> Overview {
         })
         .collect();
     runs.sort_by(|a, b| (&b.meta.started, &b.id).cmp(&(&a.meta.started, &a.id)));
-    let virage_installed = complete(&base.join("benchmark-tools").join(PACKAGE));
+    let virage_installed = complete(&base.join("benchmark-tools").join(package.name));
     Overview {
         active,
         // Active runs poll history. Avoid scanning the cache during measurements.
         cache_ready: !active && cache_ready(cache_dir),
         virage_installed,
         downloading: active && !virage_installed,
-        virage_version: VERSION,
+        virage_version: package.version,
         runs,
     }
 }
@@ -337,9 +361,9 @@ fn complete(dir: &Path) -> bool {
         && dir.join("manifest.json").is_file()
 }
 
-fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
+fn install(base: &Path, package: &Package, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
     let tools = base.join("benchmark-tools");
-    let installed = tools.join(PACKAGE);
+    let installed = tools.join(package.name);
     if complete(&installed) {
         return Ok(Some(installed));
     }
@@ -373,11 +397,11 @@ fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
     if cancel.is_cancelled() {
         return Ok(None);
     }
-    let Some(archive) = download(client.get(PACKAGE_URL), cancel, &tools)? else {
+    let Some(archive) = download(client.get(package.url), package, cancel, &tools)? else {
         return Ok(None);
     };
     zip::ZipArchive::new(archive)?.extract(staging.path())?;
-    let unpacked = staging.path().join(PACKAGE);
+    let unpacked = staging.path().join(package.name);
     ensure!(complete(&unpacked), "The VIrage archive is incomplete");
     if cancel.is_cancelled() {
         return Ok(None);
@@ -388,6 +412,7 @@ fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
 
 fn download(
     request: reqwest::RequestBuilder,
+    package: &Package,
     cancel: &CancellationToken,
     tools: &Path,
 ) -> Result<Option<File>> {
@@ -409,8 +434,8 @@ fn download(
         }
         let actual = format!("{:x}", hash.finalize());
         ensure!(
-            actual.eq_ignore_ascii_case(SHA256),
-            "SHA-256 mismatch for {PACKAGE}. Expected {SHA256}, received {actual}"
+            actual.eq_ignore_ascii_case(package.sha256),
+            "SHA-256 mismatch for {}. Expected {}, received {actual}", package.name, package.sha256
         );
         archive.seek(SeekFrom::Start(0))?;
         Ok::<_, anyhow::Error>(Some(archive))
@@ -805,7 +830,7 @@ pub fn run(
     // Ordinary Win32 paths: a verbatim prefix would reach the game's virtual drive.
     let mut core = std::path::absolute(&config.paths.larp_exe)?;
     let root = core.parent().context("Invalid engine path")?.to_owned();
-    let native = crate::process::native::chosen(config);
+    let native = crate::process::native::plays(config);
     if native {
         core = crate::process::native::game_in(&root);
     }
@@ -827,7 +852,7 @@ pub fn run(
     // (`VI8_VIRAGE`: another version of the benchmark, to compare the engines with one that knows both.)
     let package = match std::env::var_os("VI8_VIRAGE") {
         Some(package) => package.into(),
-        None => match install(base, cancel)? {
+        None => match install(base, package_for(native), cancel)? {
             Some(package) => package,
             None => return Ok(()),
         },
@@ -894,7 +919,8 @@ pub fn run(
                 crate::process::native::renamed(&mut runner, &root, &config.launch.console);
                 ("DARNER_", root.join(crate::process::native::CACHE))
             } else {
-                ("LARP_", config.paths.cache_dir.clone())
+                // (As the start has it: an old Radeon's core keeps a cache of its own.)
+                ("LARP_", env_value(&play, "LARP_CACHE_DIR").map_or_else(|| config.paths.cache_dir.clone(), PathBuf::from))
             };
             runner
                 .current_dir(&package)
@@ -935,7 +961,7 @@ pub fn run(
                 message: None,
                 settings: snapshot,
                 vodka: include_str!("../../../VI8-VERSION").trim().to_owned(),
-                virage: VERSION.to_owned(),
+                virage: package_for(native).version.to_owned(),
                 adapter: adapter.clone(),
                 partial_fps: None,
             };
@@ -1082,7 +1108,7 @@ mod tests {
                     message: None,
                     settings: Values::new(),
                     vodka: "test".into(),
-                    virage: VERSION.into(),
+                    virage: CLASSIC.version.into(),
                     adapter: None,
                     partial_fps: None,
                 };
@@ -1093,7 +1119,7 @@ mod tests {
             Ok(())
         })();
         assert!(result.unwrap_err().to_string().contains("1"));
-        let history = overview(base.path(), &control, base.path());
+        let history = overview(base.path(), &control, base.path(), false);
         assert_eq!(history.runs.len(), 1);
         let warmup = &history.runs[0].meta;
         assert!(warmup.warmup);
@@ -1155,7 +1181,7 @@ mod tests {
                     message: None,
                     settings: Values::new(),
                     vodka: "test".into(),
-                    virage: VERSION.into(),
+                    virage: CLASSIC.version.into(),
                     adapter: None,
                     partial_fps: None,
                 };
@@ -1164,7 +1190,7 @@ mod tests {
             Ok(())
         })();
         let error = result.unwrap_err().to_string();
-        let history = overview(base.path(), &control, base.path());
+        let history = overview(base.path(), &control, base.path(), false);
         assert_eq!(history.runs.len(), 1);
         assert_eq!(history.runs[0].meta.status, "contaminated");
         assert_eq!(
@@ -1214,17 +1240,18 @@ mod tests {
     #[test]
     fn installed_package_skips_download() {
         let base = tempfile::tempdir().unwrap();
-        let package = base.path().join("benchmark-tools").join(PACKAGE);
+        let package = base.path().join("benchmark-tools").join(CLASSIC.name);
         fs::create_dir_all(package.join("tools")).unwrap();
         for file in ["virage.exe", "tools/virage.dll", "manifest.json"] {
             fs::write(package.join(file), []).unwrap();
         }
         let control = Control::default();
         control.active.store(true, Ordering::Release);
-        let status = overview(base.path(), &control, base.path());
+        let status = overview(base.path(), &control, base.path(), false);
         assert!(status.virage_installed && !status.downloading);
+        assert!(!overview(base.path(), &control, base.path(), true).virage_installed, "each engine has a build of its own");
         assert_eq!(
-            install(base.path(), &control.reset()).unwrap(),
+            install(base.path(), &CLASSIC, &control.reset()).unwrap(),
             Some(package)
         );
     }
@@ -1246,7 +1273,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             thread::scope(|scope| {
                 scope.spawn(|| {
-                    tx.send(download(request, &cancel, base.path())).unwrap();
+                    tx.send(download(request, &CLASSIC, &cancel, base.path())).unwrap();
                 });
                 let (mut socket, _) = server.accept().unwrap();
                 let mut buf = [0; 1024];
@@ -1265,7 +1292,7 @@ mod tests {
                 );
             });
             assert_eq!(fs::read_dir(base.path()).unwrap().count(), 0);
-            assert!(install(base.path(), &cancel).unwrap().is_none());
+            assert!(install(base.path(), &CLASSIC, &cancel).unwrap().is_none());
         }
     }
 
@@ -1289,7 +1316,7 @@ mod tests {
             message: None,
             settings: Values::new(),
             vodka: "test".into(),
-            virage: VERSION.into(),
+            virage: CLASSIC.version.into(),
             adapter: None,
             partial_fps: None,
         };

@@ -10,7 +10,7 @@ import { launcherScript, statements } from './launcher-source.mjs'
 const names = ['gameFileWarning', 'runtimeInstallStatus', 'runtimePercent', 'selectedFrameGenProvider', 'frameGenProvider', 'launchHook', 'selectedLaunchHook', 'getFieldDimState', 'runAction',
   'showFirstRun', 'requiredSetupFailure', 'firstRunReady', 'firstRunPlayHint', 'firstRunSubtitle',
   'settingValue', 'formatChoiceLabel', 'beginPreparation', 'finishPreparation',
-  'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady', 'isPlaying',
+  'setPlayWhenDone', 'playWhenDone', 'preparationInputs', 'preparationPaths', 'shadersReady', 'usesNative', 'isPlaying',
   'playHeading', 'statusText', 'activityText', 'updateTopbarLiveChip', 'updateActionbar', 'updateShaderDrawer', 'runtimeNote', 'dlssFgStackState',
   'requestPlayAfterFocus', 'renderFactsBarInner']
 const variables = ['TITLE_CASE', 'activeInputs', 'preparedProfiles', 'preparedInputs', 'launchAfter', 'focusAfterStart']
@@ -41,6 +41,22 @@ function fixture(nvidia = true) {
   runInNewContext(script, state)
   return state
 }
+
+test('the native engine makes its shaders itself: nothing to prepare, where it is there and the card can', () => {
+  const s = fixture()
+  s.boot = { native: true }
+  s.config.launch.engine = 'native'
+  assert.ok(s.usesNative() && s.shadersReady() && s.shadersReady('series-x'))
+  assert.doesNotMatch(s.renderFactsBarInner(), /data-process="shaders"/)
+  s.config.launch.engine = 'classic'
+  assert.equal(s.shadersReady(), false)
+  s.config.launch.engine = 'native'
+  s.boot.native = false
+  assert.equal(s.shadersReady(), false)
+  s.boot.native = true
+  s.pc = { oldRadeon: true }
+  assert.equal(s.shadersReady(), false)
+})
 
 test('Play when done is consumed once and only a successful current run establishes readiness', () => {
   const s = fixture()
@@ -186,7 +202,7 @@ test('footer shows the current setup, can cancel with missing data, and estimate
   s.ready = false
   assert.deepEqual([...s.statusText()], ['Finish setup to play', ''])
   s.process = { kind: 'shaders', active: true }
-  for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'shader-progress', 'play-after-label', 'play-after', 'shader-pct', 'shader-eta']) {
+  for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'prepare-only', 'shader-progress', 'play-after-label', 'play-after', 'shader-pct', 'shader-eta']) {
     s.elements[id] = { classList: { toggle() {} } }
   }
   s.updateActionbar()
@@ -212,7 +228,7 @@ test('first run keeps a secondary menu and keyboard preparation focuses the chec
   for (const moved of [false, true]) {
     const s = fixture()
     const doc = s.document = { body: {} }
-    for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'shader-progress', 'play-after-label', 'play-after']) {
+    for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'prepare-only', 'shader-progress', 'play-after-label', 'play-after']) {
       s.elements[id] = { classList: { toggle(key, on) { this[key] = on } }, focus() { doc.activeElement = this } }
     }
     s.ready = false
@@ -328,7 +344,7 @@ test('Play and Settings install only missing components and preserve a custom gr
 
 test('Play can join an automatic runtime download while manual installation and preparation stay exclusive', () => {
   const s = fixture()
-  for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'shader-progress', 'play-after-label', 'play-after']) {
+  for (const id of ['topbar-launch', 'launch-more', 'prepare-play', 'prepare-only', 'shader-progress', 'play-after-label', 'play-after']) {
     s.elements[id] = { classList: { toggle() {} } }
   }
   s.runtimeBusy = true

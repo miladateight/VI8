@@ -5,7 +5,7 @@ import { icons } from '../controls'
 import { renderNoticeActions, setNotice } from '../feedback'
 import { listSeparator, t } from '../i18n'
 import { saveConfig } from '../persistence'
-import { shadersReady } from '../preparation'
+import { shadersReady, usesNative } from '../preparation'
 import { el, isBusyProcess, tx } from '../render'
 import { state } from '../state'
 import { cardLacks } from '../tune'
@@ -198,7 +198,7 @@ function shaderStep(): string {
   else if (process?.failed) {
     const failure = refineFailureNotice(process)
     detail = `<div id="setup-shader-recovery">${errorLine(failure.text)}${renderNoticeActions(failure.actions)}</div>`
-  } else if (prepared) detail = ''
+  } else if (prepared) detail = usesNative() ? `<small>${tx("The first start makes the game's program on this PC and takes several minutes.")}</small>` : ''
   const later = !prepared && !process?.active
   const actions = current ? `
     <button type="button" class="btn sm${later ? ' ghost' : ' primary'}" id="setup-finish" data-onboard="finish"${setupBlocked('finish') ? ' disabled' : ''}>

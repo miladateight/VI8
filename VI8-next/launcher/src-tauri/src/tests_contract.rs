@@ -84,7 +84,7 @@ fn empty_config_has_the_windows_wire_defaults() {
             "streamBudget": null, "cardBudget": null, "keptMipsMb": null,
             "ultimateEdition": false, "viceCityPack": false,
             "dlssPreset": "default", "rrPreset": "auto", "dlssInt8": "off", "rt": "hardware", "mipBias": null,
-            "subrenderWorkers": 0, "engine": "vi8", "lazyPipelines": false, "prepareMode": "full",
+            "subrenderWorkers": 0, "engine": "native", "lazyPipelines": false, "prepareMode": "full",
             "hidePipelineBanner": false, "autoMinimize": true, "autoRuntimes": true,
             "gameLanguage": "auto", "ultrawide": false, "noLetterbox": false, "disableNativeMods": false,
             "allowTearing": true, "vsync": false, "asyncCompute": true,

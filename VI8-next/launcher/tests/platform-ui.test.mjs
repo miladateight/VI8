@@ -38,7 +38,7 @@ function fixture() {
     updateSyncPill() {}, flashSaved() {}, updateChrome() {}, redraw() {}, flushPendingWrites() {},
     reportSaveFailure(error) { calls.push(['failure', error]) },
     bindingDefaults: {}, definitions: new Map(), search: '', settingsTab: 'launcher', launchAfter: false, focusAfterStart: false,
-    playWhenDone: () => false, updateTopbarLiveChip() {}, updateShaderDrawer() {}, renderPane() {},
+    playWhenDone: () => false, usesNative: () => false, updateTopbarLiveChip() {}, updateShaderDrawer() {}, renderPane() {},
     setupChecks: [], setupRevision: 0, setupReport: {}, ready: true, tab: 'Settings',
     document: { getElementById() {}, querySelectorAll() { return [] }, querySelector() {}, body: {}, activeElement: null },
     drawSettingsTabContent() {}, syncSettingsCounts() {}, updateSetupBadge() {}, settingValue: () => '', setNotice() {},
@@ -151,7 +151,7 @@ test('cancelling both import choices leaves the prior settings pending', async (
 
 function actionbar(s) {
   const elements = {}
-  for (const key of ['topbar-launch', 'launch-more', 'prepare-play', 'shader-progress', 'play-after-label', 'play-after']) {
+  for (const key of ['topbar-launch', 'launch-more', 'prepare-play', 'prepare-only', 'shader-progress', 'play-after-label', 'play-after']) {
     elements[key] = { classList: { toggle() {} } }
   }
   s.el = key => elements[key]

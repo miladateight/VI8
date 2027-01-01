@@ -162,6 +162,8 @@ export interface Bootstrap {
   platform: PlatformFacts
   startupStatus: import('./api/diagnostics').DiagnosticStatus | null
   firstRun: boolean
+  /** The native engine lies beside the core. */
+  native: boolean
   appVersion: string
   systemLanguage: string | null
   config: Config

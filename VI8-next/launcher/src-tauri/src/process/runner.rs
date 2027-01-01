@@ -233,10 +233,6 @@ impl Runner {
         let nvidia = configure_for_vendor(&mut config, kind, vendor)?;
         self.check_cancelled()?;
         let mut first = planned(&ctx, &config, &root, kind, false)?;
-        let native = kind == Kind::Play && native::chosen(&config);
-        if native {
-            first = native::start(&first, &config, &root, true)?;
-        }
         self.check_cancelled()?;
         let overrides = if kind == Kind::Play {
             let changes = ctx.settings_changes(&config, changes);
@@ -244,6 +240,10 @@ impl Runner {
         } else {
             None
         };
+        // (After the settings are written: it reads them for its start.)
+        if kind == Kind::Play && native::plays(&config) {
+            first = native::start(&first, &config, &root, true)?;
+        }
         self.history
             .lock()
             .unwrap()

@@ -1,18 +1,21 @@
-//! The second engine: Darner (TrustNo1, GPL-3.0-or-later, from Hustler by CoinTosser), which makes a Windows program of the
-//! title on the player's PC and draws it with a renderer of its own. `darner.exe` lies beside VI8's core, where it finds the same
-//! mods and runtimes, makes the folder `native` there, and is started in the core's place with the same choices. What it keeps
-//! stays apart: saves, settings and logs in `data-native`, caches in `cache-native`. The title's folder is only read.
+//! VI8's engine: Darner (TrustNo1, GPL-3.0-or-later, from Hustler by CoinTosser) with VI8's changes, which makes a Windows program
+//! of the title on the player's PC and draws it with a renderer of its own. `darner.exe` lies beside VI8's first core, where it
+//! finds the same mods and runtimes, makes the folder `native` there, and is started in the core's place with the same choices. It
+//! plays on with the same saves and settings (both keep them alike); its logs are in `data-native`, its caches in `cache-native`.
+//! The title's folder is only read. Where it is not there, or the card is too old for it, the first core plays.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 
 use crate::{config::Config, save_import, settings};
 
 pub(crate) const NATIVE: &str = "native";
-/// `launch.engine`'s values. The first is VI8's own core.
-pub(crate) const ENGINES: &[&str] = &["vi8", NATIVE];
+/// VI8's first core.
+pub(crate) const CLASSIC: &str = "classic";
+/// `launch.engine`'s values. (Up to 0.1.9 it was `vi8`, written down without having been chosen: it becomes the default.)
+pub(crate) const ENGINES: &[&str] = &[NATIVE, CLASSIC];
 const DATA: &str = "data-native";
 pub(crate) const CACHE: &str = "cache-native";
 
@@ -25,8 +28,17 @@ const SHARED: &[&str] = &[
     "UPSCALER", "UPSCALER_SCALE", "VIGNETTE", "VSYNC", "WEATHER_FIX", "XESS_PATH",
 ];
 
-pub(crate) fn chosen(config: &Config) -> bool {
+/// Whether it plays: it is chosen, it is there, and the card is none of those that need the core for old Radeons.
+pub(crate) fn plays(config: &Config) -> bool {
+    let core = &config.paths.larp_exe;
     config.launch.engine == NATIVE
+        && core.parent().is_some_and(there)
+        && !super::old_radeon::wanted(crate::hardware::detect().vendor_id, core)
+}
+
+/// Whether it is in `root`.
+pub(crate) fn there(root: &Path) -> bool {
+    cfg!(windows) && program(root).is_file()
 }
 
 /// The engine's program, in `root` (the folder of VI8's core).
@@ -38,18 +50,14 @@ pub(crate) fn data_dir(root: &Path) -> PathBuf {
     root.join(DATA)
 }
 
-/// The start of VI8's core, `core`, as a start of the native engine. `play`: a player's own start and not a benchmark's, which
-/// takes the settings and a copy of the saves along the first time.
+/// The start of VI8's core, `core`, as a start of the native engine. `play`: a player's own start and not a benchmark's, before
+/// the first of which the saves are backed up.
 pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) -> Result<Command> {
     let program = program(root);
-    ensure!(
-        program.is_file(),
-        "The Native engine is not installed ({} is missing). Choose VI8 in Settings → System → Engine, or install the version of VI8 that brings it.",
-        program.display()
-    );
-    let (data, cache) = (data_dir(root), root.join(CACHE));
+    let (home, cache) = (data_dir(root), root.join(CACHE));
+    let data = crate::config::absolute(&config.paths.data_dir)?;
     if play {
-        bring_along(&config.paths.data_dir, &data, by_dlss(core))?;
+        keep_saves(&data, &home)?;
     }
     let mut child = super::command(&program);
     child
@@ -57,9 +65,11 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         .arg("run")
         .arg(config.paths.game_dir.join(crate::config::GAME_EXE))
         .args(["--console", &config.launch.console])
-        .env("DARNER_HOME", &data)
+        .env("DARNER_HOME", &home)
         .env("DARNER_DATA_DIR", &data)
         .env("DARNER_CACHE_DIR", &cache)
+        // (Options it has renamed stay in the settings file by the names VI8 knows.)
+        .env("DARNER_FORMER_KEYS", "1")
         // (VI8 brings it, and its newer versions.)
         .env("DARNER_UPDATE_CHECK", "0");
     for (name, value) in core.get_envs() {
@@ -69,6 +79,14 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         }
     }
     unlocked(core, &mut child);
+    let chosen = settings::load(&data)?;
+    if asks_for_dlss(&chosen) && !by_dlss(core) {
+        child.env("DARNER_FRAME_GENERATOR", "fsr");
+    }
+    // (Its settings file has no such rates; its variable takes any.)
+    if let Some(rate @ ("25" | "35")) = chosen.get("frame_rate").map(String::as_str) {
+        child.env("DARNER_FRAME_RATE", rate);
+    }
     if config.launch.disable_native_mods {
         child.env("DARNER_NO_MODS", "1");
     } else if root.join("keyboard").join("vi8-keyboard.dll").is_file() {
@@ -76,7 +94,7 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         child.env("DARNER_MODS_DIR", root.join("keyboard"));
     }
     // (It would ask Windows for administrator rights to write the driver's profile. VI8 has a page for that.)
-    decline_profile(&data);
+    decline_profile(&home);
     Ok(child)
 }
 
@@ -104,26 +122,28 @@ pub(crate) fn by_dlss(core: &Command) -> bool {
     value(core, "LARP_MFG_UNLOCKER").is_some() || matches!(crate::hardware::detect().arch.as_str(), "ada" | "blackwell")
 }
 
-/// The player's settings as this engine can keep them: told to generate by DLSS where that cannot (`by_dlss`), it makes none.
+/// Told to generate by DLSS where that cannot (`by_dlss`), this engine makes no frames in between: FSR makes them then.
+fn asks_for_dlss(chosen: &settings::Values) -> bool {
+    !matches!(chosen.get("frame_generator").map(String::as_str), Some("fsr" | "xess"))
+}
+
+/// A benchmark's settings as this engine can keep them.
 pub(crate) fn fitted(settings: &str, by_dlss: bool) -> Result<String> {
-    let chosen = settings::parse(settings);
-    let asked = !matches!(chosen.get("frame_generator").map(String::as_str), Some("fsr" | "xess"));
-    if asked && !by_dlss {
+    if asks_for_dlss(&settings::parse(settings)) && !by_dlss {
         return settings::rewrite(settings, &settings::Values::from([("frame_generator".to_owned(), "fsr".to_owned())]));
     }
     Ok(settings.to_owned())
 }
 
-/// The player's settings and a copy of the saves, where the native engine has none of its own yet. VI8's stay as they are.
-fn bring_along(from: &Path, to: &Path, by_dlss: bool) -> Result<()> {
-    let (theirs, ours) = (settings::path(from), settings::path(to));
-    if theirs.is_file() && !ours.exists() {
-        settings::atomic_write(&ours, fitted(&settings::read_optional(&theirs)?, by_dlss)?.as_bytes()).context("Copying the settings to the Native engine")?;
+/// A backup of the saves before this engine writes among them for the first time. (Without one it does not start.)
+fn keep_saves(data: &Path, home: &Path) -> Result<()> {
+    let done = home.join("saves-backed-up");
+    if done.exists() {
+        return Ok(());
     }
-    std::fs::create_dir_all(to)?;
-    if save_import::shown_slots(&from.join(save_import::TITLE).join("saves")).0 > 0 && save_import::check_importable(to).is_ok() {
-        save_import::import_saves(from, to).context("Copying the saves to the Native engine")?;
-    }
+    save_import::before_engine(data).context("Backing up the saves before the first start of the Native engine")?;
+    std::fs::create_dir_all(home)?;
+    std::fs::write(done, "VI8 backed the saves up before this engine first used them.\r\n")?;
     Ok(())
 }
 
@@ -168,7 +188,7 @@ pub(crate) fn renamed(runner: &mut Command, root: &Path, console: &str) {
 mod tests {
     use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
-    use super::{DATA, NATIVE, bring_along, chosen, fitted, game_in, hands_over, program, renamed, start};
+    use super::{CLASSIC, DATA, NATIVE, fitted, game_in, hands_over, keep_saves, plays, program, renamed, start};
     use crate::{config::Config, settings};
 
     fn env(command: &Command) -> BTreeMap<String, Option<String>> {
@@ -180,7 +200,8 @@ mod tests {
         fs::create_dir_all(program(root).parent().unwrap()).unwrap();
         fs::write(program(root), "").unwrap();
         let mut config = Config::default();
-        config.launch.engine = NATIVE.into();
+        assert_eq!(config.launch.engine, NATIVE, "what a new installation plays with");
+        config.paths.larp_exe = root.join("vi8-runtime.exe");
         config.launch.console = "series-s".into();
         config.paths.game_dir = root.join("title");
         config.paths.data_dir = root.join("data");
@@ -188,10 +209,10 @@ mod tests {
     }
 
     #[test]
-    fn it_is_started_with_what_both_engines_know_and_folders_of_its_own() {
+    fn it_is_started_with_what_both_engines_know_and_the_players_own_data() {
         let root = tempfile::tempdir().unwrap();
         let config = installed(root.path());
-        assert!(chosen(&config) && !chosen(&Config::default()));
+        assert!(plays(&config));
         let mut core = Command::new(root.path().join("vi8-runtime.exe"));
         core.env("LARP_MFG_UNLOCKER", "u.dll").env("LARP_UPSCALER", "dlss").env("LARP_CACHE_DIR", "ours").env("LARP_SHADER_REPLACE", "ours").env("LARP_RESOLUTION", "1920x1080");
         let child = start(&core, &config, root.path(), true).unwrap();
@@ -205,7 +226,12 @@ mod tests {
         assert_eq!(env["DARNER_MFG_UNLOCKER_DLL"].as_deref(), Some("u.dll"), "the unlocker by the name this engine knows");
         assert_eq!(env["DARNER_RESOLUTION"].as_deref(), Some("1920x1080"));
         assert!(env["DARNER_CACHE_DIR"].as_deref().unwrap().ends_with("cache-native") && !env.contains_key("DARNER_SHADER_REPLACE"));
-        assert!(env["DARNER_DATA_DIR"].as_deref().unwrap().ends_with(DATA));
+        assert!(env["DARNER_HOME"].as_deref().unwrap().ends_with(DATA));
+        assert_eq!(env["DARNER_DATA_DIR"].as_deref(), config.paths.data_dir.to_str(), "the saves and settings both engines share");
+        assert!(!env.contains_key("DARNER_FRAME_RATE"));
+        settings::atomic_write(&settings::path(&config.paths.data_dir), b"[picture]\nframe_rate = 25\n").unwrap();
+        let env = self::env(&start(&core, &config, root.path(), false).unwrap());
+        assert_eq!(env["DARNER_FRAME_RATE"].as_deref(), Some("25"), "a rate its settings file does not know");
         // Nothing in the title's folder, and the question about the driver's profile answered.
         assert!(!root.path().join("title").exists());
         assert!(root.path().join("data-native/nv-heap-declined").is_file());
@@ -215,52 +241,42 @@ mod tests {
     }
 
     #[test]
-    fn without_it_the_player_is_told() {
+    fn where_it_is_not_or_is_not_wanted_the_first_core_plays() {
         let root = tempfile::tempdir().unwrap();
-        let config = Config::default();
-        let why = start(&Command::new("vi8-runtime.exe"), &config, root.path(), true).unwrap_err().to_string();
-        assert!(why.contains("not installed") && !root.path().join(DATA).exists());
+        let mut config = installed(root.path());
+        config.launch.engine = CLASSIC.into();
+        assert!(!plays(&config));
+        config.launch.engine = NATIVE.into();
+        fs::remove_file(program(root.path())).unwrap();
+        assert!(!plays(&config));
     }
 
     #[test]
-    fn the_settings_go_along_once_and_the_players_own_stay() {
+    fn the_saves_are_backed_up_once_before_it_first_writes_among_them() {
+        use crate::save_import::{TITLE, save_layout};
         let root = tempfile::tempdir().unwrap();
-        let (ours, its) = (root.path().join("data"), root.path().join("data-native"));
-        settings::atomic_write(&settings::path(&ours), b"[picture]\nupscaler = dlss\n").unwrap();
-        bring_along(&ours, &its, true).unwrap();
-        assert_eq!(fs::read(settings::path(&its)).unwrap(), b"[picture]\nupscaler = dlss\n");
-        settings::atomic_write(&settings::path(&its), b"[picture]\nupscaler = fsr\n").unwrap();
-        bring_along(&ours, &its, true).unwrap();
-        assert_eq!(fs::read(settings::path(&its)).unwrap(), b"[picture]\nupscaler = fsr\n");
-        assert_eq!(fs::read(settings::path(&ours)).unwrap(), b"[picture]\nupscaler = dlss\n");
-    }
-
-    #[test]
-    fn the_saves_are_copied_once_and_both_engines_keep_their_own() {
-        use crate::save_import::{TITLE, save_layout, shown_slots};
-        let root = tempfile::tempdir().unwrap();
-        let (ours, its) = (root.path().join("data"), root.path().join("data-native"));
-        let game = |data: &Path| data.join(TITLE).join("saves/0009000000000001/00000000-0000-0000-0000-00007952987a");
-        let save = |data: &Path, name: &str, text: &str| {
-            let dir = save_layout::container_dir(&game(data), name).join("v1");
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("manifest"), save_layout::manifest(name, "", &[text])).unwrap();
-            fs::write(dir.join("blobs"), 1u32.to_le_bytes()).unwrap();
-            fs::write(dir.join("0"), text).unwrap();
-            dir.join("0")
+        let (data, home) = (root.path().join("data"), root.path().join("data-native"));
+        let slot = save_layout::container_dir(&data.join(TITLE).join("saves/0009000000000001/00000000-0000-0000-0000-00007952987a"), "SARC0001");
+        fs::create_dir_all(slot.join("v1")).unwrap();
+        fs::write(slot.join("v1/manifest"), save_layout::manifest("SARC0001", "", &["part"])).unwrap();
+        fs::write(slot.join("v1/blobs"), 1u32.to_le_bytes()).unwrap();
+        fs::write(slot.join("v1/0"), "played").unwrap();
+        let backups = || {
+            let all: Vec<_> = fs::read_dir(data.join(TITLE)).unwrap().map(|e| e.unwrap().path()).filter(|p| p.file_name().unwrap() != "saves").collect();
+            all
         };
-        let first = save(&ours, "SARC0001", "played with VI8");
-        let shown = |data: &Path| shown_slots(&data.join(TITLE).join("saves")).0;
-        assert_eq!((shown(&ours), shown(&its)), (1, 0), "the stand-in is a save as the game has them");
-        bring_along(&ours, &its, false).unwrap();
-        let copy = its.join(first.strip_prefix(&ours).unwrap());
-        assert_eq!((shown(&ours), shown(&its)), (1, 1));
-        assert_eq!(fs::read(&copy).unwrap(), b"played with VI8");
-        // Played on with the native engine: the next start leaves both alone.
-        fs::write(&copy, "played with Native").unwrap();
-        bring_along(&ours, &its, false).unwrap();
-        assert_eq!(fs::read(&copy).unwrap(), b"played with Native");
-        assert_eq!(fs::read(&first).unwrap(), b"played with VI8");
+        keep_saves(&data, &home).unwrap();
+        let first = backups();
+        assert_eq!(first.len(), 1);
+        let copy = first[0].join(slot.strip_prefix(data.join(TITLE)).unwrap()).join("v1/0");
+        assert_eq!(fs::read(copy).unwrap(), b"played");
+        assert_eq!(fs::read(slot.join("v1/0")).unwrap(), b"played", "the player's own stay where they are");
+        keep_saves(&data, &home).unwrap();
+        assert_eq!(backups(), first);
+        // A new player has nothing to keep yet.
+        let new = root.path().join("new");
+        keep_saves(&new, &root.path().join("new-native")).unwrap();
+        assert!(!new.exists());
     }
 
     #[test]

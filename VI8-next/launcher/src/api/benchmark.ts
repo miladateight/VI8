@@ -58,7 +58,7 @@ export interface BenchmarkRequest {
   keepGoing?: boolean
 }
 
-export const benchmarkHistory = (cacheDir: string) => invoke<BenchmarkOverview>('benchmark_history', { cacheDir })
+export const benchmarkHistory = (cacheDir: string, native: boolean) => invoke<BenchmarkOverview>('benchmark_history', { cacheDir, native })
 export const openBenchmarkRun = (id: string) => invoke<void>('open_benchmark_run', { id })
 export const deleteBenchmarkRun = (id: string) => invoke<void>('delete_benchmark_run', { id })
 export const startBenchmark = (config: Config, request: BenchmarkRequest) =>

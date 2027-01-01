@@ -153,6 +153,15 @@ pub(crate) fn before_update(base: &Path, version: &str) -> Result<()> {
     Ok(())
 }
 
+/// Before another engine writes among the saves in `data`.
+pub(crate) fn before_engine(data: &Path) -> Result<()> {
+    let title = data.join(TITLE);
+    if regular_directory(&title.join("saves"))? {
+        snapshot(&title, Reason::Engine).map_err(|error| full_drive(error, data))?;
+    }
+    Ok(())
+}
+
 pub(super) fn full_drive(error: anyhow::Error, dir: &Path) -> anyhow::Error {
     let full = error
         .chain()

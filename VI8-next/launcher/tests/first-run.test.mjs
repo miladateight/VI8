@@ -27,7 +27,7 @@ function fixture() {
     configQueue: Promise.resolve(), savingCount: 0, updateRevision: 0, structuredClone,
     t: (key, ...args) => key.replace(/\{(\d+)\}/g, (_, pos) => String(args[pos])),
     listSeparator: () => ', ', cardLacks: pc => ({ needed: pc?.missing ?? [], wanted: [] }),
-    backendText: String, saveDate: String, shadersReady: () => false, el: id => elements[id], updateChrome() {}, renderPane() {},
+    backendText: String, saveDate: String, shadersReady: () => false, usesNative: () => false, el: id => elements[id], updateChrome() {}, renderPane() {},
     updateFactsBar() {}, refreshSettingsViewPreservingFocus() {}, refreshSettings() {},
     settingsQueue: Promise.resolve(), pendingSettingWrites: {}, settingsRequest: 0,
     setNotice(text, error = false, actions) { state.notice = text ? { text: String(text), error, actions } : undefined },

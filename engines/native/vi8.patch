@@ -407,6 +407,62 @@ index 72666bd..a34faf2 100644
      for proxy in proxies(program, Path::is_file) {
          match load_library(&proxy) {
              Ok(()) => tracing::info!(path = %proxy.display(), "mods: the loader beside darner.exe is loaded"),
+diff --git a/native/crates/darner-pc/src/settings/file.rs b/native/crates/darner-pc/src/settings/file.rs
+index 6db7306..a23b52e 100644
+--- a/native/crates/darner-pc/src/settings/file.rs
++++ b/native/crates/darner-pc/src/settings/file.rs
+@@ -2,7 +2,7 @@
+ //! headers, with `;` or `#` comments. Kept as its lines, so that a value
+ //! changed from the menu replaces its one line and every comment stays.
+ 
+-use darner_game::settings::{Page, SETTINGS, Setting, When, renamed_key};
++use darner_game::settings::{Page, SETTINGS, Setting, When, RENAMED_KEYS, renamed_key};
+ 
+ pub(super) struct File {
+     bom: bool,
+@@ -45,6 +45,28 @@ pub(super) fn section(page: Page) -> &'static str {
+     }
+ }
+ 
++/// `DARNER_FORMER_KEYS=1`: the file is another program's as well, which knows renamed options by their former names alone. So they are
++/// written by those.
++fn keeps_former_keys() -> bool {
++    std::env::var_os("DARNER_FORMER_KEYS").is_some_and(|v| v == "1")
++}
++
++/// A line with the former name of its option, if that has one.
++fn former(line: &str) -> String {
++    let named = entry(line).and_then(|(key, _)| RENAMED_KEYS.iter().find(|(_, now)| *now == key));
++    named.map_or_else(|| line.to_owned(), |(old, now)| line.replacen(now, old, 1))
++}
++
++#[test]
++fn a_line_gets_its_former_name_back() {
++    for &(old, now) in RENAMED_KEYS {
++        assert_eq!(former(&format!("  {now} = 70% ; mine")), format!("  {old} = 70% ; mine"));
++        assert_eq!(File::parse(&former(&format!("{now} = 1"))).lines, [format!("{now} = 1")]);
++    }
++    assert_eq!(former("; draw_distance is a comment"), "; draw_distance is a comment");
++    assert_eq!(former("upscaler = dlss"), "upscaler = dlss");
++}
++
+ impl File {
+     pub(super) fn parse(text: &str) -> File {
+         let bom = text.starts_with('\u{feff}');
+@@ -121,7 +143,12 @@ impl File {
+ 
+     pub(super) fn text(&self) -> String {
+         let mut text = String::from(if self.bom { "\u{feff}" } else { "" });
+-        text.push_str(&self.lines.join(self.newline));
++        if keeps_former_keys() {
++            let lines: Vec<_> = self.lines.iter().map(|l| former(l)).collect();
++            text.push_str(&lines.join(self.newline));
++        } else {
++            text.push_str(&self.lines.join(self.newline));
++        }
+         text.push_str(self.newline);
+         text
+     }
 diff --git a/native/crates/darner-pc/src/start.rs b/native/crates/darner-pc/src/start.rs
 index 6b8b647..3584412 100644
 --- a/native/crates/darner-pc/src/start.rs

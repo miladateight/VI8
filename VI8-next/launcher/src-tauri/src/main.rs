@@ -130,6 +130,8 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 struct Bootstrap {
     platform: platform::Capabilities,
     first_run: bool,
+    /// The native engine lies beside the core (`process::native`).
+    native: bool,
     app_version: String,
     system_language: Option<String>,
     config: Config,
@@ -173,6 +175,7 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
     Ok(Bootstrap {
         platform: platform::capabilities(&state.base, &config),
         first_run: first_run && notice.is_none(),
+        native: config.paths.larp_exe.parent().is_some_and(process::native::there),
         // VI8's own number; the updater's stays the release it was built from.
         app_version: include_str!("../../../VI8-VERSION").trim().to_owned(),
         system_language: config::system_language(),
@@ -1323,8 +1326,8 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
 }
 
 #[tauri::command]
-fn benchmark_history(state: State<'_, Launcher>, cache_dir: PathBuf) -> benchmark::Overview {
-    benchmark::overview(&state.base, &state.benchmark, &cache_dir)
+fn benchmark_history(state: State<'_, Launcher>, cache_dir: PathBuf, native: bool) -> benchmark::Overview {
+    benchmark::overview(&state.base, &state.benchmark, &cache_dir, native)
 }
 
 #[tauri::command]

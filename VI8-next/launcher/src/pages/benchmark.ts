@@ -10,7 +10,7 @@ import { flushPendingWrites } from '../flush'
 import { applyPreset, type GraphicsPreset } from '../graphics-presets'
 import { getLanguage, listSeparator, t } from '../i18n'
 import { compactGpuName, el, formatChoiceLabel, isBusyProcess, pcName, resolutionOptions, tx } from '../render'
-import { shadersReady } from '../preparation'
+import { shadersReady, usesNative } from '../preparation'
 import { editProfile } from '../profiles'
 import { shortCpu } from '../runtimePlan'
 import { state } from '../state'
@@ -105,7 +105,7 @@ async function refresh(): Promise<void> {
       page.historyCacheDir = cacheDir
       page.history.cacheReady = false
     }
-    const history = await benchmarkHistory(cacheDir)
+    const history = await benchmarkHistory(cacheDir, usesNative())
     if (cacheDir !== state.config.paths.cacheDir) return
     page.history = history
     if (!active()) page.stopping = false

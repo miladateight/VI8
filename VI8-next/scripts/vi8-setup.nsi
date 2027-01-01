@@ -169,6 +169,8 @@ Section "Uninstall"
   ; Remove only files/folders installed by VI8 (preserve user files if any)
   !include "${UNINSTALL_FILES}"
   Delete "$INSTDIR\Uninstall.exe"
+  ; What the engine made here of the player's own copy of the game; saves, settings and caches stay.
+  RMDir /r "$INSTDIR\native"
   RMDir "$INSTDIR\shader-replace"
   RMDir "$INSTDIR\scripts"
   RMDir "$INSTDIR\keyboard"

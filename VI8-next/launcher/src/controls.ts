@@ -248,9 +248,9 @@ export const launchFields: LaunchFieldMeta[] = [
     key: 'engine',
     label: 'Engine',
     description:
-      'VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.',
+      'Native is the fast one: it turns the game into a Windows program on this PC, so its first start takes long. Classic is the first engine of VI8, for when something does not work. Both use the same saves, settings and mods.',
     control: 'select',
-    choices: [['vi8', 'VI8'], ['native', 'Native (trial)']],
+    choices: [['native', 'Native engine'], ['classic', 'Classic engine']],
   },
   {
     key: 'asyncCompute',

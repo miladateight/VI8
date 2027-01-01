@@ -24,7 +24,7 @@ function fixture(overrides = {}) {
     resolutionOptions,
     esc: String, t: String, tx: String, formatChoiceLabel: String, getLanguage: () => 'en',
     listSeparator: () => ', ', pcName: () => 'i5 · RTX', cardLacks: pc => ({ needed: pc?.missing ?? [], wanted: [] }),
-    isBusyProcess: () => false, shadersReady: () => true, icons: {}, virageIcon: '',
+    isBusyProcess: () => false, shadersReady: () => true, usesNative: () => false, icons: {}, virageIcon: '',
     config: { paths: { gameDir: 'game', larpExe: 'core', dataDir: 'data', cacheDir: 'cache' }, launch: { console: 'series-x' } },
     values: {}, confirmAction: async () => true,
     openBenchmarkRun: async id => calls.push(['open', id]),
@@ -61,7 +61,7 @@ test('Benchmark explains the initial download and distinguishes it from running 
 
 test('A populated cache unlocks a restarted launcher and profile changes only add a hint', async () => {
   const { page, renderBenchmark, refresh } = fixture({
-    shadersReady: () => false,
+    shadersReady: () => false, usesNative: () => false,
     benchmarkHistory: async cacheDir => ({ active: false, cacheReady: cacheDir === 'cache', runs: [] }),
   })
   assert.match(renderBenchmark(), /data-bench-start disabled/)
