@@ -14,6 +14,8 @@ pub struct PcFacts {
     pub ram_gb: f64,
     /// What the card or its driver lacks (`platform::missing`); none if it could not be asked.
     pub missing: Option<Vec<&'static str>>,
+    /// A Radeon before the RX 6000, and the core for those is there (`process::old_radeon`): what it lacks does not stop the game.
+    pub old_radeon: bool,
 }
 
 #[tauri::command]
@@ -23,6 +25,7 @@ pub async fn pc_facts(larp_exe: PathBuf) -> Result<PcFacts, String> {
         threads: std::thread::available_parallelism().map_or(1, usize::from),
         ram_gb: crate::platform::ram_gb(),
         missing: crate::platform::missing(&larp_exe),
+        old_radeon: crate::process::old_radeon::wanted(crate::hardware::detect().vendor_id, &larp_exe),
     })
     .await
     .map_err(|error| error.to_string())

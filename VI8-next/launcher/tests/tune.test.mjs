@@ -8,7 +8,7 @@ registerHooks({
     return next(specifier.startsWith('.') && !/\.(ts|json)$/.test(specifier) ? specifier + '.ts' : specifier, context)
   },
 })
-const { cardLacks, finalFit, firstFit, fitProfile, fitVariants } = await import('../src/tune.ts')
+const { cardLacks, finalFit, firstFit, fitProfile, fitVariants, OLD_RADEON } = await import('../src/tune.ts')
 const { shortCpu } = await import('../src/runtimePlan.ts')
 
 const GB = 2 ** 30
@@ -85,4 +85,16 @@ test('nothing is decided without both rounds', () => {
 test('what a card lacks is split by what the game cannot run without', () => {
   assert.deepEqual(cardLacks({ missing: ['wave32', 'mesh', 'rt'] }), { needed: ['Wave32'], wanted: ['Mesh Shaders', 'Ray Tracing'] })
   for (const facts of [undefined, { missing: null }, { missing: [] }]) assert.deepEqual(cardLacks(facts), { needed: [], wanted: [] })
+})
+
+test('an old Radeon has a core of its own here, and settings every choice of which exists', async () => {
+  const rx580 = { cpu: 'Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz', threads: 8, ramGb: 12, missing: ['barriers', 'wave32', 'mesh', 'rt'] }
+  assert.deepEqual(cardLacks(rx580).needed, ['Enhanced Barriers', 'Wave32'], 'without that core it cannot run the game')
+  assert.deepEqual(cardLacks({ ...rx580, oldRadeon: true }), { needed: [], wanted: ['Mesh Shaders', 'Ray Tracing'] })
+  const { readFileSync } = await import('node:fs')
+  const source = readFileSync(new URL('../../crates/vi8-game/src/settings.rs', import.meta.url), 'utf8')
+  for (const [key, value] of Object.entries(OLD_RADEON.settings)) {
+    assert.ok(source.includes(`key: "${key}"`) || source.includes(`("${key}"`), key)
+    assert.ok(source.includes(`"${value}"`), `${key} = ${value}`)
+  }
 })

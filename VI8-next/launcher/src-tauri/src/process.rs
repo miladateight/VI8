@@ -38,6 +38,7 @@ mod output;
 pub(crate) use output::Output;
 use output::read_lines;
 pub(crate) mod native;
+pub(crate) mod old_radeon;
 mod plan;
 #[cfg(windows)]
 pub(crate) use plan::export_playtest_plan;

@@ -820,7 +820,7 @@ pub fn run(
     // VI8: settings on trial for this round alone (`VI8_SET=draw_scale=50%;tessellation=low`).
     let title_settings = settings::rewrite(&title_settings, &trial_settings())?;
     let title_settings = if native {
-        crate::process::native::fitted(&title_settings, &crate::hardware::detect().arch)?
+        crate::process::native::fitted(&title_settings, crate::process::native::by_dlss(&crate::process::benchmark_command(config.clone())?))?
     } else {
         title_settings
     };
@@ -891,7 +891,7 @@ pub fn run(
             let snapshot = settings_for_run(&mut runner, &play, &config, &values, &overrides);
             isolate_mods(&mut runner, &mods);
             let (prefix, cache) = if native {
-                crate::process::native::renamed(&mut runner, &root);
+                crate::process::native::renamed(&mut runner, &root, &config.launch.console);
                 ("DARNER_", root.join(crate::process::native::CACHE))
             } else {
                 ("LARP_", config.paths.cache_dir.clone())
@@ -906,7 +906,8 @@ pub fn run(
                 .arg("--track")
                 .arg(&track)
                 .arg("--executable")
-                .arg(&core)
+                // (An old Radeon has a core of its own, which the start knows.)
+                .arg(if native { core.as_os_str() } else { play.get_program() })
                 .arg("--game")
                 .arg(&game)
                 .arg("--title-settings")

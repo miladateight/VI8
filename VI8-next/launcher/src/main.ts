@@ -7,7 +7,7 @@ import { dropdownTarget, installDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
-import { fitThisPc } from './pages/benchmark'
+import { fitOldRadeon, fitThisPc } from './pages/benchmark'
 import { finishSetup, firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
 import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
 import {
@@ -697,6 +697,7 @@ async function detectHardware(): Promise<void> {
       invoke<PcFacts>('pc_facts', { larpExe: state.config.paths.larpExe }).catch(() => undefined),
     ])
     await refreshDisplays()
+    if (state.pc?.oldRadeon) await fitOldRadeon()
   } finally {
     state.hardwarePending = false
     drawUpdateUi()

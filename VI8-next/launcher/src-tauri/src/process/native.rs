@@ -49,7 +49,7 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
     );
     let (data, cache) = (data_dir(root), root.join(CACHE));
     if play {
-        bring_along(&config.paths.data_dir, &data, crate::hardware::detect().arch.as_str())?;
+        bring_along(&config.paths.data_dir, &data, by_dlss(core))?;
     }
     let mut child = super::command(&program);
     child
@@ -68,6 +68,7 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
             child.env(format!("DARNER_{name}"), value);
         }
     }
+    unlocked(core, &mut child);
     if config.launch.disable_native_mods {
         child.env("DARNER_NO_MODS", "1");
     } else if root.join("keyboard").join("vi8-keyboard.dll").is_file() {
@@ -86,22 +87,38 @@ fn decline_profile(home: &Path) {
     }
 }
 
-/// The player's settings as this engine can keep them: it makes frames in between by DLSS on an RTX 40 or 50 alone (VI8's core has
-/// an unlocker for the others), and makes none at all where it is told to use what the card cannot.
-pub(crate) fn fitted(settings: &str, card: &str) -> Result<String> {
+/// The unlocker for an RTX 20 or 30 as the start of VI8's core, `core`, has it, if it has one: this engine takes the same file
+/// by another name, and has DLSS make frames in between through Streamline.
+fn unlocked(core: &Command, child: &mut Command) {
+    if let Some(dll) = value(core, "LARP_MFG_UNLOCKER") {
+        child.env("DARNER_MFG_UNLOCKER_DLL", dll);
+    }
+}
+
+fn value<'a>(command: &'a Command, name: &str) -> Option<&'a std::ffi::OsStr> {
+    command.get_envs().find(|(n, _)| *n == name)?.1.filter(|value| !value.is_empty())
+}
+
+/// Whether DLSS makes frames in between here: on an RTX 40 or 50, and on an older one with the unlocker.
+pub(crate) fn by_dlss(core: &Command) -> bool {
+    value(core, "LARP_MFG_UNLOCKER").is_some() || matches!(crate::hardware::detect().arch.as_str(), "ada" | "blackwell")
+}
+
+/// The player's settings as this engine can keep them: told to generate by DLSS where that cannot (`by_dlss`), it makes none.
+pub(crate) fn fitted(settings: &str, by_dlss: bool) -> Result<String> {
     let chosen = settings::parse(settings);
-    let by_dlss = !matches!(chosen.get("frame_generator").map(String::as_str), Some("fsr" | "xess"));
-    if by_dlss && !matches!(card, "ada" | "blackwell") {
+    let asked = !matches!(chosen.get("frame_generator").map(String::as_str), Some("fsr" | "xess"));
+    if asked && !by_dlss {
         return settings::rewrite(settings, &settings::Values::from([("frame_generator".to_owned(), "fsr".to_owned())]));
     }
     Ok(settings.to_owned())
 }
 
 /// The player's settings and a copy of the saves, where the native engine has none of its own yet. VI8's stay as they are.
-fn bring_along(from: &Path, to: &Path, card: &str) -> Result<()> {
+fn bring_along(from: &Path, to: &Path, by_dlss: bool) -> Result<()> {
     let (theirs, ours) = (settings::path(from), settings::path(to));
     if theirs.is_file() && !ours.exists() {
-        settings::atomic_write(&ours, fitted(&settings::read_optional(&theirs)?, card)?.as_bytes()).context("Copying the settings to the Native engine")?;
+        settings::atomic_write(&ours, fitted(&settings::read_optional(&theirs)?, by_dlss)?.as_bytes()).context("Copying the settings to the Native engine")?;
     }
     std::fs::create_dir_all(to)?;
     if save_import::shown_slots(&from.join(save_import::TITLE).join("saves")).0 > 0 && save_import::check_importable(to).is_ok() {
@@ -123,16 +140,21 @@ pub(crate) fn game_in(folder: &Path) -> PathBuf {
 
 /// A benchmark's `runner`, set up for VI8's core, as the native engine reads it. The benchmark puts its own mod in; the
 /// player's stay out.
-pub(crate) fn renamed(runner: &mut Command, root: &Path) {
+pub(crate) fn renamed(runner: &mut Command, root: &Path, console: &str) {
     let all: Vec<_> = runner.get_envs().filter_map(|(name, value)| Some((name.to_str()?.to_owned(), value.map(ToOwned::to_owned)))).collect();
     for (name, value) in all {
         let Some(bare) = name.strip_prefix("LARP_") else { continue };
+        if bare == "MFG_UNLOCKER"
+            && let Some(dll) = &value
+        {
+            runner.env("DARNER_MFG_UNLOCKER_DLL", dll);
+        }
         if let Some(value) = value.filter(|_| SHARED.contains(&bare)) {
             runner.env(format!("DARNER_{bare}"), value);
         }
         runner.env_remove(&name);
     }
-    runner.env("DARNER_HOME", data_dir(root)).env_remove("DARNER_MODS_DIR");
+    runner.env("DARNER_HOME", data_dir(root)).env("DARNER_CONSOLE", console).env_remove("DARNER_MODS_DIR");
     // (`VI8_NATIVE_MODS=1`, for trials: a round with the folder `mods` and VI8's keyboard, as in play.)
     if std::env::var_os("VI8_NATIVE_MODS").is_some() {
         runner.env("DARNER_MODS_DIR", root.join("keyboard")).env_remove("DARNER_NO_MODS");
@@ -171,7 +193,7 @@ mod tests {
         let config = installed(root.path());
         assert!(chosen(&config) && !chosen(&Config::default()));
         let mut core = Command::new(root.path().join("vi8-runtime.exe"));
-        core.env("LARP_UPSCALER", "dlss").env("LARP_CACHE_DIR", "ours").env("LARP_SHADER_REPLACE", "ours").env("LARP_RESOLUTION", "1920x1080");
+        core.env("LARP_MFG_UNLOCKER", "u.dll").env("LARP_UPSCALER", "dlss").env("LARP_CACHE_DIR", "ours").env("LARP_SHADER_REPLACE", "ours").env("LARP_RESOLUTION", "1920x1080");
         let child = start(&core, &config, root.path(), true).unwrap();
         assert_eq!(child.get_program(), program(root.path()).as_os_str());
         let args: Vec<_> = child.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
@@ -180,6 +202,7 @@ mod tests {
         assert_eq!(args[2..], ["--console", "series-s"]);
         let env = env(&child);
         assert_eq!(env["DARNER_UPSCALER"].as_deref(), Some("dlss"));
+        assert_eq!(env["DARNER_MFG_UNLOCKER_DLL"].as_deref(), Some("u.dll"), "the unlocker by the name this engine knows");
         assert_eq!(env["DARNER_RESOLUTION"].as_deref(), Some("1920x1080"));
         assert!(env["DARNER_CACHE_DIR"].as_deref().unwrap().ends_with("cache-native") && !env.contains_key("DARNER_SHADER_REPLACE"));
         assert!(env["DARNER_DATA_DIR"].as_deref().unwrap().ends_with(DATA));
@@ -204,10 +227,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let (ours, its) = (root.path().join("data"), root.path().join("data-native"));
         settings::atomic_write(&settings::path(&ours), b"[picture]\nupscaler = dlss\n").unwrap();
-        bring_along(&ours, &its, "ada").unwrap();
+        bring_along(&ours, &its, true).unwrap();
         assert_eq!(fs::read(settings::path(&its)).unwrap(), b"[picture]\nupscaler = dlss\n");
         settings::atomic_write(&settings::path(&its), b"[picture]\nupscaler = fsr\n").unwrap();
-        bring_along(&ours, &its, "ada").unwrap();
+        bring_along(&ours, &its, true).unwrap();
         assert_eq!(fs::read(settings::path(&its)).unwrap(), b"[picture]\nupscaler = fsr\n");
         assert_eq!(fs::read(settings::path(&ours)).unwrap(), b"[picture]\nupscaler = dlss\n");
     }
@@ -229,13 +252,13 @@ mod tests {
         let first = save(&ours, "SARC0001", "played with VI8");
         let shown = |data: &Path| shown_slots(&data.join(TITLE).join("saves")).0;
         assert_eq!((shown(&ours), shown(&its)), (1, 0), "the stand-in is a save as the game has them");
-        bring_along(&ours, &its, "ampere").unwrap();
+        bring_along(&ours, &its, false).unwrap();
         let copy = its.join(first.strip_prefix(&ours).unwrap());
         assert_eq!((shown(&ours), shown(&its)), (1, 1));
         assert_eq!(fs::read(&copy).unwrap(), b"played with VI8");
         // Played on with the native engine: the next start leaves both alone.
         fs::write(&copy, "played with Native").unwrap();
-        bring_along(&ours, &its, "ampere").unwrap();
+        bring_along(&ours, &its, false).unwrap();
         assert_eq!(fs::read(&copy).unwrap(), b"played with Native");
         assert_eq!(fs::read(&first).unwrap(), b"played with VI8");
     }
@@ -243,22 +266,24 @@ mod tests {
     #[test]
     fn frames_in_between_come_from_what_the_card_can_do() {
         let text = "[picture]\nframe_generation = 2x\nframe_generator = dlss\n";
-        assert!(fitted(text, "ampere").unwrap().contains("frame_generator = fsr"));
-        assert!(fitted(text, "ampere").unwrap().contains("frame_generation = 2x"));
-        assert_eq!(fitted(text, "ada").unwrap(), text);
+        assert!(fitted(text, false).unwrap().contains("frame_generator = fsr"));
+        assert!(fitted(text, false).unwrap().contains("frame_generation = 2x"));
+        assert_eq!(fitted(text, true).unwrap(), text);
         let xess = "[picture]\nframe_generator = xess\n";
-        assert_eq!(fitted(xess, "ampere").unwrap(), xess);
+        assert_eq!(fitted(xess, false).unwrap(), xess);
     }
 
     #[test]
     fn a_benchmark_gives_it_the_same_choices_and_no_mod_but_its_own() {
         let root = tempfile::tempdir().unwrap();
         let mut runner = Command::new("virage.exe");
-        runner.env("LARP_FRAME_RATE", "1000").env("LARP_MODS_DIR", "players").env("LARP_NO_MODS", "1").env("VIRAGE_X", "stays");
-        renamed(&mut runner, root.path());
+        runner.env("LARP_MFG_UNLOCKER", "u.dll").env("LARP_FRAME_RATE", "1000").env("LARP_MODS_DIR", "players").env("LARP_NO_MODS", "1").env("VIRAGE_X", "stays");
+        renamed(&mut runner, root.path(), "series-x");
         let env = env(&runner);
         assert_eq!(env["DARNER_FRAME_RATE"].as_deref(), Some("1000"));
+        assert_eq!(env["DARNER_MFG_UNLOCKER_DLL"].as_deref(), Some("u.dll"));
         assert_eq!(env["DARNER_NO_MODS"].as_deref(), Some("1"));
+        assert_eq!(env["DARNER_CONSOLE"].as_deref(), Some("series-x"));
         assert_eq!(env["VIRAGE_X"].as_deref(), Some("stays"));
         assert!(env["LARP_MODS_DIR"].is_none() && env["DARNER_MODS_DIR"].is_none());
     }

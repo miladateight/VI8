@@ -222,6 +222,8 @@ export interface PcFacts {
   threads: number
   ramGb: number
   missing: string[] | null
+  /** A Radeon before the RX 6000, which has a core of its own here. */
+  oldRadeon?: boolean
 }
 
 export interface ProcessStatus {

@@ -23,12 +23,27 @@ const WANTED: Record<string, string> = { mesh: 'Mesh Shaders', rt: 'Ray Tracing'
 /** What the card lacks: without `needed` the game does not run, without `wanted` parts of the picture are missing. */
 export function cardLacks(facts: PcFacts | undefined): { needed: string[]; wanted: string[] } {
   const names = (list: Record<string, string>) => (facts?.missing ?? []).flatMap(id => list[id] ?? [])
-  return { needed: names(NEEDED), wanted: names(WANTED) }
+  // (The core for old Radeons does without all of it.)
+  return { needed: facts?.oldRadeon ? [] : names(NEEDED), wanted: names(WANTED) }
 }
 
 /** The name of the profile that holds the fitted settings: the PC's own. */
 export function fitProfile(cpu: string, card: string): string {
   return [cpu, card].filter(Boolean).join(' + ').slice(0, 40).trim() || 'VI8'
+}
+
+/**
+ * A Radeon before the RX 6000 (RX 580 and the like). Players get 8 to 18 real frames there, mostly held back by the processor
+ * and the emulation: so little is drawn, in 720p, and FSR puts a frame between two.
+ */
+export const OLD_RADEON: GraphicsPreset = {
+  launch: { console: 'series-s', resolution: '1280x720' },
+  settings: {
+    upscaler: 'fsr', upscaler_mode: 'quality', texture_detail: '2 levels down', frame_generator: 'fsr', frame_generation: '2x',
+    frame_rate: '30', frame_pacing: 'on', draw_scale: '50%', crowd_density: '50%', traffic_density: '50%', motion_blur: 'off', depth_of_field: 'off',
+    directional_shadow_quality: 'low', local_shadow_quality: 'low', shadow_alpha_shadow_quality: 'low', reflection_quality: 'low',
+    volumetrics_quality: 'low', tessellation: 'low', particle_quality: 'low',
+  },
 }
 
 /** The settings the rounds start from: no generated frames, even pacing, and textures no larger than the card's memory holds. */

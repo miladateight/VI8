@@ -63,6 +63,9 @@ pub(super) fn configure_for_vendor(
         config.launch.dlss_preset = DEFAULT.into();
         config.launch.rr_preset = "auto".into();
     }
+    if old_radeon::wanted(vendor_id, &config.paths.larp_exe) {
+        old_radeon::take(config);
+    }
     Ok(nvidia)
 }
 

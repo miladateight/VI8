@@ -14,7 +14,7 @@ import { shadersReady } from '../preparation'
 import { editProfile } from '../profiles'
 import { shortCpu } from '../runtimePlan'
 import { state } from '../state'
-import { cardLacks, finalFit, firstFit, FIT_TRACK, fitProfile, fitVariants } from '../tune'
+import { cardLacks, finalFit, firstFit, FIT_TRACK, fitProfile, fitVariants, OLD_RADEON } from '../tune'
 import { esc } from '../ui'
 import { type Page, views } from '../views'
 import virageIcon from '../assets/virage-icon.png'
@@ -511,11 +511,20 @@ async function freshProfile(name: string): Promise<boolean> {
   return state.config.activeProfile === name
 }
 
+/** VI8: on an old Radeon its settings, once and by themselves: in a profile of this PC's own, so that the others stay. */
+export async function fitOldRadeon(again = false): Promise<void> {
+  const name = fitProfile(shortCpu(state.pc?.cpu), compactGpuName(state.hardware?.gpu))
+  if (!state.pc?.oldRadeon || (!again && Object.hasOwn(state.config.profiles, name)) || !await freshProfile(name)) return
+  applyPreset(OLD_RADEON, 'Fit to this PC')
+}
+
 /** VI8: sets what suits the card, flies the three rounds and keeps what they show, all in a profile of this PC's own. */
 export async function fitThisPc(): Promise<void> {
   if (page.fitting) return
   if (page.historyCacheDir !== state.config.paths.cacheDir) await refresh()
   if (page.fitting || active() || blocked() || state.hardwarePending || cardLacks(state.pc).needed.length) return
+  // (Rounds would tell nothing new there: the card and the processor are both at their end.)
+  if (state.pc?.oldRadeon) return fitOldRadeon(true)
   const first = firstFit(state.hardware, state.config)
   const earlier = page.history.runs[0]?.batch
   page.fitting = true
