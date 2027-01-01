@@ -2,7 +2,7 @@
 
 ## Where VI8 stands
 
-Frames a second, flown by turns with the program VI8 started from, both with **the same settings**: upscaling at native resolution, everything drawn at its full distance, all crowds and traffic, cap 40, no generated frames. Core i5-9500, RTX 3070, 1920×1080, 28 and 29 December 2026, 66 flights: eight for each program in the city, five at every other place. VI8 is 0.0.23 in 36 of the flights and 0.0.25 in 30. The slowest pictures are the 1 % low; late ones are pictures that took more than 50 ms.
+(The table is of VI8's first engine, which 0.2.0 calls *Classic*.) Frames a second, flown by turns with the program VI8 started from, both with **the same settings**: upscaling at native resolution, everything drawn at its full distance, all crowds and traffic, cap 40, no generated frames. Core i5-9500, RTX 3070, 1920×1080, 28 and 29 December 2026, 66 flights: eight for each program in the city, five at every other place. VI8 is 0.0.23 in 36 of the flights and 0.0.25 in 30. The slowest pictures are the 1 % low; late ones are pictures that took more than 50 ms.
 
 | Place | Before | VI8 | | Slowest pictures | Late pictures a minute |
 |---|---|---|---|---|---|
@@ -21,6 +21,7 @@ Beyond speed: the title's crash at a jump to another area is caught; the stalls 
 
 | Version | What came |
 |---|---|
+| **0.2.0** | The native engine: 31.7 frames a second in the city against 21.7 of 0.1.9, uncapped and with the same settings (two to five flights each, 1 January 2027). VI8's launcher, in-game menu, frame panel, keys, saves and mods stay. 0.1.9's engine is *Classic* in the settings. A core for Radeon cards before the RX 6000, untried on a real one |
 | **0.1.9** | A mod whose threads loop without an end no longer stops the picture for seconds. **VI8 Full Mod**: a set of good mods, each from its maker's own page, with one press or as a package of its own. A fault in Modmee 0.43.8 that locked its body sliders is mended. Speed as 0.1.8 |
 | **0.1.8** | PC keys and mouse built in, with a page that shows them on a picture of the keyboard; mods as cards with one switch each, updates from their makers' pages and a way back; mods from a ZIP. Speed as 0.1.5 |
 | **0.1.7** | The arrow keys can fly, keys and a script for turn signals, a switch for every pack of models and textures. Speed as 0.1.5 |

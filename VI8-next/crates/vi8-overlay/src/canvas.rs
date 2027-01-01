@@ -287,6 +287,41 @@ impl Canvas {
         }
     }
 
+    /// A square picture of `side` pixels (red, green, blue, cover), each pixel drawn as the mean of what it covers.
+    pub fn image(&mut self, rect: Rect, rgba: &[u8], side: usize) {
+        let s = self.scale;
+        let (left, top, size) = (rect.x * s, rect.y * s, rect.width * s);
+        if ![left, top, size].iter().all(|v| v.is_finite()) || size < 1.0 || rgba.len() != side * side * 4 {
+            return;
+        }
+        let step = side as f32 / size;
+        let span = |from: f32, at: i32| {
+            let first = ((at as f32 - from) * step).max(0.0) as usize;
+            first.min(side - 1)..((((at + 1) as f32 - from) * step).ceil().max(0.0) as usize).clamp(first.min(side - 1) + 1, side)
+        };
+        for y in self.rows.start.max(top.floor() as i32)..self.rows.end.min((top + size).ceil() as i32) {
+            for x in self.columns.start.max(left.floor() as i32)..self.columns.end.min((left + size).ceil() as i32) {
+                let (mut sum, mut cover, mut count) = ([0u32; 3], 0u32, 0u32);
+                for row in span(top, y) {
+                    for column in span(left, x) {
+                        let p = &rgba[(row * side + column) * 4..][..4];
+                        let a = u32::from(p[3]);
+                        for (sum, &v) in sum.iter_mut().zip(p) {
+                            *sum += u32::from(v) * a;
+                        }
+                        cover += a;
+                        count += 1;
+                    }
+                }
+                if cover > 0 {
+                    let i = y as usize * self.width as usize + x as usize;
+                    let colour = Rgb(sum.map(|v| (v / cover) as u8));
+                    paint(&mut self.pixels[i], &mut self.alpha[i], colour, 255, cover as f32 / (255 * count) as f32);
+                }
+            }
+        }
+    }
+
     pub fn circle(&mut self, center: Point, radius: f32, colour: Rgb) {
         if radius > 0.0 {
             let rect = Rect::new(center.x - radius, center.y - radius, 2.0 * radius, 2.0 * radius);

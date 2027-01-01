@@ -77,7 +77,7 @@ Die Programme sind nicht signiert, Windows fragt daher eventuell vor dem ersten 
 
 1. **Wähle deinen Spielordner.** Alles andere ist schon an seinem Platz.
 2. **Übernimm deine Spielstände** oder überspringe das.
-3. **Bereite die Shader vor.** Das dauert eine Weile, aber nur einmal.
+3. **Drücke PLAY.** Der erste Start erstellt das Programm des Spiels und seine Shader auf deinem PC und dauert einmalig mehrere Minuten.
 4. **Lehn dich zurück.** VI8 fliegt drei Runden, etwa zehn Minuten, und wählt Upscaler, Schärfe, Texturen, Sichtweite und Bildratengrenze nach dem, was es gemessen hat. Lass den PC solange in Ruhe.
 
 Schritt 4 geht jederzeit noch einmal: **System → Benchmark → An diesen PC anpassen**. Das Ergebnis bekommt ein eigenes Profil, *Rückgängig* bringt deines zurück.
@@ -98,7 +98,7 @@ Schritt 4 geht jederzeit noch einmal: **System → Benchmark → An diesen PC an
 
 - Karten mit 6 GB, etwa die RTX 4050, bekommen kleinere Texturen.
 - AMD-Karten bekommen FSR statt DLSS. Ihre Unterstützung ist experimentell.
-- Ältere Karten wie die RX 580 **können es nicht ausführen**: Ihnen fehlt, woraus die Shader des Titels gemacht sind. VI8 fragt deine Karte und nennt, was fehlt.
+- Radeon-Karten vor der RX 6000, etwa die RX 580, bekommen einen eigenen Kern. **Er wurde noch nicht auf einer echten Karte erprobt**; andere berichten dort von 8 bis 18 Bildern pro Sekunde.
 
 **Getestet auf** einem Core i5-9500 mit RTX 3070 (8 GB), 32 GB Speicher und Windows 11. Andere PCs sollten funktionieren, das ist aber noch nicht belegt: Schreib in ein [Issue](https://github.com/miladateight/VI8/issues), wie es bei dir läuft.
 

@@ -14,7 +14,7 @@
 
 <p align="center"><b><a href="#what">What it does</a> &nbsp;·&nbsp; <a href="#speed">How fast</a> &nbsp;·&nbsp; <a href="#download">Download</a> &nbsp;·&nbsp; <a href="#start">First start</a> &nbsp;·&nbsp; <a href="#pc">Will it run?</a> &nbsp;·&nbsp; <a href="#how">How it works</a></b></p>
 
-**VI8 runs an Xbox Series title you own on a Windows PC.** It is no emulator: the title's own code runs directly on your processor, and VI8 answers for the console around it, from graphics to sound, storage and controllers. It is written in Rust and built for one thing above all: **pictures that come evenly**.
+**VI8 runs an Xbox Series title you own on a Windows PC.** It is no emulator: on your PC and from your own copy VI8 makes a Windows program of the title, whose own code runs directly on your processor, and answers for the console around it, from graphics to sound, storage and controllers. It is written in Rust and built for one thing above all: **pictures that come evenly**.
 
 > [!IMPORTANT]
 > No game files, game code, assets or saves are in here. You need your own copy of the title. VI8 is independent of the game's developer and publisher.
@@ -33,7 +33,7 @@
 |---|---|
 | 🎯 **Fits itself to your PC** | Flies three rounds over the city, measures, and writes a profile for your processor, card and memory |
 | 🌊 **Keeps pictures even** | Smooth pacing brings each picture at a steady beat, also below the frame cap |
-| ⚡ **Uses every core it has** | Several threads translate the title's draw calls at once, as many as your processor carries |
+| ⚡ **A native engine** | The title as a Windows program with a Direct3D 12 renderer of its own: 31.7 frames a second in the city against 21.7 before (i5-9500, RTX 3070, same settings) |
 | 🧊 **Avoids stalls** | Pipelines are ready in memory before they are needed |
 | 🧠 **Puts spare memory to work** | With 32 GB the title's code and heaps lie in large pages, which spares the processor |
 | 🛟 **Survives a known crash** | The title's crash at a jump to another area is caught, and the game goes on |
@@ -53,7 +53,7 @@ Frames a second, place by place. The bright number is the average, the one insid
 
 <p align="center"><img src="art/speed.svg" alt="FPS" width="100%"></p>
 
-<sub>Core i5-9500, RTX 3070, 1920×1080, DLSS at native resolution, cap 40, full crowds and traffic. Mean of eight flights in the city and five at every other place, December 2026: 8 to 18 % more than the original, flown by turns with the same settings. [All figures](VERSIONS.md).</sub>
+<sub>**Measured with VI8's first engine, before 0.2.0**; the native one is faster, see [the versions](VERSIONS.md). Core i5-9500, RTX 3070, 1920×1080, DLSS at native resolution, cap 40, full crowds and traffic. Mean of eight flights in the city and five at every other place, December 2026: 8 to 18 % more than the original, flown by turns with the same settings. [All figures](VERSIONS.md).</sub>
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
@@ -77,10 +77,10 @@ The programs are not signed, so Windows may ask before the first start. `SHA256S
 
 1. **Choose your game folder.** The rest of VI8 is already in its place.
 2. **Bring your saves**, or skip it.
-3. **Prepare the shaders.** This takes a while, once.
-4. **Lean back.** VI8 flies its three rounds, about ten minutes, and picks upscaler, sharpness, textures, draw distance and frame cap from what it measured. Leave the PC alone meanwhile.
+3. **Press PLAY.** The first start makes the game's program and its shaders on your PC and takes several minutes, once.
+4. **Have it fitted.** **System → Benchmark → Fit to this PC**: VI8 flies three rounds, about ten minutes, and picks upscaler, sharpness, textures, draw distance and frame cap from what it measured. Leave the PC alone meanwhile.
 
-Step 4 can be done again at any time: **System → Benchmark → Fit to this PC**. It writes a profile of its own, and *Undo* brings yours back.
+Step 4 can be done at any time. It writes a profile of its own, and *Undo* brings yours back.
 
 <p align="center"><img src="art/line.svg" alt="" width="100%"></p>
 
@@ -98,7 +98,7 @@ Step 4 can be done again at any time: **System → Benchmark → Fit to this PC*
 
 - Cards with 6 GB, such as the RTX 4050, get smaller textures.
 - AMD cards get FSR in place of DLSS. Support for them is experimental.
-- Older cards, such as the RX 580, **cannot run it**: they lack things the title's shaders are made of. VI8 asks your card and names what is missing.
+- Radeon cards before the RX 6000, such as the RX 580, get a core of their own. **It has not been tried on a real one yet**; others report 8 to 18 frames a second there.
 
 **Tested on** a Core i5-9500 with an RTX 3070 (8 GB), 32 GB of memory and Windows 11. Other PCs should work and are not proven yet: tell how it goes in an [issue](https://github.com/miladateight/VI8/issues).
 
@@ -119,7 +119,7 @@ flowchart LR
 ```
 
 - **The title is not emulated.** Console and PC share the same kind of processor, so its code runs as it is.
-- **A draw call is only written down** when the title makes it. Threads of VI8 translate it beside the title, so that the title's own threads go on.
+- **Two engines.** The native one ([Darner](https://git.gtahub.st/TrustNo1/Darner) by TrustNo1, after Hustler by CoinTosser, with [VI8's changes](engines/native)) plays unless you choose otherwise. *Classic* is VI8's first one, in **Settings → Advanced → Engine**. Both use the same saves, settings and mods.
 - **Shaders are translated once**, kept on disk and made ready before play.
 - **The core is compiled from what it really does in play**, with a profile taken in the game.
 - **Nothing is kept on faith.** A change stays only if rounds flown by turns show that it helps. What did *not* work is written down too, in [LAB.md](LAB.md).
@@ -130,7 +130,7 @@ flowchart LR
 
 ## 🛠️ Building it yourself
 
-Rust (stable, MSVC), the Windows SDK and Node.js are needed; see [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md). `VI8-next/` holds the source, `tools/` the measuring tools, `rejected/` ideas that did not help. The core:
+Rust (stable, MSVC), the Windows SDK and Node.js are needed; see [CONTRIBUTING.md](VI8-next/CONTRIBUTING.md). `VI8-next/` holds the source, `engines/native/` what makes the native engine (`build.ps1`), `tools/` the measuring tools, `rejected/` ideas that did not help. The core:
 
 ```powershell
 cargo build --release --locked -p vi8-runtime --bin vi8-runtime --target x86_64-pc-windows-msvc
