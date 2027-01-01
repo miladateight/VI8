@@ -627,7 +627,7 @@ impl Runner {
                 }
                 unknown_prepare |= unsupported_preparation(&lower);
                 if output.status.kind == Kind::Shaders {
-                    if let Some((done, total)) = progress(&line.text) {
+                    if let Some((done, total)) = progress(&line.text).or_else(|| native::progress(&line.text)) {
                         output.status.done = Some(done);
                         output.status.total = Some(total);
                         update = Some(line.text.clone());

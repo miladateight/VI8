@@ -79,7 +79,10 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         // (VI8 brings it, and its newer versions.)
         .env("DARNER_UPDATE_CHECK", "0")
         // (With a console to answer in, it asks there whether to fetch files, and waits: the window is hidden, so nobody sees it.)
-        .stdin(std::process::Stdio::null());
+        .stdin(std::process::Stdio::null())
+        // (The launcher reads what it says, and by that when it ends.)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     for (name, value) in core.get_envs() {
         let shared = name.to_str().and_then(|name| name.strip_prefix("LARP_")).filter(|name| SHARED.contains(name));
         if let (Some(name), Some(value)) = (shared, value) {
@@ -199,6 +202,15 @@ pub(super) fn hands_over(command: &Command) -> Option<PathBuf> {
     (program.file_name()? == PROGRAM).then_some(game_in(program.parent()?))
 }
 
+/// How many of the missing shaders are made, from a line of the engine's: `step 1 1 preload.step.build WORK OF_ALL MADE MISSING`, or without
+/// the last two.
+pub(super) fn progress(line: &str) -> Option<(u64, u64)> {
+    let words: Vec<&str> = line.strip_prefix("step ")?.split_whitespace().collect();
+    let [.., made, missing] = words[..] else { return None };
+    matches!(words.len(), 5 | 7).then_some(())?;
+    Some((made.parse().ok()?, missing.parse().ok()?))
+}
+
 /// The game's program in the engine's folder.
 pub(crate) fn game_in(folder: &Path) -> PathBuf {
     folder.join("native").join("darner.exe")
@@ -237,6 +249,14 @@ mod tests {
 
     use super::{CLASSIC, DATA, MFG_UI_INI, NATIVE, fitted, game_in, hands_over, keep_saves, plays, program, renamed, start};
     use crate::{config::Config, settings};
+
+    #[test]
+    fn a_line_of_the_engines_tells_how_far_the_shaders_are() {
+        use super::progress;
+        assert_eq!(progress("step 1 1 preload.step.build 245287 992552 362 1628"), Some((362, 1628)));
+        assert_eq!(progress("step 2 6 native.step.programs 12 300"), Some((12, 300)));
+        assert_eq!(progress("steps done"), None);
+    }
 
     fn env(command: &Command) -> BTreeMap<String, Option<String>> {
         let text = |s: &std::ffi::OsStr| s.to_string_lossy().into_owned();

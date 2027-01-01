@@ -128,7 +128,7 @@ index def3313..af23576 100644
  /// program of ours that the game starts inherits them, and would otherwise keep to them after another Darner folder was picked in the menu, whose files
  /// it had just copied. What was saved in that run would then be missing from the next start.
 diff --git a/apps/darner/src/preload_ui.rs b/apps/darner/src/preload_ui.rs
-index 8db1f17..5183a39 100644
+index 8db1f17..92b4d6f 100644
 --- a/apps/darner/src/preload_ui.rs
 +++ b/apps/darner/src/preload_ui.rs
 @@ -36,7 +36,10 @@ pub(crate) struct Look {
@@ -143,7 +143,19 @@ index 8db1f17..5183a39 100644
      Look { title: "preload.title", about: "preload.description", play: Some("preload.play_now"), kept: "native.prepare.play_about", check: true };
  static LOOK: Mutex<&'static Look> = Mutex::new(&PREPARING);
  
-@@ -976,7 +979,7 @@ mod window {
+@@ -411,7 +414,10 @@ pub(crate) fn show(mut command: Command, look: &'static Look) -> Outcome {
+             });
+         })
+     });
+-    window::show();
++    // (`DARNER_ONLY_PREPARE=1`: the launcher shows how far it is, from those lines.)
++    if !std::env::var("DARNER_ONLY_PREPARE").is_ok_and(|v| v.trim() == "1") {
++        window::show();
++    }
+     let choice = CHOICE.load(Ordering::Relaxed);
+     // Stopping the child closes stdout and sets ENDED too. Keep the state at the decision.
+     let ended = ENDED.load(Ordering::Relaxed);
+@@ -976,7 +982,7 @@ mod window {
              AdjustWindowRect(&mut r, style, 0);
              let (w, h) = (r.right - r.left, r.bottom - r.top);
              let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
