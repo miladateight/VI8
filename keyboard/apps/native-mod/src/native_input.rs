@@ -475,6 +475,8 @@ unsafe extern "C" fn input_update(_regs: *mut larp_loader::callhook::Regs) {
         native_live::read(|live| crate::chords::step(&live.chords, key_down));
         crate::vehicle_menu::step();
         crate::eat::step();
+        crate::vehicle_talk::step();
+        crate::translation::frame(BASE.load(Ordering::Relaxed), PHONE_OUT.load(Ordering::Relaxed) || PHONE_COMING.load(Ordering::Relaxed));
         crate::middle_finger::step(PHONE_OUT.load(Ordering::Relaxed));
         crate::blinkers::frame(BASE.load(Ordering::Relaxed));
         crate::high_beam::frame(BASE.load(Ordering::Relaxed));
@@ -2990,6 +2992,7 @@ fn bind_keyboard() {
     FINGER_ACTIVE.store(active.contains(&finger_hash()), Ordering::Relaxed);
     HORN_ACTIVE.store(active.contains(&horn_hash()), Ordering::Relaxed);
     crate::eat::scan(|h| active.contains(&h));
+    crate::vehicle_talk::scan(|h| active.contains(&h));
     crate::nitrous::frame(BASE.load(Ordering::Relaxed), active.contains(&horn_hash()), horn_hash());
     crate::wheel_keys::set_allowed(active.contains(&action_hash("INPUT_OPEN_WHEEL_MENU")));
     DRIVING.store(DRIVING_ACTIONS.iter().any(|a| active.contains(&action_hash(a))), Ordering::Relaxed);
@@ -5004,6 +5007,7 @@ fn feed_combos() {
                         && !crate::native_steer::masked(live, vk)
                         && !crate::nitrous::masked(live, vk)
                         && !crate::eat::masked(live, standin.action, vk)
+                        && !crate::vehicle_talk::masked(standin.action, vk)
                         && !photo_key_masked(live, vk)
                         && !camera_menu_masked(live, standin.action, vk, camera_menu)
                         && !phone_key_masked(live, vk, phone_held)
@@ -5123,6 +5127,7 @@ fn feed_action_buttons() {
                         && !crate::native_steer::masked(live, vk)
                         && !crate::nitrous::masked(live, vk)
                         && !crate::eat::masked(live, standin.action, vk)
+                        && !crate::vehicle_talk::masked(standin.action, vk)
                         && !photo_key_masked(live, vk)
                         && !camera_menu_masked(live, standin.action, vk, camera_menu)
                         && !phone_key_masked(live, vk, phone_held)

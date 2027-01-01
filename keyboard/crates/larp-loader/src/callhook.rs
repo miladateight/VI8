@@ -174,6 +174,36 @@ pub unsafe fn replace_call(site: usize, target: usize, to: usize) -> Result<()> 
     unsafe { write_code(site, &call) }
 }
 
+/// As [`replace_call`], for code that runs already: only where the call's distance lies on four bytes of its own, which are
+/// stored in one go, so that another processor finds the old call or the new one. Refuses (and changes nothing) otherwise.
+///
+/// # Safety
+/// `site` is mapped title code, and `to` has `target`'s signature.
+pub unsafe fn replace_running_call(site: usize, target: usize, to: usize) -> Result<()> {
+    // SAFETY: the caller's mapped code.
+    let found = unsafe { std::ptr::read_unaligned(site as *const [u8; 5]) };
+    if !is_call_to(&found, site, target) {
+        bail!("bytes at {site:#x} are {found:02x?}, not a call to {target:#x}");
+    }
+    if !(site + 1).is_multiple_of(4) {
+        bail!("the call at {site:#x} cannot be changed in one go");
+    }
+    let mut jump = vec![0xFF, 0x25, 0, 0, 0, 0]; // jmp [rip]
+    jump.extend((to as u64).to_le_bytes());
+    let distance = u32::from_le_bytes(rel32(site + 5, place(site, &jump)?)?);
+    let mut old = 0;
+    // SAFETY: the four bytes of the call just read.
+    unsafe {
+        if VirtualProtect((site + 1) as _, 4, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+            bail!("VirtualProtect(code) failed: {}", std::io::Error::last_os_error());
+        }
+        (*((site + 1) as *const std::sync::atomic::AtomicU32)).store(distance, Ordering::SeqCst);
+        VirtualProtect((site + 1) as _, 4, old, &mut old);
+        FlushInstructionCache(GetCurrentProcess(), site as _, 5);
+    }
+    Ok(())
+}
+
 /// Turns the function entry at `entry`, whose first bytes must be
 /// `prologue` (whole instructions, position independent, at least 5
 /// bytes), into a jump to a thunk that runs `before`, then the prologue,
@@ -311,6 +341,27 @@ mod replace_call_tests {
             assert_eq!(f(3, 7), 0);
             replace_call(at + 4, at + 16, ours as *const () as usize).unwrap();
             assert_eq!(f(3, 7), 307);
+        }
+    }
+    #[test]
+    fn a_running_call_is_changed_in_one_go_or_not_at_all() {
+        // As above behind some nops: three put the distance on four bytes of its own, four do not.
+        let code = |lead: usize| {
+            let mut code = vec![0x90; lead];
+            code.extend([0x48, 0x83, 0xEC, 0x28, 0xE8, 7, 0, 0, 0, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0xCC, 0xCC, 0x31, 0xC0, 0xC3]);
+            code.resize(48, 0xCC);
+            code
+        };
+        let (on, off) = (place(ours as *const () as usize, &code(3)).unwrap(), place(ours as *const () as usize, &code(4)).unwrap());
+        // SAFETY: the code above, of this signature, run by this thread only.
+        unsafe {
+            let f: extern "win64" fn(usize, u32) -> u32 = std::mem::transmute(on);
+            replace_running_call(on + 7, on + 19, ours as *const () as usize).unwrap();
+            assert_eq!(f(3, 7), 307);
+            assert!(replace_running_call(on + 7, on + 19, ours as *const () as usize).is_err(), "it goes elsewhere by now");
+            let f: extern "win64" fn(usize, u32) -> u32 = std::mem::transmute(off);
+            assert!(replace_running_call(off + 8, off + 20, ours as *const () as usize).is_err());
+            assert_eq!(f(3, 7), 0);
         }
     }
 }

@@ -50,8 +50,10 @@ mod native_meditation;
 mod presets;
 mod prompt_guard;
 mod prompt_rebind;
+mod translation;
 mod truekeys;
 mod vehicle_menu;
+mod vehicle_talk;
 
 mod image;
 mod launcher_click;

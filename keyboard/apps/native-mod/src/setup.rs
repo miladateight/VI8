@@ -44,6 +44,7 @@ pub fn start(module: usize) -> Option<()> {
         NO_KEY
     });
     let phone_only = phone_only(&text);
+    crate::translation::set(option(&text, "PhoneTranslated").is_some_and(yes));
     larp_hle::standalone::start(dir.clone(), key, phone_only);
     if phone_only {
         tracing::info!("PhoneOnly = 1: the phone by touch and nothing else; the launcher's keyboard and mouse stay as they are");
