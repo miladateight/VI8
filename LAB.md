@@ -523,3 +523,33 @@ Laid out like the trainer's: a banner, the name of the page with a counter, at m
 ### The Full Mod package, from its ZIP in an empty folder (2026-12-31)
 
 Unpacked, with settings of its own and a stand-in for the title: by itself five of the six mods were in after some twenty seconds, Real Florida (1.65 GB, at 0.7 to 1.5 MB/s) after half an hour; its models and pictures are file for file those of the install in use, Modmee's core was the mended one, the mark was gone. Native Quit 0.7.0 had come out minutes before: the launcher took it instead of the 0.6.0 in the package. Both setups lay down the same files as their ZIPs. Launcher: 673 tests of the program and 514 of the page passed.
+
+## A second engine: Darner's native one beside VI8's core (2027-01-01, night, not published)
+
+**What it is.** Darner (TrustNo1, from Hustler by CoinTosser, GPL-3.0-or-later) makes a Windows program of the title on the player's PC and draws it with a D3D12 renderer of its own. Built here from tag v2026.12.30.01 with `engines/native/vi8.patch`; `darner.exe` lies beside the core, finds the same mods, keyboard and runtimes there, and is chosen in Settings, Advanced, Engine. First start: 26 422 programs in about 7 minutes, then pipelines, 14 minutes before the first round and 25 before the second; later starts take seconds.
+
+**City, no cap, no generated frames, same settings (1472x832 to 1080p), VIrage 1.1.2, by turns.** Native 31.7, 31.3, 32.2, 32.0, 31.7 (median 31 ms); VI8 21.7 and 21.8 (median 45 ms). VI8 flew with its large code pages off, which the new VIrage cannot change (`VI8_OFF=code-pages`).
+
+**All places, cap 30.** Real frames, longest picture in ms:
+
+| Place | VI8, 2x (4v6wO5) | Native, none generated (GWWtwY) | Native as finished, 2x by FSR (oNwGtP) |
+|---|---|---|---|
+| Abismo Key road | 29.9, 60 | 30.0, 44 | 30.0, 40 |
+| City | 25.8, 59 | 29.5, 651 | 29.7, 83 |
+| Coast | 29.9, 45 | 29.9, 308 | 30.0, 71 |
+| Port Gellhorn road | 29.7, 92 | 30.0, 48 | 30.0, 47 |
+| Jason's house | 28.2, 47 | 29.5, 326 | 30.0, 48 |
+| Fast drive, 150 km/h | 22.3, 72 | 28.4, 919 | 27.0, 102 |
+| Fast drive, 220 km/h | 21.3, 95 | 29.4, 337 | 26.4, 2658 |
+
+The last 2658 is a program compiled for the first time (1628 ms by the log). Shown with generated frames: 56.6 on average. "Quality" in place of "Ultra Quality" gave the same: 29.7 in the city, 27.2 and 27.1 in the drive, so the processor is the limit there. Nor did Darner's own switches help in the drive (control 27.0, 27.0): five recording threads 26.2, 26.3; workers that do not look on for a next job 27.1, 27.1.
+
+**The pauses.** Before the cure eight of thirteen passes had one of 0.3 to 1.1 s, most of them with the title on all six cores and next to nothing that Darner's own sums explain. It is the loop VI8 mended in its core on 30 December: workers wait for their turn in a ring (+0x2426c3) by trying without a pause. `engine/ring_turns.rs` brings that cure. Since then, city four times and the fast drive three times: no such pause; the longest 148 ms but for the compiled program above.
+
+**Wrong turn.** First I brought `unstick` over, which lowers threads that do nothing but run. It acted and the pauses got longer (2.2, 2.2 and 3.1 s in one flight). Taken out again.
+
+**Mods.** VISE 1.2.5 with its plugins, ViceX, the Persian translation and VI8's keyboard all loaded in it; the start screens were in Persian with the keyboard's keys on the prompts (no saves, an empty profile). VISE wrote a line for each of the console's instructions this processor lacks, 2757 in the menus; `console_first.rs` came over too. Not seen yet: the city with the mods in. VIrage 1.1.2 refuses to fly beside VISE.
+
+**The translation off the phone.** `keyboard/apps/native-mod/src/translation.rs` stands at the one call fa_persian takes over and hands it to the title while the phone is out. With the real mod it went in 13 s after the start and the other texts stayed Persian. The phone itself was not looked at.
+
+**RX 580.** See `notes/rx580.md`. Vodka Legacy 0.9.2-a against VODKA 0.9.2 merges into VI8 with two clashes in 148 files (branch `legacy-gpu`, not compiled, not committed).

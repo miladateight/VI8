@@ -103,6 +103,7 @@ fn bring_along(from: &Path, to: &Path, card: &str) -> Result<()> {
     if theirs.is_file() && !ours.exists() {
         settings::atomic_write(&ours, fitted(&settings::read_optional(&theirs)?, card)?.as_bytes()).context("Copying the settings to the Native engine")?;
     }
+    std::fs::create_dir_all(to)?;
     if save_import::shown_slots(&from.join(save_import::TITLE).join("saves")).0 > 0 && save_import::check_importable(to).is_ok() {
         save_import::import_saves(from, to).context("Copying the saves to the Native engine")?;
     }
@@ -209,6 +210,34 @@ mod tests {
         bring_along(&ours, &its, "ada").unwrap();
         assert_eq!(fs::read(settings::path(&its)).unwrap(), b"[picture]\nupscaler = fsr\n");
         assert_eq!(fs::read(settings::path(&ours)).unwrap(), b"[picture]\nupscaler = dlss\n");
+    }
+
+    #[test]
+    fn the_saves_are_copied_once_and_both_engines_keep_their_own() {
+        use crate::save_import::{TITLE, save_layout, shown_slots};
+        let root = tempfile::tempdir().unwrap();
+        let (ours, its) = (root.path().join("data"), root.path().join("data-native"));
+        let game = |data: &Path| data.join(TITLE).join("saves/0009000000000001/00000000-0000-0000-0000-00007952987a");
+        let save = |data: &Path, name: &str, text: &str| {
+            let dir = save_layout::container_dir(&game(data), name).join("v1");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("manifest"), save_layout::manifest(name, "", &[text])).unwrap();
+            fs::write(dir.join("blobs"), 1u32.to_le_bytes()).unwrap();
+            fs::write(dir.join("0"), text).unwrap();
+            dir.join("0")
+        };
+        let first = save(&ours, "SARC0001", "played with VI8");
+        let shown = |data: &Path| shown_slots(&data.join(TITLE).join("saves")).0;
+        assert_eq!((shown(&ours), shown(&its)), (1, 0), "the stand-in is a save as the game has them");
+        bring_along(&ours, &its, "ampere").unwrap();
+        let copy = its.join(first.strip_prefix(&ours).unwrap());
+        assert_eq!((shown(&ours), shown(&its)), (1, 1));
+        assert_eq!(fs::read(&copy).unwrap(), b"played with VI8");
+        // Played on with the native engine: the next start leaves both alone.
+        fs::write(&copy, "played with Native").unwrap();
+        bring_along(&ours, &its, "ampere").unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"played with Native");
+        assert_eq!(fs::read(&first).unwrap(), b"played with VI8");
     }
 
     #[test]
