@@ -127,6 +127,9 @@ fn as_vi8(child: &mut Command, chosen: &settings::Values) {
         // (Its own frame rate in the corner, and its advice at the start of a game.)
         .env("DARNER_FPS_LINE", "0")
         .env("DARNER_ADVISOR", "0")
+        // (The threads that load the world stand with the others and not behind them: with six processors, all of them busy in a fast drive, they came a
+        // quarter of a second late now and then. Two flights: late by half as much at the worst, and no frame lost.)
+        .env("DARNER_TITLE_PRIORITIES", "normal")
         .env("DARNER_VI8_KEYS", format!("{},{}", key("menu_key", "f10"), key("panel_key", "f9")))
         .env("DARNER_VI8_VERSION", include_str!("../../../../VI8-VERSION").trim());
 }
