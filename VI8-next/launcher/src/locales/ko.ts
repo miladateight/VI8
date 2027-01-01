@@ -249,6 +249,8 @@ export default {
   "Render resolution when upscaling is TAAU.": "업스케일링이 꺼져 있을 때 사용할 렌더링 해상도를 설정합니다.",
   "Smooths jagged edges by blending several frames.": "여러 프레임을 활용해 가장자리의 계단 현상을 줄입니다.",
   "Engine": "엔진",
+  "Translate the phone too": "휴대폰도 번역",
+  "For mods that translate the game. Off: the phone keeps the game's own language. Needs a restart of the game.": "게임을 번역하는 모드용입니다. 끄면 휴대폰은 게임 원래 언어로 남습니다. 게임을 다시 시작해야 합니다.",
   "Native (trial)": "Native (시험)",
   "VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.": "VI8은 모든 모드를 쓸 수 있는 검증된 엔진입니다. Native는 이 PC에서 게임을 Windows 프로그램으로 바꿉니다. 첫 실행이 오래 걸리고, 모드는 쓸 수 없으며, 자체 메뉴(F1)와 설정, 저장 데이터 사본을 가집니다.",
   "Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.": "GPU 성능을 높입니다. 드라이버가 중단되면 끄세요.",

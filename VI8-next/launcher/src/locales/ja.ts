@@ -250,6 +250,8 @@ export default {
   "Render resolution when upscaling is TAAU.": "アップスケーリングがオフのときの描画解像度を設定します。",
   "Smooths jagged edges by blending several frames.": "複数のフレームを使ってギザギザの輪郭を滑らかにします。",
   "Engine": "エンジン",
+  "Translate the phone too": "スマホも翻訳する",
+  "For mods that translate the game. Off: the phone keeps the game's own language. Needs a restart of the game.": "ゲームを翻訳する MOD 用です。オフの場合、スマホはゲーム本来の言語のままです。ゲームの再起動が必要です。",
   "Native (trial)": "Native（試験）",
   "VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.": "VI8 は実績のあるエンジンで、すべての MOD が使えます。Native はこの PC 上でゲームを Windows プログラムに変換します。初回起動に時間がかかり、MOD は使えず、専用メニュー（F1）、設定、セーブのコピーを持ちます。",
   "Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.": "GPU の性能を引き上げます。ドライバーがクラッシュする場合はオフにしてください。",

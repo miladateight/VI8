@@ -249,6 +249,8 @@ export default {
   "Render resolution when upscaling is TAAU.": "设置使用 TAAU 时的渲染分辨率。",
   "Smooths jagged edges by blending several frames.": "结合多帧画面，减少边缘锯齿。",
   "Engine": "引擎",
+  "Translate the phone too": "手机也翻译",
+  "For mods that translate the game. Off: the phone keeps the game's own language. Needs a restart of the game.": "用于翻译游戏的模组。关闭时，手机保留游戏原本的语言。需要重启游戏。",
   "Native (trial)": "Native（试用）",
   "VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.": "VI8 是久经验证的引擎，支持所有模组。Native 会在这台电脑上把游戏转换成 Windows 程序：首次启动很慢，不加载模组，并有自己的菜单（F1）、设置和存档副本。",
   "Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.": "提升 GPU 性能。若显卡驱动崩溃，请关闭。",

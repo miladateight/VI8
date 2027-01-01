@@ -249,6 +249,8 @@ export default {
   "Render resolution when upscaling is TAAU.": "Разрешение рендеринга при масштабировании с помощью TAAU.",
   "Smooths jagged edges by blending several frames.": "Сглаживает неровные края объектов по данным нескольких кадров.",
   "Engine": "Движок",
+  "Translate the phone too": "Переводить и телефон",
+  "For mods that translate the game. Off: the phone keeps the game's own language. Needs a restart of the game.": "Для модов, которые переводят игру. Выключено: телефон остаётся на языке игры. Нужен перезапуск игры.",
   "Native (trial)": "Native (пробный)",
   "VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.": "VI8 — проверенный движок со всеми модами. Native превращает игру в программу Windows на этом ПК: первый запуск долгий, моды не работают, у него своё меню (F1), свои настройки и копия ваших сохранений.",
   "Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.": "Повышает производительность GPU. Отключите при сбоях драйвера.",

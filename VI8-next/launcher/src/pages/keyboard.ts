@@ -17,7 +17,7 @@ import { domKeyToToken, mouseButtonToToken } from './keybinds'
 import './keyboard.css'
 
 type Keyboard = {
-  installed: boolean; enabled: boolean; menuKey: string; path: string
+  installed: boolean; enabled: boolean; menuKey: string; phoneTranslated: boolean; path: string
   keys: Lines; defaults: Lines; mouse: Lines; mouseDefaults: Lines
 }
 type Capture = { row: string; old: string | null }
@@ -193,10 +193,10 @@ function pickedLine(shown: Keyboard): string {
   return `<div class="key-detail"><strong>${esc(keyName(picked))}</strong><ul>${parts.join('') || `<li>${tx('Nothing is on this key.')}</li>`}</ul></div>`
 }
 
-const switchRow = (key: string, label: string, on: boolean, note = '') => `<label class="key-line"><span class="key-name">${tx(label)}${note ? `<small>${tx(note)}</small>` : ''}</span>
-  <span class="switch"><input type="checkbox" role="switch" data-mouse="${key}" aria-label="${tx(label)}"${on ? ' checked' : ''}><span class="switch-track" aria-hidden="true"></span></span></label>`
+const switchRow = (key: string, label: string, on: boolean, note = '', file = 'mouse') => `<label class="key-line"><span class="key-name">${tx(label)}${note ? `<small>${tx(note)}</small>` : ''}</span>
+  <span class="switch"><input type="checkbox" role="switch" data-${file}="${key}" aria-label="${tx(label)}"${on ? ' checked' : ''}><span class="switch-track" aria-hidden="true"></span></span></label>`
 
-function mouseHtml({ mouse, menuKey }: Keyboard): string {
+function mouseHtml({ mouse, menuKey, phoneTranslated }: Keyboard): string {
   const aim = Math.min(0.01, Math.max(0.0001, Number(mouse.AimSensitivity) || 0.0015))
   // The slider moves by equal steps for the hand: twice as fast is the same way everywhere.
   const at = Math.round(Math.log(aim / 0.0001) / Math.log(100) * 100)
@@ -214,6 +214,7 @@ function mouseHtml({ mouse, menuKey }: Keyboard): string {
       <div class="key-line"><span class="key-name">${tx('Menu with more options')}<small>${tx('Speed limiter, walking pace, mouse in vehicles. Needs a restart of the game.')}</small></span>
         <div class="kb-pills">${capture?.row === MENU_ROW ? listening() : `${menuKey.toLowerCase() === 'none' ? '' : `<span class="kb-pill"><button type="button" class="kb-pill-key" data-capture="${MENU_ROW}" data-old="${esc(menuKey)}">${esc(keyName(menuKey))}</button><button type="button" class="kb-pill-remove" data-remove="${MENU_ROW}" data-old="${esc(menuKey)}" aria-label="${tx('Remove {0}', keyName(menuKey))}">${icons.close}</button></span>`}
           ${menuKey.toLowerCase() === 'none' ? `<button type="button" class="kb-add-btn" data-capture="${MENU_ROW}">${t('+ Bind')}</button>` : ''}`}</div></div>
+      ${switchRow('PhoneTranslated', 'Translate the phone too', phoneTranslated, 'For mods that translate the game. Off: the phone keeps the game\'s own language. Needs a restart of the game.', 'option')}
       <div class="key-line"><span class="key-name">${tx('Put all keys back')}<small>${tx('Your keys from before are kept in a file beside them.')}</small></span>
         <button type="button" class="btn sm" data-reset-all="1">${icons.revert}<span>${tx('Reset')}</span></button></div>
     </section>`
@@ -367,6 +368,9 @@ function mounted(): void {
       const key = input.dataset.mouse
       const value = /^Mouse/.test(key) ? (input.checked ? 'vehicle' : 'camera') : input.checked ? '1' : '0'
       void save('mouse', { [key]: value })
+    } else if (input.dataset.option) {
+      event.stopPropagation()
+      void save('options', { [input.dataset.option]: input.checked ? '1' : '0' })
     } else if (input.id === 'key-aim') {
       event.stopPropagation()
       void save('mouse', { AimSensitivity: (0.0001 * 100 ** (Number(input.value) / 100)).toFixed(6) }, t('Sensitivity saved'))

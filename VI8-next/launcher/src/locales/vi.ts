@@ -236,6 +236,8 @@ export default {
   "Render resolution when upscaling is TAAU.": "Độ phân giải render khi upscaling là TAAU.",
   "Smooths jagged edges by blending several frames.": "Làm mịn các cạnh răng cưa bằng cách trộn nhiều khung hình.",
   "Engine": "Bộ máy",
+  "Translate the phone too": "Dịch cả điện thoại",
+  "For mods that translate the game. Off: the phone keeps the game's own language. Needs a restart of the game.": "Dành cho các mod dịch trò chơi. Tắt: điện thoại giữ ngôn ngữ gốc của trò chơi. Cần khởi động lại trò chơi.",
   "Native (trial)": "Native (thử nghiệm)",
   "VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.": "VI8 là bộ máy đã được kiểm chứng, dùng được mọi mod. Native biến trò chơi thành một chương trình Windows trên máy này: lần khởi động đầu rất lâu, không dùng mod, và có menu riêng (F1), cài đặt riêng cùng một bản sao các bản lưu của bạn.",
   "Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.": "Chạy song song một số tác vụ GPU để có tốc độ khung hình cao hơn. Hãy tắt nếu driver đồ họa bị crash.",

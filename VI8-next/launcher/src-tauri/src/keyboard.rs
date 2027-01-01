@@ -37,7 +37,7 @@ const MOUSE: [(&str, &str); 14] = [
     ("MousePlaneInvert", "0"),
     ("MouseHelicopterInvert", "0"),
 ];
-const OPTIONS: [&str; 2] = ["Enabled", "MenuKey"];
+const OPTIONS: [&str; 3] = ["Enabled", "MenuKey", "PhoneTranslated"];
 const MOST: u64 = 512 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +67,8 @@ pub struct Keyboard {
     installed: bool,
     enabled: bool,
     menu_key: String,
+    /// A translation of the texts is on the phone too.
+    phone_translated: bool,
     path: PathBuf,
     keys: Lines,
     defaults: Lines,
@@ -123,6 +125,7 @@ pub fn load(config: &Config) -> Result<Keyboard> {
         installed: mods::metadata(&dir.join(DLL))?.is_some_and(|m| m.is_file()),
         enabled: !value(&options, "Enabled").is_some_and(off),
         menu_key: value(&options, "MenuKey").unwrap_or("none").to_owned(),
+        phone_translated: value(&options, "PhoneTranslated").is_some_and(|v| !off(v)),
         path: dir.join(File::Keys.name()),
         keys,
         defaults,
@@ -259,6 +262,10 @@ mod tests {
         let config = at(root.path());
         assert!(!save(&config, File::Options, &one("Enabled", "0")).unwrap().enabled);
         assert!(save(&config, File::Options, &one("Enabled", "1")).unwrap().enabled);
+        // A translation stays off the phone until it is asked for.
+        assert!(!load(&config).unwrap().phone_translated);
+        assert!(save(&config, File::Options, &one("PhoneTranslated", "1")).unwrap().phone_translated);
+        assert!(!save(&config, File::Options, &one("PhoneTranslated", "0")).unwrap().phone_translated);
         assert_eq!(save(&config, File::Mouse, &one("InvertY", "1")).unwrap().mouse["InvertY"], "1");
         save(&config, File::Keys, &one("MoveUp", "K")).unwrap();
         let shown = reset(&config).unwrap();

@@ -249,6 +249,8 @@ export default {
   "Render resolution when upscaling is TAAU.": "Çözünürlük yükseltme kapalıyken görüntünün işleneceği çözünürlüğü belirler.",
   "Smooths jagged edges by blending several frames.": "Birden fazla kareyi kullanarak tırtıklı kenarları yumuşatır.",
   "Engine": "Motor",
+  "Translate the phone too": "Telefonu da çevir",
+  "For mods that translate the game. Off: the phone keeps the game's own language. Needs a restart of the game.": "Oyunu çeviren modlar için. Kapalı: telefon oyunun kendi dilinde kalır. Oyunun yeniden başlatılması gerekir.",
   "Native (trial)": "Native (deneme)",
   "VI8 is the tried one, with all mods. Native turns the game into a Windows program on this PC: its first start takes long, mods stay out, and it has its own menu (F1), settings and copy of your saves.": "VI8, tüm modlarla denenmiş motordur. Native, oyunu bu bilgisayarda bir Windows programına dönüştürür: ilk açılış uzun sürer, modlar dışarıda kalır ve kendi menüsü (F1), ayarları ve kayıtlarınızın bir kopyası vardır.",
   "Runs some GPU work in parallel for a higher frame rate. Turn off if the graphics driver crashes.": "GPU performansını artırır. Sürücü çökerse kapatın.",
