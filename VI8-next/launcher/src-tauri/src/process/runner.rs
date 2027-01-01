@@ -452,7 +452,9 @@ impl Runner {
                     bindings.display()
                 ));
             }
-            if nvidia && native::hands_over(&first).is_none() {
+            if nvidia && native::hands_over(&first).is_some() {
+                crate::platform::ensure_native_shader_room(&native::program(root), &native::data_dir(root), root, output);
+            } else if nvidia {
                 ensure_nvprofile(&config.paths.larp_exe, root, output);
             }
         }

@@ -142,9 +142,18 @@ pub fn key_hint_width(hint: &KeyHint) -> f32 {
 const SLAB_RADIUS: f32 = 5.0;
 const SLAB_HIGHLIGHT: f32 = 0.24;
 
-/// A leaning accent slab, the mark of what is chosen.
+/// A leaning accent slab, the mark of what is chosen: from pink to orange like the launcher's (`launcher/src/vi8.css`, `--slab`).
 pub fn accent_slab(canvas: &mut Canvas, theme: &Theme, rect: Rect) {
-    canvas.slab(rect, SLAB_RADIUS, theme.accent.mix(WHITE, SLAB_HIGHLIGHT), theme.accent);
+    const STRIPS: u16 = 48;
+    let (left, right) = (theme.accent.mix(Rgb::hex(0xff3f94), 0.45), theme.accent.mix(Rgb::hex(0xffa24d), 0.62));
+    // (It leans out of its rectangle on both sides.)
+    let lean = rect.height * crate::canvas::SLANT / 2.0;
+    let (from, width) = (rect.x - lean, (rect.width + 2.0 * lean) / f32::from(STRIPS));
+    for i in 0..STRIPS {
+        let colour = left.mix(right, (f32::from(i) + 0.5) / f32::from(STRIPS));
+        let strip = Rect { x: from + f32::from(i) * width, width, ..rect };
+        canvas.clipped(strip, |canvas| canvas.slab(rect, SLAB_RADIUS, colour, colour));
+    }
 }
 
 const STEP_ARROW: f32 = 34.0;

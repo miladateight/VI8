@@ -32,6 +32,7 @@ pub(crate) fn run_nvprofile_elevated(_: &Path, _: &Path) -> bool {
     false
 }
 pub(crate) fn ensure_nvprofile(_: &Path, _: &Path, _: &mut crate::process::Output) {}
+pub(crate) fn ensure_native_shader_room(_: &Path, _: &Path, _: &Path, _: &mut crate::process::Output) {}
 pub(crate) fn setup_preview(_: &str, _: bool, _: &crate::config::Config) -> anyhow::Result<serde_json::Value> {
     anyhow::bail!("Reviewed PC changes are available on Windows only")
 }

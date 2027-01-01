@@ -1,3 +1,163 @@
+diff --git a/apps/darner/src/game_pick.rs b/apps/darner/src/game_pick.rs
+index 2ed1885..4bb3426 100644
+--- a/apps/darner/src/game_pick.rs
++++ b/apps/darner/src/game_pick.rs
+@@ -111,7 +111,7 @@ fn pick(_title: &str) -> Option<PathBuf> {
+ fn again(text: &str) -> bool {
+     use windows_sys::Win32::UI::WindowsAndMessaging::{IDRETRY, MB_ICONWARNING, MB_RETRYCANCEL, MB_SETFOREGROUND, MessageBoxW};
+     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+-    let (text, title) = (wide(text), wide("Darner"));
++    let (text, title) = (wide(text), wide("VI8"));
+     // SAFETY: two texts that end with a zero and outlive the call.
+     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) == IDRETRY }
+ }
+diff --git a/native/Cargo.lock b/native/Cargo.lock
+index e024d5d..030cd48 100644
+--- a/native/Cargo.lock
++++ b/native/Cargo.lock
+@@ -2,6 +2,22 @@
+ # It is not intended for manual editing.
+ version = 4
+ 
++[[package]]
++name = "ab_glyph"
++version = "0.2.33"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
++dependencies = [
++ "ab_glyph_rasterizer",
++ "owned_ttf_parser",
++]
++
++[[package]]
++name = "ab_glyph_rasterizer"
++version = "0.1.10"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
++
+ [[package]]
+ name = "aho-corasick"
+ version = "1.1.5"
+@@ -201,6 +217,7 @@ dependencies = [
+  "darner-sound",
+  "memchr",
+  "tracing",
++ "vi8-overlay",
+  "windows",
+  "windows-sys",
+  "zlib-rs",
+@@ -366,6 +383,15 @@ version = "0.2.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ccd077a3f06e5fc42b04bb59f70d5fe0cdb2c119eef0e240af7e287180ee23ba"
+ 
++[[package]]
++name = "owned_ttf_parser"
++version = "0.25.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
++dependencies = [
++ "ttf-parser",
++]
++
+ [[package]]
+ name = "pin-project-lite"
+ version = "0.2.18"
+@@ -592,6 +618,12 @@ dependencies = [
+  "truekeys-host",
+ ]
+ 
++[[package]]
++name = "ttf-parser"
++version = "0.25.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
++
+ [[package]]
+ name = "unicode-ident"
+ version = "1.0.27"
+@@ -604,6 +636,13 @@ version = "0.1.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
+ 
++[[package]]
++name = "vi8-overlay"
++version = "0.1.0"
++dependencies = [
++ "ab_glyph",
++]
++
+ [[package]]
+ name = "windows"
+ version = "0.62.2"
+diff --git a/native/crates/darner-core/build.rs b/native/crates/darner-core/build.rs
+index 5127462..327aabe 100644
+--- a/native/crates/darner-core/build.rs
++++ b/native/crates/darner-core/build.rs
+@@ -9,6 +9,11 @@ struct Locale {
+     messages: BTreeMap<String, String>,
+ }
+ 
++/// This build is VI8's, and says so to the player. (Who made the engine: VI8's credits, and the menu's own line for it.)
++fn of_vi8(text: String) -> String {
++    if text.contains("TrustNo1") || text.contains("CoinTosser") { text } else { text.replace("Darner", "VI8") }
++}
++
+ struct Parser<'a> {
+     src: &'a [u8],
+     pos: usize,
+@@ -202,7 +207,7 @@ impl<'a> Parser<'a> {
+             tag: tag.ok_or("missing \"tag\"")?,
+             name: name.ok_or("missing \"name\"")?,
+             aliases,
+-            messages: messages.ok_or("missing \"messages\"")?,
++            messages: messages.ok_or("missing \"messages\"")?.into_iter().map(|(key, text)| (key, of_vi8(text))).collect(),
+         })
+     }
+ }
+diff --git a/native/crates/darner-input/src/controls_ini.rs b/native/crates/darner-input/src/controls_ini.rs
+index 7b20be8..e5008b0 100644
+--- a/native/crates/darner-input/src/controls_ini.rs
++++ b/native/crates/darner-input/src/controls_ini.rs
+@@ -197,12 +197,23 @@ pub fn own_keys_changed() {
+     *OWN_KEYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+ }
+ 
++/// The keys without a line where VI8 starts this engine, by `DARNER_VI8_KEYS=<the menu's>,<the frame panel's>`: those of its own settings. The
++/// other keys are left to the player's mods.
++fn vi8s(which: OwnKey, said: Option<&str>) -> Option<Vec<u8>> {
++    let (menu, panel) = said?.split_once(',')?;
++    Some(match which {
++        OwnKey::Menu => key(menu.trim()).into_iter().collect(),
++        OwnKey::Panels => key(panel.trim()).into_iter().collect(),
++        OwnKey::Limits | OwnKey::Stats | OwnKey::Fps => Vec::new(),
++    })
++}
++
+ fn own_keys_in(darner: &str) -> [Vec<u8>; 5] {
+     let said = lines(darner);
+     OwnKey::ALL.map(|which| {
+         said.get(which.line())
+             .and_then(|value| keys(value))
+-            .map_or_else(|| which.usual().to_vec(), |names| names.into_iter().filter_map(key).collect())
++            .map_or_else(|| vi8s(which, std::env::var("DARNER_VI8_KEYS").ok().as_deref()).unwrap_or_else(|| which.usual().to_vec()), |names| names.into_iter().filter_map(key).collect())
+     })
+ }
+ 
+@@ -254,6 +265,14 @@ mod tests {
+         assert!(screenshot_in("screenshot = none").is_empty());
+     }
+ 
++    #[test]
++    fn started_by_vi8_the_keys_are_those_of_its_settings() {
++        let keys = |said| OwnKey::ALL.map(|which| vi8s(which, said));
++        assert_eq!(keys(Some("F10,F11")), [Some(vec![0x79]), Some(vec![]), Some(vec![]), Some(vec![]), Some(vec![0x7a])]);
++        assert_eq!(keys(Some("F10, none")), [Some(vec![0x79]), Some(vec![]), Some(vec![]), Some(vec![]), Some(vec![])]);
++        assert_eq!(keys(None), [const { None }; 5]);
++    }
++
+     #[test]
+     fn darners_own_keys_are_read_and_keep_their_old_defaults() {
+         assert_eq!(
 diff --git a/native/crates/darner-loader/src/console_first.rs b/native/crates/darner-loader/src/console_first.rs
 new file mode 100644
 index 0000000..c641baf
@@ -164,6 +324,19 @@ index e7037d0..5868c6b 100644
  pub use crash::{
      before_a_crash_ends_it, step_over_checks, locate, log_crash, last_report, log_crashes_to, note_title_output, report_crashes, report_unhandled,
      report_unhandled_crashes, take_back_the_reports, tell_about_memory,
+diff --git a/native/crates/darner-pc/Cargo.toml b/native/crates/darner-pc/Cargo.toml
+index 616c35a..7dcf880 100644
+--- a/native/crates/darner-pc/Cargo.toml
++++ b/native/crates/darner-pc/Cargo.toml
+@@ -23,6 +23,8 @@ darner-formats.workspace = true
+ darner-game.workspace = true
+ darner-loader.workspace = true
+ darner-pe.workspace = true
++# VI8's own frame panel; this source lies in VI8's `build\native\darner`.
++vi8-overlay = { path = "../../../../../../VI8-next/crates/vi8-overlay" }
+ memchr.workspace = true
+ tracing.workspace = true
+ zlib-rs.workspace = true
 diff --git a/native/crates/darner-pc/src/engine/mod.rs b/native/crates/darner-pc/src/engine/mod.rs
 index ce448a4..1aa1467 100644
 --- a/native/crates/darner-pc/src/engine/mod.rs
@@ -407,6 +580,1699 @@ index 72666bd..a34faf2 100644
      for proxy in proxies(program, Path::is_file) {
          match load_library(&proxy) {
              Ok(()) => tracing::info!(path = %proxy.display(), "mods: the loader beside darner.exe is loaded"),
+diff --git a/native/crates/darner-pc/src/panels/f1/base/mouse.rs b/native/crates/darner-pc/src/panels/f1/base/mouse.rs
+index 6a17789..1e569b4 100644
+--- a/native/crates/darner-pc/src/panels/f1/base/mouse.rs
++++ b/native/crates/darner-pc/src/panels/f1/base/mouse.rs
+@@ -302,7 +302,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
+     ControlMeta {
+         key: "show_menu",
+         aliases: &[],
+-        label: "Darner menu",
++        label: "VI8 menu",
+         about: "Opens and closes Darner's menu. F1 and F10 by default. If no key is set at all, F10 still opens it so the menu cannot be lost; otherwise F1 to F4 for Darner and F10 opens this menu still apply. Unbound: none.",
+         default_text: "F1, F10",
+     },
+@@ -863,7 +863,7 @@ impl Profile {
+ 
+     pub(crate) fn label(self) -> &'static str {
+         match self {
+-            Profile::Darner => "Darner (default)",
++            Profile::Darner => "VI8 (default)",
+             Profile::Modern => "Modern PC",
+             Profile::Classic => "Classic PC",
+             Profile::Custom => "Custom",
+diff --git a/native/crates/darner-pc/src/panels/f1/extra.rs b/native/crates/darner-pc/src/panels/f1/extra.rs
+index 8f075fa..53832f9 100644
+--- a/native/crates/darner-pc/src/panels/f1/extra.rs
++++ b/native/crates/darner-pc/src/panels/f1/extra.rs
+@@ -508,7 +508,7 @@ pub(super) const STARTS: &[Start] = &[
+     Start {
+         key: "panel_color",
+         store: Store::Menu,
+-        values: &[("darner", "Darner"), ("black", "look.color.black"), ("plum", "look.color.plum"), ("graphite", "look.color.graphite"), ("navy", "look.color.navy"), ("petrol", "look.color.petrol"), ("forest", "look.color.forest"), ("wine", "look.color.wine"), ("violet", "look.color.violet"), ("brown", "look.color.brown"), ("midnight", "look.color.midnight")],
++        values: &[("darner", "VI8"), ("black", "look.color.black"), ("plum", "look.color.plum"), ("graphite", "look.color.graphite"), ("navy", "look.color.navy"), ("petrol", "look.color.petrol"), ("forest", "look.color.forest"), ("wine", "look.color.wine"), ("violet", "look.color.violet"), ("brown", "look.color.brown"), ("midnight", "look.color.midnight")],
+         first: Some("DARNER_PANEL_COLOR"),
+     },
+     Start {
+diff --git a/native/crates/darner-pc/src/panels/f1/look.rs b/native/crates/darner-pc/src/panels/f1/look.rs
+index b7d89a0..af37bcc 100644
+--- a/native/crates/darner-pc/src/panels/f1/look.rs
++++ b/native/crates/darner-pc/src/panels/f1/look.rs
+@@ -1113,6 +1113,113 @@ pub(super) fn picked_beyond_two(def: &crate::panels::f1::base::settings::Setting
+ }
+ 
+ /// The tabs with the options there are, every option in one of them.
++/// Whether all rows are there, as they are (VI8's menu has no other way).
++fn expert(s: &State) -> bool {
++    crate::panels::overlay::vi8::on() || s.menu.look.expert
++}
++
++/// The rest of VI8's pages, after the groups of [`super::vi8_rows::PAGES`]: (the page it is on here, its sections; none named: all that are left of it).
++const OF_VI8: [(&str, &[(&str, &[&str])]); 7] = [
++    ("Graphics", &[("look.tab.effects", &[])]),
++    ("Display", &[("look.tab.stats", &[]), ("look.tab.display", &[])]),
++    ("Controls", &[("look.tab.controls", &["look.section.input", "look.section.mouse", "look.section.camera", "look.section.vehicle", "look.section.binding_options", "look.section.key_strength"])]),
++    ("Key bindings", &[("look.tab.controls", &[BINDINGS])]),
++    ("Controller", &[("look.tab.controls", &["look.section.pad", "look.section.vibration", PAD_BINDINGS])]),
++    ("DualSense", &[("look.tab.controls", &["look.section.dualsense", "look.section.touchpad"])]),
++    ("Advanced", &[
++        ("look.tab.picture", &[]), ("look.tab.lighting", &[]), ("look.tab.shadows", &[]), ("look.tab.memory", &[]), ("look.tab.frames", &[]), ("DLSS 5", &[]),
++        ("look.tab.tools", &[]), ("look.tab.advanced", &[]), ("look.tab.controls", &[]),
++    ]),
++];
++
++/// What VI8's menu leaves out: rows of the engine's own menu and figures, which are not painted there; its presets, which VI8's launcher has with what
++/// fits the PC; and the keys VI8's settings name.
++fn not_vi8s(item: &Item) -> bool {
++    const ROWS: &[&str] = &[
++        "picture_preset", "menu_layout", "menu_graphs", "what_limits_fps", "fps_line", "panel_corner", "advisor", "panel_shown", "stats_see", "stats_fps",
++        "stats_game", "stats_picture", "stats_gpu", "stats_gpu_temp", "stats_memory", "stats_cpu", "stats_specs", "stats_graphs", "stats_cost", "panel_opacity",
++        "panel_color", "panel_font", "panel_small_detail", "f10_key", "mod_keys", "pause_entries",
++    ];
++    match *item {
++        Item::See | Item::Text | Item::Benchmark => true,
++        Item::Start(i) => ROWS.contains(&super::extra::STARTS[i].key),
++        _ => false,
++    }
++}
++
++/// A row by its key in [`super::vi8_rows`].
++fn vi8_item(s: &State, key: &str) -> Option<Item> {
++    match key {
++        "*console" => Some(Item::Console),
++        "*fetch" => lacks(s).map(|files| Item::Restart(files.restart())),
++        _ => match key.strip_prefix('+') {
++            Some(key) => super::extra::start(key).map(Item::Start),
++            None => s.opts.iter().position(|o| o.def.key == key).map(Item::Opt),
++        },
++    }
++}
++
++/// VI8's name for a row, if it has one.
++fn vi8_name(s: &State, item: Item) -> Option<&'static str> {
++    if !crate::panels::overlay::vi8::on() {
++        return None;
++    }
++    let is = |key: &str| match (item, key.strip_prefix('+')) {
++        (Item::Opt(o), None) => s.opts[o].def.key == key,
++        (Item::Start(i), Some(key)) => super::extra::STARTS[i].key == key,
++        (Item::Console, None) => key == "*console",
++        _ => false,
++    };
++    super::vi8_rows::NAMES.iter().find(|(key, _)| is(key)).map(|&(_, name)| name)
++}
++
++/// The pages as VI8 has them: its own groups first, then what this engine has besides. Left out: the engine's quick page, its trainer and its page for
++/// playing together.
++fn of_vi8(s: &State, mut pages: Vec<Tab>) -> Vec<Tab> {
++    pages.retain(|p| ![QUICK, TRAINER, ONLINE].contains(&p.name));
++    // (Each row once: a key that is nowhere, or that an earlier group has, has none.)
++    let mut take = |item: Item, pages: &mut Vec<Tab>| {
++        let mut there = false;
++        for section in pages.iter_mut().flat_map(|p| &mut p.sections) {
++            let before = section.items.len();
++            section.items.retain(|&i| i != item);
++            there |= section.items.len() < before;
++        }
++        there.then_some(item)
++    };
++    let mut groups: Vec<(&str, Vec<Section>)> = Vec::new();
++    for (page, of) in super::vi8_rows::PAGES {
++        let section = |&(title, keys): &(&'static str, &[&str])| {
++            let items = keys.iter().filter_map(|key| vi8_item(s, key)).filter_map(|item| take(item, &mut pages)).collect();
++            Section { title, items }
++        };
++        groups.push((page, of.iter().map(section).collect()));
++    }
++    let mut all = Vec::new();
++    for (name, from) in OF_VI8 {
++        let mut sections = groups.iter_mut().find(|(page, _)| *page == name).map(|(_, own)| std::mem::take(own)).unwrap_or_default();
++        for (page, titles) in from {
++            let Some(page) = pages.iter_mut().find(|p| p.name == *page) else { continue };
++            if titles.is_empty() {
++                sections.append(&mut page.sections);
++            }
++            for title in *titles {
++                if let Some(at) = page.sections.iter().position(|s| s.title == *title) {
++                    sections.push(page.sections.remove(at));
++                }
++            }
++        }
++        for section in &mut sections {
++            section.items.retain(|item| !not_vi8s(item));
++        }
++        sections.retain(|s| !s.items.is_empty());
++        if !sections.is_empty() {
++            all.push(Tab { name, sections });
++        }
++    }
++    all
++}
++
+ fn tabs(s: &State) -> Vec<Tab> {
+     let find = |key: &str| s.opts.iter().position(|o| o.def.key == key);
+     let mut placed = vec![false; s.opts.len()];
+@@ -1246,7 +1353,10 @@ fn tabs(s: &State) -> Vec<Tab> {
+         t.sections.retain(|s| !s.items.is_empty());
+     }
+     tabs.retain(|t| !t.sections.is_empty());
+-    if !s.menu.look.expert {
++    if crate::panels::overlay::vi8::on() {
++        tabs = of_vi8(s, tabs);
++    }
++    if !expert(s) {
+         // Preserve each section and its settings, including dynamically populated bindings.
+         let mut pages: Vec<Tab> = Vec::new();
+         for page in tabs {
+@@ -1268,7 +1378,7 @@ fn tabs(s: &State) -> Vec<Tab> {
+         tabs = pages;
+     }
+     // Search keeps the full catalog. Outside search, keep specialized controls in Expert.
+-    if !s.menu.look.expert && s.menu.look.search.is_none() {
++    if !expert(s) && s.menu.look.search.is_none() {
+         for page in &mut tabs {
+             if page.name == "look.tab.controls" {
+                 for section in &mut page.sections {
+@@ -1385,6 +1495,10 @@ fn search_letter(vk: u8) -> Option<char> {
+         0xBD | 0x6D => Some('-'),
+         _ => None,
+     };
++    // (The rows of VI8's menu have English names, whatever the keyboard is set to.)
++    if crate::panels::overlay::vi8::on() && plain.is_some() {
++        return plain;
++    }
+     let own = if matches!(vk, 0x41..=0x5A | 0xBA..=0xC0 | 0xDB..=0xDF | 0xE2) { textbox::typed(vk) } else { None };
+     own.filter(|c| c.is_alphanumeric()).and_then(|c| c.to_lowercase().next()).or(plain)
+ }
+@@ -1460,6 +1574,9 @@ pub(super) fn dim_rows(s: &State) -> Vec<(String, String, &'static str)> {
+ 
+ /// A row's name as the list shows it (for the search).
+ fn label_of(s: &State, item: Item) -> String {
++    if let Some(name) = vi8_name(s, item) {
++        return name.to_owned();
++    }
+     match item {
+         Item::Opt(o) => menu::setting_label(s.opts[o].def).to_owned(),
+         Item::Start(i) => super::extra::words(super::extra::STARTS[i].key, "label").to_owned(),
+@@ -1827,7 +1944,7 @@ fn open_footer_menu(s: &mut State, spot: BarSpot) {
+ /// The menu beside SAVE, with "Save and close game" chosen: one more press closes the game, and its text says what is lost.
+ pub(super) fn ask_to_quit(s: &mut State) {
+     let spot = BarSpot::SaveMore;
+-    if s.menu.look.expert {
++    if expert(s) {
+         s.menu.look.choosing = None;
+         open_menu(s, spot);
+     } else {
+@@ -2037,7 +2154,7 @@ fn run_action(s: &mut State, item: Item, armed: bool) {
+ /// Into the bar from the list: at its first place going down, at the save button going up
+ /// (where the old buttons' wrap from the top landed).
+ fn enter_bar(s: &mut State, up: bool) {
+-    if !s.menu.look.expert && !searching(s) {
++    if !expert(s) && !searching(s) {
+         s.menu.look.shortcut = Some(if up { dmenu::Hit::Bar(BarSpot::Save) } else { dmenu::Hit::More });
+         s.menu.look.editing = false;
+         return;
+@@ -2417,7 +2534,7 @@ fn hover(s: &mut State, point: Option<(u32, u32)>) -> bool {
+             }
+         }
+         Some(target @ (dmenu::Hit::Optimize | dmenu::Hit::More | dmenu::Hit::Bar(BarSpot::Zip | BarSpot::Close | BarSpot::Save | BarSpot::SaveMore | BarSpot::Menu(_))))
+-            if !s.menu.look.expert && s.menu.look.bar.is_none() && !searching(s) => {
++            if !expert(s) && s.menu.look.bar.is_none() && !searching(s) => {
+                 changed |= s.menu.look.shortcut != Some(target);
+                 s.menu.look.shortcut = Some(target);
+             }
+@@ -2589,14 +2706,14 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
+             if s.menu.look.bar != Some(spot) {
+                 s.menu.note = None;
+             }
+-            if !s.menu.look.expert && s.menu.look.bar.is_none() && !searching(s)
++            if !expert(s) && s.menu.look.bar.is_none() && !searching(s)
+                 && matches!(spot, BarSpot::Zip | BarSpot::Close | BarSpot::Save)
+             {
+                 s.menu.look.choosing = None;
+                 run_action(s, spot_item(spot).unwrap(), false);
+                 return;
+             }
+-            if !s.menu.look.expert && s.menu.look.bar.is_none() && !searching(s)
++            if !expert(s) && s.menu.look.bar.is_none() && !searching(s)
+                 && (spot == BarSpot::SaveMore || is_profile(spot) || spot == save_data_spot())
+             {
+                 open_footer_menu(s, spot);
+@@ -2617,6 +2734,21 @@ fn click_inner(s: &mut State, hit: dmenu::Hit) {
+             }
+         }
+         dmenu::Hit::OffMenu => s.menu.look.open = None,
++        dmenu::Hit::Pick(row) => {
++            let item = row_item(s, row);
++            let tab = s.menu.look.tab;
++            if s.menu.look.row.len() <= tab {
++                s.menu.look.row.resize(tab + 1, 0);
++            }
++            if s.menu.look.row[tab] != item {
++                s.menu.note = None;
++            }
++            s.menu.look.row[tab] = item;
++            s.menu.look.choosing = None;
++        }
++        dmenu::Hit::Reset => act_on(s, RESET),
++        dmenu::Hit::Scroll(top) => s.menu.look.top = Some((s.menu.look.tab, top, true)),
++        dmenu::Hit::Leave => menu::close(s),
+     }
+ }
+ 
+@@ -2873,7 +3005,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
+     }
+     // The bar sits after the last row and before the first: down from the one and up from
+     // the other go to it, where the old buttons' wrap went.
+-    if act & UP != 0 {
++    if crate::panels::overlay::vi8::on() && act & (UP | DOWN) != 0 && !list.is_empty() {
++        // (VI8's menu has nothing above and below the list: round it goes.)
++        s.menu.look.row[tab] = if act & UP != 0 { (at + list.len() - 1) % list.len() } else { (at + 1) % list.len() };
++    } else if act & UP != 0 {
+         if at == 0 && quick {
+             s.menu.look.shortcut = Some(dmenu::Hit::Optimize);
+             s.menu.look.top = None;
+@@ -3370,7 +3505,7 @@ fn view(s: &State) -> View {
+             let found = crate::panels::f1::base::core::i18n::format("look.search.found", &[&section.items.len(), &words.trim()]);
+             lines.push(Line::Heading(upper(&found, chinese)));
+         } else {
+-            lines.push(Line::Heading(upper(t(section.title), chinese || !s.menu.look.expert)));
++            lines.push(Line::Heading(upper(t(section.title), chinese || !expert(s) || crate::panels::overlay::vi8::on())));
+         }
+         for item in &section.items {
+             if n == at {
+@@ -3623,7 +3758,7 @@ fn view(s: &State) -> View {
+                 }
+                 Item::Opt(o) => {
+                     let opt = &s.opts[o];
+-                    let label = if !s.menu.look.expert && opt.def.key=="upscaler_mode" {t("look.basic.quality").into()} else {menu::setting_label(opt.def).to_owned()};
++                    let label = if !expert(s) && opt.def.key=="upscaler_mode" {t("look.basic.quality").into()} else {menu::setting_label(opt.def).to_owned()};
+                     match &opt.env {
+                         Some((text, _)) => Line::Row {
+                             label,
+@@ -3646,7 +3781,7 @@ fn view(s: &State) -> View {
+                                 || crate::settings::interface_waits(opt.def.key);
+                             pending_any |= pending;
+                             let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
+-                            let value = if !s.menu.look.expert && opt.wanted.is_none() {
++                            let value = if !expert(s) && opt.wanted.is_none() {
+                                 let name=match opt.def.key {
+                                     "upscaler"=>t("look.basic.automatic").to_owned(),
+                                     _ if opt.def.target.layer_default()==Some("off")=>t("look.basic.off_default").into(),
+@@ -4135,16 +4270,23 @@ fn view(s: &State) -> View {
+             kinds[line] = dmenu::RowKind::Action;
+         }
+     }
++    // VI8's names, where it has one.
++    for &(line, item) in &line_items {
++        if let (Some(name), Some(Line::Row { label, .. })) = (vi8_name(s, item), lines.get_mut(line)) {
++            *label = name.to_owned();
++        }
++    }
++    let help_title = subject.as_ref().and_then(|&item| vi8_name(s, item)).map_or(help_title, str::to_owned);
+     let mut view = View {
+         kinds,
+         shortcut: s.menu.look.shortcut,
+         phase: s.menu.look.studio.phase,
+-        preview: !s.menu.look.expert && !studio::active(s) && !super::tools::list_open()
++        preview: !expert(s) && !studio::active(s) && !super::tools::list_open()
+             && s.menu.look.choosing.is_none() && matches!(subject,Some(Item::Opt(o)) if matches!(s.opts[o].when(s.live),When::Now|When::Reset)),
+         scale: s.menu.look.studio.scale.max(1),
+-        graph: if s.menu.look.expert && menu_graphs(s) {s.menu.look.studio.graph.clone()}else{vec![]},
+-        compact: !s.menu.look.expert && (s.menu.look.footer_menu || s.menu.look.bar.is_none() && s.menu.look.open.is_none()),
+-        expert: s.menu.look.expert,
++        graph: if expert(s) && menu_graphs(s) {s.menu.look.studio.graph.clone()}else{vec![]},
++        compact: !expert(s) && (s.menu.look.footer_menu || s.menu.look.bar.is_none() && s.menu.look.open.is_none()),
++        expert: expert(s),
+         presets: match list.first() {
+             Some(&Item::Start(i)) if tabs[tab].name == QUICK && super::picture::is_preset(i) => {
+                 let names = super::extra::STARTS[i].values.iter().map(|&(_, key)| t(key).to_owned()).collect();
+@@ -4162,13 +4304,13 @@ fn view(s: &State) -> View {
+         hover_tab: s.menu.look.hover_tab,
+         top: s.menu.look.top.filter(|&(t, ..)| t == tab).map(|(_, top, free)| (top, free)),
+         chinese,
+-        title: "DARNER".to_owned(),
++        title: "VI8".to_owned(),
+         tabs: tabs.iter().map(|page| {
+             let key = match page.name {
+                 QUICK => "look.section.quick",
+-                "look.tab.picture" if !s.menu.look.expert => "look.simple.graphics",
+-                "look.tab.display" if !s.menu.look.expert => "look.simple.interface",
+-                "look.tab.advanced" if !s.menu.look.expert => "look.simple.advanced",
++                "look.tab.picture" if !expert(s) => "look.simple.graphics",
++                "look.tab.display" if !expert(s) => "look.simple.interface",
++                "look.tab.advanced" if !expert(s) => "look.simple.advanced",
+                 name => name,
+             };
+             t(key).to_owned()
+@@ -4182,7 +4324,7 @@ fn view(s: &State) -> View {
+             None if s.menu.look.bar.is_some() => usize::MAX,
+             None => picked,
+         },
+-        help_title: upper(&help_title, chinese || !s.menu.look.expert),
++        help_title: upper(&help_title, chinese || !expert(s) || crate::panels::overlay::vi8::on()),
+         help_text,
+         options,
+         choosing: s.menu.look.choosing,
+@@ -4495,8 +4637,9 @@ fn darner_view(v: &View) -> dmenu::MenuView {
+                 let place = (v.expert && toggle.is_none() && values.len() >= 2)
+                     .then(|| values.iter().position(|x| x == value).map(|i| (i + 1, values.len())))
+                     .flatten();
+-                let label = if !v.expert || v.chinese { label.clone() } else { label.to_uppercase() };
+-                let value = if !v.expert || v.chinese { value.clone() } else { value.to_uppercase() };
++                let as_is = !v.expert || v.chinese || crate::panels::overlay::vi8::on();
++                let label = if as_is { label.clone() } else { label.to_uppercase() };
++                let value = if as_is { value.clone() } else { value.to_uppercase() };
+                 let tags = v.tags.get(n).cloned().unwrap_or_default();
+                 let kind = v.kinds.get(n).copied().unwrap_or_default();
+                 dmenu::MenuRow::Setting { label, value, tone, toggle, place, pending: *pending, dim: *dim, tags, kind }
+diff --git a/native/crates/darner-pc/src/panels/f1/mod.rs b/native/crates/darner-pc/src/panels/f1/mod.rs
+index f4b3fd8..9a9c94e 100644
+--- a/native/crates/darner-pc/src/panels/f1/mod.rs
++++ b/native/crates/darner-pc/src/panels/f1/mod.rs
+@@ -24,6 +24,7 @@ mod share;
+ pub(super) mod textbox;
+ mod tools;
+ mod trainer;
++mod vi8_rows;
+ 
+ use std::path::{Path, PathBuf};
+ use std::sync::Mutex;
+diff --git a/native/crates/darner-pc/src/panels/f1/overlay/dfont.rs b/native/crates/darner-pc/src/panels/f1/overlay/dfont.rs
+index a935762..dea7e95 100644
+--- a/native/crates/darner-pc/src/panels/f1/overlay/dfont.rs
++++ b/native/crates/darner-pc/src/panels/f1/overlay/dfont.rs
+@@ -25,30 +25,31 @@ pub(in crate::panels) const UI: &str = "Bahnschrift";
+ pub(in crate::panels) mod theme {
+     use super::Rgb;
+     /// The box's background, its border, and the line between its parts.
+-    pub const BG: Rgb = (17, 13, 28);
+-    pub const BORDER: Rgb = (58, 43, 82);
+-    pub const DIVIDER: Rgb = (42, 32, 61);
++    // (VI8's colours, as its launcher's.)
++    pub const BG: Rgb = (18, 10, 13);
++    pub const BORDER: Rgb = (71, 42, 54);
++    pub const DIVIDER: Rgb = (54, 32, 41);
+     /// The bar behind the row picked, and behind a graph.
+-    pub const ROW_HI: Rgb = (35, 26, 56);
+-    pub const GRAPH_BG: Rgb = (24, 18, 40);
++    pub const ROW_HI: Rgb = (40, 23, 30);
++    pub const GRAPH_BG: Rgb = (28, 16, 21);
+     /// The two accents: the bar on top runs from one to the other.
+-    pub const PINK: Rgb = (255, 79, 163);
+-    pub const CYAN: Rgb = (92, 235, 255);
++    pub const PINK: Rgb = (255, 95, 134);
++    pub const CYAN: Rgb = (255, 148, 66);
+     /// On and live; changed and notes; warnings.
+     pub const MINT: Rgb = (92, 255, 184);
+     pub const AMBER: Rgb = (255, 184, 92);
+     pub const CORAL: Rgb = (255, 110, 140);
+     /// Text, a label beside a value, and what matters less (hints, off, the link).
+-    pub const TEXT: Rgb = (232, 226, 244);
+-    pub const LABEL: Rgb = (198, 190, 218);
+-    pub const MUTED: Rgb = (146, 136, 172);
++    pub const TEXT: Rgb = (255, 245, 238);
++    pub const LABEL: Rgb = (226, 200, 206);
++    pub const MUTED: Rgb = (170, 138, 148);
+     /// The shadow under every text.
+     pub const SHADOW: Rgb = (5, 3, 10);
+     /// White, laid over at a part (the settings menu's action bar: its pills' outline, the
+     /// focus' fill, a menu's border and dividers).
+     pub const WHITE: Rgb = (255, 255, 255);
+     /// The ground of a menu opened from the settings menu's action bar.
+-    pub const MENU_BG: Rgb = (27, 21, 43);
++    pub const MENU_BG: Rgb = (28, 16, 21);
+ }
+ 
+ /// The scale of every box in percent for a picture `height` lines high: 100 at about 920
+diff --git a/native/crates/darner-pc/src/panels/f1/overlay/dmenu.rs b/native/crates/darner-pc/src/panels/f1/overlay/dmenu.rs
+index 485b442..c2b67fb 100644
+--- a/native/crates/darner-pc/src/panels/f1/overlay/dmenu.rs
++++ b/native/crates/darner-pc/src/panels/f1/overlay/dmenu.rs
+@@ -466,6 +466,12 @@ pub enum Hit {
+     Bar(BarSpot),
+     Entry(usize),
+     OffMenu,
++    /// VI8's menu ([`super::vi8_menu`]): a row is picked and keeps its value, the picked one goes back to its default, the list begins at a row, the
++    /// menu is left.
++    Pick(usize),
++    Reset,
++    Scroll(usize),
++    Leave,
+ }
+ 
+ /// Where the parts of the box last painted are, in pixels of the output, and the output's
+@@ -491,6 +497,8 @@ struct Hits {
+     bar: Vec<(BarSpot, [u32; 4])>,
+     entries: Vec<(usize, [u32; 4])>,
+     menu: Option<[u32; 4]>,
++    /// VI8's menu was painted in the box's place.
++    vi8: Option<super::vi8_menu::Placed>,
+ }
+ 
+ static LAST: Mutex<Option<Hits>> = Mutex::new(None);
+@@ -524,6 +532,9 @@ pub fn hit_at(point: (u32, u32)) -> Option<Hit> {
+ impl Hits {
+     fn hit(&self, (x, y): (u32, u32)) -> Option<Hit> {
+         let h = self;
++        if let Some(menu) = &h.vi8 {
++            return menu.hit(h.at, (x, y));
++        }
+         let Some(at) = x.checked_sub(h.at.0).zip(y.checked_sub(h.at.1)) else {
+             return h.menu.map(|_| Hit::OffMenu);
+         };
+@@ -985,21 +996,11 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
+     c.stroke_border(border(pct), box_h, theme::BORDER);
+     c.shade((0.0, 0.0, p(w), p(4.0)), theme::PINK, theme::CYAN, 1.0, 1.0);
+ 
+-    // Draw the four tapered wings in menu units so the logo scales with the text.
+-    for (side, ink) in [(-1.0, theme::PINK), (1.0, theme::CYAN)] {
+-        for i in 0..22 {
+-            let d = i as f32;
+-            let x = 48.0 + side * (3.0 + d);
+-            let half = (d / 22.0 * std::f32::consts::PI).sin() * 3.5;
+-            for y in [40.0 - d * 0.46, 42.0 + d * 0.21] {
+-                c.shade((p(x), p(y - half), p(x + 1.2), p(y + half + 0.5)), ink, ink, 1.0, 1.0);
+-            }
+-        }
+-    }
+-    for i in 0..6 {
+-        let y = 36.0 + i as f32 * 4.8;
+-        c.round_rect((p(46.5), p(y), p(50.5), p(y + 4.0)), p(1.5), theme::PINK, theme::CYAN, 1.0, None);
+-    }
++    // VI8's mark: its name's first letters on its colours.
++    c.round_rect((p(28.0), p(24.0), p(70.0), p(66.0)), p(10.0), theme::PINK, theme::CYAN, 1.0, None);
++    let mark = font(26.0, true);
++    let wide = c.text_size("VI", mark).0;
++    c.text_mid(px(49.0) - wide / 2, px(45.0), "VI", mark, theme::BG, false);
+     c.text_mid(
+         px(84.0),
+         px(44.0),
+@@ -2057,6 +2058,16 @@ fn ground(r: u8, g: u8, b: u8) -> bool {
+ /// its size and RGBA pixels, the ground `v.see` percent see-through; none if it does not fit.
+ /// Where its parts are is kept for clicks ([`hit_at`]).
+ pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
++    if crate::panels::overlay::vi8::on() {
++        super::MENU_DOCK.store(0, std::sync::atomic::Ordering::Relaxed);
++        let output = (width, height);
++        if let Some((picture, placed)) = super::vi8_menu::paint(v, output, |size| super::middle_at(size, output)) {
++            let top = v.top.map_or(0, |(top, _)| top);
++            let at = super::middle_at((picture.0, picture.1), output);
++            keep_places(Hits { output, at, list: (v.tab, top, v.rows.len(), super::vi8_menu::SHOWN), vi8: Some(placed), ..Hits::default() });
++            return Some(picture);
++        }
++    }
+     let side = if !v.dock { 0 } else if v.dock_right { 2 } else { 1 };
+     super::MENU_DOCK.store(side, std::sync::atomic::Ordering::Relaxed);
+     let (picture, hits) = paint_scaled(v, (width, height), height.saturating_mul(v.scale)/100)?;
+@@ -2069,6 +2080,9 @@ pub fn paint(v: &MenuView, width: u32, height: u32) -> Option<(u32, u32, Vec<[u8
+ /// parts' places as they are: a click is tested against the box on screen, and a trial
+ /// at another size in between made the box's rows and tabs jump under the mouse.
+ pub fn fits(v: &MenuView, width: u32, height: u32) -> bool {
++    if crate::panels::overlay::vi8::on() && super::vi8_menu::paint(v, (width, height), |_| (0, 0)).is_some() {
++        return true;
++    }
+     paint_scaled(v, (width, height), height.saturating_mul(v.scale)/100).is_some()
+ }
+ 
+diff --git a/native/crates/darner-pc/src/panels/f1/overlay/mod.rs b/native/crates/darner-pc/src/panels/f1/overlay/mod.rs
+index faa4361..6f0d153 100644
+--- a/native/crates/darner-pc/src/panels/f1/overlay/mod.rs
++++ b/native/crates/darner-pc/src/panels/f1/overlay/mod.rs
+@@ -1,6 +1,7 @@
+ //! The menu as pixels: how Darner paints it ([`dmenu`], [`dfont`]), where it lies on the picture, and what is to be painted now.
+ pub(in crate::panels) mod dfont;
+ pub(crate) mod dmenu;
++mod vi8_menu;
+ 
+ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering::*};
+ use std::sync::{Arc, Mutex, PoisonError};
+diff --git a/native/crates/darner-pc/src/panels/f1/overlay/vi8_menu.rs b/native/crates/darner-pc/src/panels/f1/overlay/vi8_menu.rs
+new file mode 100644
+index 0000000..7d504d9
+--- /dev/null
++++ b/native/crates/darner-pc/src/panels/f1/overlay/vi8_menu.rs
+@@ -0,0 +1,388 @@
++//! The menu as VI8 lays it out (`vi8-overlay`'s `SettingsView`, the settings of VI8's first core): the same pages' rows, painted by VI8's own drawing, and
++//! what lies under the mouse there in the menu's own words ([`Hit`]). What a row means and does stays with the menu.
++//!
++//! Where the player has a text to type the engine's own box is painted instead: VI8's has no place for one.
++use std::sync::{Mutex, PoisonError};
++
++use vi8_overlay::settings::{Control, Info, Row, SIZE, Setting, Status, Tag, Target};
++use vi8_overlay::{KeyHint, Point, SettingsView, Vram};
++
++use super::dmenu::{Hit, Mark, MenuRow, MenuView, RowKind};
++use crate::panels::overlay::vi8::{OPACITY, theme};
++
++/// How high the rows are and how far a heading keeps from what is above it (`vi8-overlay` `settings/layout.rs`), for where the list begins.
++const ROW: f32 = 44.0;
++const HEADING: f32 = 24.0;
++const OVER_HEADING: f32 = 16.0;
++const OVER_FIRST: f32 = 2.0;
++const ABOVE: f32 = 12.0;
++/// So many rows are in sight at the least, whichever they are.
++pub(super) const SHOWN: usize = 10;
++
++/// Where the mouse was seen last, in pixels of the output: what is under it is lit.
++static POINTER: Mutex<Option<(u32, u32)>> = Mutex::new(None);
++
++/// The menu as it was painted last: what a click is tested against.
++#[derive(Clone, Debug, PartialEq)]
++pub(super) struct Placed {
++    view: SettingsView,
++    scale: f32,
++    /// The rows are the two answers to a question.
++    asks: bool,
++}
++
++impl Placed {
++    fn target(&self, at: (u32, u32), (x, y): (u32, u32)) -> Option<Target> {
++        let of = |v: u32, from: u32| (v as f32 - from as f32) / self.scale;
++        self.view.target(Point::new(of(x, at.0), of(y, at.1)))
++    }
++
++    /// What of the menu lies at `point`, if the menu's upper left corner is `at`.
++    pub(super) fn hit(&self, at: (u32, u32), point: (u32, u32)) -> Option<Hit> {
++        *POINTER.lock().unwrap_or_else(PoisonError::into_inner) = Some(point);
++        let target = self.target(at, point)?;
++        if self.asks {
++            return match target {
++                Target::Press(1) | Target::Row(1) => Some(Hit::Answer(true)),
++                Target::Press(2) | Target::Row(2) | Target::Close => Some(Hit::Answer(false)),
++                _ => None,
++            };
++        }
++        let set = |row, back| Some(Hit::Row { row, back, tag: false });
++        match target {
++            Target::Tab(tab) => Some(Hit::Tab(tab)),
++            Target::Close => Some(Hit::Leave),
++            Target::Row(row) => Some(Hit::Pick(row)),
++            Target::Previous(row) => set(row, true),
++            Target::Next(row) | Target::Switch(row) | Target::Press(row) => set(row, false),
++            Target::Slider(row, _) => Some(Hit::Pick(row)),
++            Target::Reset => Some(Hit::Reset),
++            Target::Scrollbar(scroll) => Some(Hit::Scroll(first_at(&self.view.rows, scroll))),
++        }
++    }
++}
++
++/// Where each row begins in the list, with the room over a heading.
++fn tops(rows: &[Row]) -> Vec<f32> {
++    let mut y = ABOVE;
++    let height = |(i, row): (usize, &Row)| match row {
++        Row::Setting(_) => ROW,
++        Row::Heading { .. } => HEADING + if i == 0 { OVER_FIRST } else { OVER_HEADING },
++    };
++    rows.iter().enumerate().map(|row| { let top = y; y += height(row); top }).collect()
++}
++
++fn scroll_from(rows: &[Row], first: usize) -> f32 {
++    if first == 0 { 0.0 } else { tops(rows).get(first).copied().unwrap_or_default() }
++}
++
++fn first_at(rows: &[Row], scroll: f32) -> usize {
++    if scroll <= ABOVE { 0 } else { tops(rows).iter().position(|&y| y >= scroll - ROW / 2.0).unwrap_or(0) }
++}
++
++/// The engine's menu has some of its words in capitals throughout; VI8's has none. Names that are written so stay.
++fn calm(text: &str) -> String {
++    const NAMES: &[&str] = &[
++        "HDR", "SDR", "DLSS", "FSR", "FSR4", "XESS", "RCAS", "NIS", "CAS", "NVIDIA", "AMD", "RTX", "GPU", "CPU", "VRAM", "RAM", "FPS", "HUD", "LOD", "RT", "NVAPI", "CVV",
++        "BAR", "USB", "PC", "TAA", "TAAU", "MFG", "RR", "RRB", "BVH", "DLC", "XMP", "DLL", "L1", "L2", "L3", "R1", "R2", "R3", "LB", "LT", "RB", "INT8", "OK",
++    ];
++    if text.chars().any(char::is_lowercase) || text.chars().filter(|c| c.is_uppercase()).count() < 2 || !text.is_ascii() {
++        return text.to_owned();
++    }
++    let mut out = String::with_capacity(text.len());
++    for part in text.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
++        let (word, end) = part.split_at(part.trim_end_matches(|c: char| !c.is_ascii_alphanumeric()).len());
++        match word {
++            "WINDOWS" => out.push_str("Windows"),
++            "VSYNC" => out.push_str("VSync"),
++            "DUALSENSE" => out.push_str("DualSense"),
++            "PLAYSTATION" => out.push_str("PlayStation"),
++            "XBOX" => out.push_str("Xbox"),
++            "STEAM" => out.push_str("Steam"),
++            "STADIA" => out.push_str("Stadia"),
++            _ if NAMES.contains(&word) || word.chars().any(|c| c.is_ascii_digit()) || (word.len() == 1 && word != "A") => out.push_str(word),
++            _ if out.chars().any(char::is_alphanumeric) => out.push_str(&word.to_lowercase()),
++            _ => out.extend(word.chars().take(1).chain(word.to_lowercase().chars().skip(1))),
++        }
++        out.push_str(end);
++    }
++    out
++}
++
++/// A value as VI8 writes it: with a capital, "Game" for what the game has by itself, and without the size that is drawn then ([`drawn_at`]).
++fn nice(value: &str) -> String {
++    let value = calm(value.split(" · ").next().unwrap_or_default());
++    let (word, rest) = value.split_at(value.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(value.len()));
++    let word = match word {
++        "title" => "Game".to_owned(),
++        "xess" => "XeSS".to_owned(),
++        "dlss" | "fsr" | "taa" | "taau" | "rcas" | "nis" | "cas" | "hdr" => word.to_uppercase(),
++        _ if word.starts_with(|c: char| c.is_ascii_lowercase()) => word[..1].to_uppercase() + &word[1..],
++        _ => return value,
++    };
++    word + rest
++}
++
++/// The size in a value like `ultra quality · 1472 × 832`.
++fn drawn_at(value: &str) -> Option<&str> {
++    value.split_once(" · ").map(|(_, size)| size).filter(|size| size.contains('×'))
++}
++
++fn control(row: &MenuRow, chosen: Option<(String, usize, usize)>) -> Control {
++    let MenuRow::Setting { value, toggle, place, dim, kind, tone, .. } = row else { return Control::Fixed(String::new()) };
++    if let Some((value, index, count)) = chosen {
++        return Control::Stepper { value: nice(&value), index, count };
++    }
++    // (A key's name stays as it is.)
++    let (key, value) = (value.clone(), nice(value));
++    match (kind, toggle, place) {
++        _ if *dim => Control::Fixed(value),
++        (RowKind::Action, ..) => Control::Button(if value.is_empty() { "Start".into() } else { value }),
++        (_, Some(on), _) => Control::Switch(*on),
++        (_, _, Some((i, count))) => Control::Stepper { value, index: i.saturating_sub(1), count: *count },
++        // (One of several the menu has no number for.)
++        _ if matches!(tone, super::dmenu::Tone::Choice) => Control::Stepper { value, index: 1, count: usize::MAX },
++        _ if value.is_empty() => Control::Button("Open".into()),
++        _ => Control::Key { text: key, listening: false },
++    }
++}
++
++fn row(row: &MenuRow, chosen: Option<(String, usize, usize)>) -> Row {
++    match row {
++        MenuRow::Heading(title) => Row::Heading { title: calm(title), note: None, major: false },
++        MenuRow::Setting { label, pending, tags, .. } => {
++            let tag = tags.first().map(|(text, mark)| Tag { text: calm(text), warn: matches!(mark, Mark::Warn | Mark::Bad) });
++            Row::Setting(Setting { label: calm(label), control: control(row, chosen), changed: false, tag: if *pending { Some("Next start".into()) } else { tag } })
++        }
++    }
++}
++
++fn hint(keys: &[&str], action: &str) -> KeyHint {
++    KeyHint { keys: keys.iter().map(|&k| k.into()).collect(), action: action.into() }
++}
++
++fn hints(v: &MenuView) -> Vec<KeyHint> {
++    let (pad, playstation) = (v.prev_key != "Q", v.prev_key == "L1");
++    let [select, back] = if playstation { ["Cross", "Circle"] } else if pad { ["A", "B"] } else { ["Enter", "Esc"] };
++    if v.question.is_some() {
++        return vec![hint(&[select], "Yes"), hint(&[back], "No")];
++    }
++    if v.choosing.is_some() {
++        return vec![hint(&["↑", "↓"], "Move"), hint(&[select], "Take it"), hint(&[back], "Cancel")];
++    }
++    vec![hint(&["↑", "↓"], "Move"), hint(&["←", "→"], "Change"), hint(&[&v.prev_key, &v.next_key], "Tabs"), hint(&[back], "Hide")]
++}
++
++/// How the card's memory stands: what the game has, and what Windows gives it.
++fn vram() -> Option<Vram> {
++    crate::render::figures::memory().map(|[[used, budget], _]| Vram { used, target: None, budget, pools: Vec::new() })
++}
++
++fn view(v: &MenuView) -> SettingsView {
++    let chosen = |i: usize| {
++        let at = v.choosing.filter(|_| i == v.picked)?;
++        Some((v.values.get(at)?.0.clone(), at, v.values.len()))
++    };
++    let mut rows: Vec<Row> = v.rows.iter().enumerate().map(|(i, r)| row(r, chosen(i))).collect();
++    // (No setting is picked while something outside of the list has the keys: then no row is lit.)
++    let mut selected = v.picked;
++    let (mut title, mut about) = (calm(&v.about_title), v.about.clone());
++    if matches!(v.rows.get(v.picked), Some(MenuRow::Setting { dim: true, .. })) && title == "Console quality" {
++        // (VI8's launcher says it at the start.)
++        about = "The console whose graphics the game starts from. VI8's launcher has it, and it counts from the next start on.".into();
++    } else if let Some(size) = v.rows.get(v.picked).and_then(|row| if let MenuRow::Setting { value, .. } = row { drawn_at(value) } else { None }) {
++        about = format!("{about} Drawn at {size} now.");
++    }
++    for note in v.notes.iter().filter(|_| title != "Console quality") {
++        about = format!("{about} {}", note.trim()).trim().to_owned();
++    }
++    if let Some(q) = &v.question {
++        let answer = |label: &str, text: &str| Row::Setting(Setting { label: label.into(), control: Control::Button(text.trim().into()), changed: false, tag: None });
++        rows = vec![Row::Heading { title: q.title.clone(), note: None, major: false }, answer("", &q.yes), answer("", &q.no)];
++        (selected, title, about) = (1, q.title.clone(), q.text.clone());
++    }
++    let mut tabs = v.tabs.clone();
++    if v.search.is_some() {
++        tabs.push("Search".into());
++    }
++    let status = match &v.search {
++        Some(words) => Some(Status { text: format!("Search: {words}"), problem: false }),
++        None => (!v.note.is_empty()).then(|| Status { text: v.note.replace('\t', " "), problem: false }),
++    };
++    let reset = v.question.is_none() && matches!(v.rows.get(v.picked), Some(MenuRow::Setting { kind: RowKind::Plain, dim: false, .. }));
++    SettingsView {
++        version: format!("VI8 {}", std::env::var("DARNER_VI8_VERSION").unwrap_or_default()).trim().to_owned(),
++        tabs,
++        tab: v.tab,
++        limiter: None,
++        fps: v.live.as_ref().and_then(|l| l.figure.split_whitespace().next()?.parse().ok()),
++        vram: vram(),
++        scroll: if v.question.is_some() { 0.0 } else { scroll_from(&rows, v.top.map_or(0, |t| t.0)) },
++        rows,
++        selected,
++        info: Info { title, notice: None, about, facts: Vec::new(), reset },
++        status,
++        hints: hints(v),
++        hover: None,
++    }
++}
++
++/// How large VI8's menu is on such a picture (`vi8-gpu` `overlay/fit.rs`): laid out for 1600 x 900; `percent`: the player's own size for it.
++fn scale([width, height]: [f32; 2], percent: u32) -> Option<f32> {
++    let base = (width / 1600.0).min(height / 900.0);
++    let room = [width, height].map(|side| side - 24.0 * base);
++    let scale = (base * percent.clamp(75, 115) as f32 / 100.0).min(room[0] / SIZE.width).min(room[1] / SIZE.height);
++    (scale >= 0.3).then_some(scale)
++}
++
++/// The menu for an output of that size: its size and pixels (red, green, blue, and how much it covers), and where its parts are. None: it has to
++/// be painted the engine's own way.
++#[allow(clippy::type_complexity, reason = "the picture is what the menu's painters hand out")]
++pub(super) fn paint(v: &MenuView, output: (u32, u32), at: impl Fn((u32, u32)) -> (u32, u32)) -> Option<((u32, u32, Vec<[u8; 4]>), Placed)> {
++    if v.text_box.is_some() {
++        return None;
++    }
++    let mut placed = Placed { view: view(v), scale: scale([output.0 as f32, output.1 as f32], v.scale)?, asks: v.question.is_some() };
++    placed.view.scroll = placed.view.scroll.min(placed.view.scroll_most());
++    let size = (SIZE.width * placed.scale, SIZE.height * placed.scale);
++    let pointer = *POINTER.lock().unwrap_or_else(PoisonError::into_inner);
++    placed.view.hover = pointer.and_then(|point| placed.target(at((size.0.round() as u32, size.1.round() as u32)), point));
++    let drawn = placed.view.draw_with_opacity(&theme().for_opacity(OPACITY), placed.scale, OPACITY);
++    let pixel = |(i, (&[r, g, b], &a)): (usize, (&[u8; 3], &u8))| {
++        let (x, y) = (i as u32 % drawn.width, i as u32 / drawn.width);
++        if a == 0 || !drawn.span(y).contains(&x) {
++            return [0; 4];
++        }
++        // (The colours are multiplied by the cover already, and will be once more.)
++        let plain = |c: u8| ((u32::from(c) * 255 + u32::from(a) / 2) / u32::from(a)).min(255) as u8;
++        [plain(r), plain(g), plain(b), a]
++    };
++    let pixels = drawn.pixels.iter().zip(&drawn.alpha).enumerate().map(pixel).collect();
++    Some(((drawn.width, drawn.height, pixels), placed))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::super::dmenu::{Live, Question, Tone};
++    use super::*;
++
++    fn setting(label: &str, value: &str, toggle: Option<bool>, place: Option<(usize, usize)>) -> MenuRow {
++        let tone = if place.is_some() { Tone::Choice } else { Tone::Plain };
++        MenuRow::Setting { label: label.into(), value: value.into(), tone, toggle, place, pending: false, dim: false, tags: Vec::new(), kind: RowKind::Plain }
++    }
++
++    fn menu() -> MenuView {
++        let mut rows = vec![MenuRow::Heading("Image quality".into()), setting("Upscaling", "DLSS", None, Some((2, 5))), setting("Upscaling mode", "Ultra quality", None, Some((3, 7)))];
++        rows.extend([setting("HDR", "Off", Some(false), None), MenuRow::Heading("Smoothness".into()), setting("Frame generation", "2x", None, Some((2, 4)))]);
++        rows.extend((0..18).map(|i| setting(&format!("Setting {i}"), "On", Some(i % 2 == 0), None)));
++        rows.push(setting("Horn", "N", None, None));
++        MenuView {
++            tools_key: "T", tools_label: "Tools", scale: 100, phase: 3, preview: false, graph: Vec::new(), compact: false, dock: false, dock_right: false,
++            shortcut: None, expert: true, expert_label: String::new(), optimize_label: String::new(), presets: None, title: "VI8".into(), hint: String::new(),
++            tabs: ["Graphics", "Display", "Controls", "Key bindings", "Controller", "DualSense", "Advanced"].map(String::from).to_vec(),
++            tab: 0, hover_tab: None, top: Some((0, false)), rows, picked: 2, about_title: "Upscaling mode".into(),
++            about: "How much smaller the picture is drawn before it is made larger.".into(), values: vec![("Native".into(), false), ("Ultra quality".into(), true)],
++            choosing: None, notes: vec!["Takes effect at once.".into()], note: String::new(), build: "dev".into(), question: None, text_box: None, see: 20, text: 1.0,
++            quick: 0, search: None, search_hint: String::new(),
++            live: Some(Live { title: String::new(), figure: "30 fps".into(), line: String::new(), memory: None, memory_full: false, memory_line: String::new() }),
++            waiting: None, prev_key: "Q".into(), next_key: "E".into(), editing: false, bar: None,
++        }
++    }
++
++    const FULL: (u32, u32) = (1920, 1080);
++
++    fn painted(v: &MenuView) -> ((u32, u32, Vec<[u8; 4]>), Placed) {
++        paint(v, FULL, |_| (0, 0)).unwrap()
++    }
++
++    /// The pixels from which each thing answers to the mouse, over the whole menu.
++    fn all_hits(placed: &Placed, size: (u32, u32)) -> Vec<Hit> {
++        let mut found = Vec::new();
++        for y in (0..size.1).step_by(4) {
++            for x in (0..size.0).step_by(4) {
++                found.extend(placed.hit((0, 0), (x, y)).filter(|hit| !matches!(hit, Hit::Scroll(_)) && !found.contains(hit)).into_iter().collect::<Vec<_>>());
++            }
++        }
++        found
++    }
++
++    #[test]
++    fn everything_on_it_answers_to_the_mouse() {
++        let ((w, h, pixels), placed) = painted(&menu());
++        assert_eq!((w, h, pixels.len()), (1272, 756, 1272 * 756));
++        let found = all_hits(&placed, (w, h));
++        for hit in [Hit::Tab(0), Hit::Tab(6), Hit::Leave, Hit::Pick(1), Hit::Row { row: 1, back: true, tag: false }, Hit::Row { row: 1, back: false, tag: false }, Hit::Row { row: 3, back: false, tag: false }, Hit::Reset] {
++            assert!(found.contains(&hit), "{hit:?} is nowhere");
++        }
++        assert!(!found.iter().any(|hit| matches!(hit, Hit::Pick(0 | 4) | Hit::Row { row: 0 | 4, .. })), "a heading is no setting");
++        if let Ok(path) = std::env::var("VI8_TEST_PICTURE") {
++            let over = |[r, g, b, a]: [u8; 4]| [r, g, b].map(|c| ((u32::from(c) * u32::from(a) + 90 * (255 - u32::from(a))) / 255) as u8);
++            std::fs::write(path, [format!("P6 {w} {h} 255\n").into_bytes(), pixels.into_iter().flat_map(over).collect()].concat()).unwrap();
++        }
++    }
++
++    #[test]
++    fn whichever_row_is_picked_is_in_sight() {
++        let mut v = menu();
++        for top in 0..=v.rows.len() - SHOWN {
++            v.top = Some((top, false));
++            let ((w, h, _), placed) = painted(&v);
++            let seen: Vec<usize> = all_hits(&placed, (w, h)).into_iter().filter_map(|hit| if let Hit::Pick(row) = hit { Some(row) } else { None }).collect();
++            let wanted = (top..top + SHOWN).filter(|&i| matches!(v.rows[i], MenuRow::Setting { .. }));
++            for row in wanted {
++                assert!(seen.contains(&row), "row {row} is out of sight from {top} on: {seen:?}");
++            }
++            assert!((first_at(&placed.view.rows, scroll_from(&placed.view.rows, top)) as i32 - top as i32).abs() <= 1);
++        }
++    }
++
++    #[test]
++    fn a_question_has_its_two_answers_and_nothing_else() {
++        let question = Question { title: "Reset all?".into(), text: "Every setting goes back.".into(), yes: "ENTER  Yes".into(), no: "ESC  No".into() };
++        let ((w, h, _), placed) = painted(&MenuView { question: Some(question), ..menu() });
++        let found = all_hits(&placed, (w, h));
++        assert!(found.contains(&Hit::Answer(true)) && found.contains(&Hit::Answer(false)) && found.len() == 2, "{found:?}");
++    }
++
++    #[test]
++    fn a_value_being_chosen_is_shown_and_a_fixed_one_has_no_arrows() {
++        let v = MenuView { choosing: Some(0), ..menu() };
++        assert!(matches!(&view(&v).rows[2], Row::Setting(Setting { control: Control::Stepper { value, index: 0, count: 2 }, .. }) if value == "Native"));
++        let mut v = menu();
++        let MenuRow::Setting { dim, .. } = &mut v.rows[1] else { unreachable!() };
++        *dim = true;
++        assert!(matches!(&view(&v).rows[1], Row::Setting(Setting { control: Control::Fixed(value), .. }) if value == "DLSS"));
++    }
++
++    #[test]
++    fn nothing_shouts() {
++        let of = [
++            ("FULLSCREEN (NO BORDER)", "Fullscreen (no border)"), ("HDR (TURN ON WINDOWS HDR)", "HDR (turn on Windows HDR)"), ("TEARING (NO VSYNC)", "Tearing (no VSync)"),
++            ("F7 CHANGES THE VIEW", "F7 changes the view"), ("Upscaling mode", "Upscaling mode"), ("DLSS", "DLSS"), ("X", "X"), ("INVERT MOUSE Y", "Invert mouse Y"), ("DUALSENSE HAPTICS", "DualSense haptics"), ("OFF", "Off"), ("", ""),
++        ];
++        for (loud, calmly) in of {
++            assert_eq!(calm(loud), calmly);
++        }
++    }
++
++    #[test]
++    fn values_are_written_as_vi8_writes_them() {
++        let of = [
++            ("dlss", "DLSS"), ("xess", "XeSS"), ("off", "Off"), ("auto", "Auto"), ("title", "Game"), ("title (2/3) · 1280 × 720", "Game (2/3)"), ("default (0.2)", "Default (0.2)"),
++            ("ultra quality · 1472 × 832", "Ultra quality"), ("2x", "2x"), ("1920x1080", "1920x1080"), ("RCAS", "RCAS"), ("FULL SCREEN", "Full screen"), ("100%", "100%"), ("", ""), ("فارسی", "فارسی"),
++        ];
++        for (value, vi8) in of {
++            assert_eq!(nice(value), vi8);
++        }
++        assert_eq!(drawn_at("ultra quality · 1472 × 832"), Some("1472 × 832"));
++    }
++
++    #[test]
++    fn it_fits_small_and_wide_pictures() {
++        for output in [(1280, 720), (1366, 768), (2560, 1440), (3440, 1440), (3840, 2160)] {
++            let ((w, h, _), _) = paint(&menu(), output, |_| (0, 0)).unwrap();
++            assert!(w <= output.0 && h <= output.1, "{output:?}");
++        }
++        assert!(paint(&menu(), (200, 120), |_| (0, 0)).is_none());
++    }
++}
+diff --git a/native/crates/darner-pc/src/panels/f1/studio.rs b/native/crates/darner-pc/src/panels/f1/studio.rs
+index 363f34e..e0d3725 100644
+--- a/native/crates/darner-pc/src/panels/f1/studio.rs
++++ b/native/crates/darner-pc/src/panels/f1/studio.rs
+@@ -928,8 +928,10 @@ fn entries(s: &State, page: PageId) -> Vec<(String, String)> {
+             list
+         }
+         PageId::About => vec![
+-            row("Darner", crate::panels::f1::base::gpu::build_name()),
+-            row("Project", "git.gtahub.st/trustno1/darner"),
++            row("VI8", &std::env::var("DARNER_VI8_VERSION").unwrap_or_default()),
++            row("Engine", "Darner by TrustNo1, after Hustler by CoinTosser"),
++            row("Engine's build", crate::panels::f1::base::gpu::build_name()),
++            row("Engine's source", "git.gtahub.st/trustno1/darner"),
+             row("Back", ""),
+         ],
+         PageId::Rename => vec![row("Profile name", &format!("{}|", u.typing))],
+@@ -1183,6 +1185,10 @@ pub(super) fn click(s: &mut State, hit: dmenu::Hit) {
+     }
+ }
+ pub(super) fn launch(s: &mut State, advisor: bool) {
++    // (VI8's menu has no such pages: its launcher has them.)
++    if crate::panels::overlay::vi8::on() {
++        return;
++    }
+     open(
+         s,
+         if advisor {
+diff --git a/native/crates/darner-pc/src/panels/f1/tests.rs b/native/crates/darner-pc/src/panels/f1/tests.rs
+index 197199d..52c203e 100644
+--- a/native/crates/darner-pc/src/panels/f1/tests.rs
++++ b/native/crates/darner-pc/src/panels/f1/tests.rs
+@@ -224,7 +224,7 @@ fn the_search_leads_to_the_benchmark(panels: &mut crate::panels::Panels) {
+         press(letter);
+     }
+     let found = look::found(state().as_ref().unwrap());
+-    assert_eq!(found, [i18n::text("look.benchmark.label").to_owned()]);
++    assert_eq!(found, [i18n::text("look.benchmark.label").to_owned()], "typed: {:?}", look::searched(state().as_ref().unwrap()));
+     assert!(!advisor());
+     // Its page is there, and the search box has none of its keys.
+     press(0x0D);
+@@ -325,6 +325,10 @@ fn the_mouse_finds_the_way_back_from_a_trainer_page(output: [u32; 2]) {
+ /// (The menu and its settings are there once in a program, so all of it is one test.)
+ #[test]
+ fn the_menu_opens_changes_what_it_shows_and_closes() {
++    // (What it types is English, whatever the keyboard is set to where this runs.)
++    let english: Vec<u16> = "00000409\0".encode_utf16().collect();
++    // SAFETY: a plain call with a text that has an end; it counts for this thread.
++    unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::LoadKeyboardLayoutW(english.as_ptr(), 1) };
+     let folder = std::env::temp_dir().join(format!("hustler-menu-{}", std::process::id()));
+     std::fs::create_dir_all(&folder).unwrap();
+     std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
+@@ -641,3 +645,143 @@ fn the_shader_heaps_row_goes_through_its_sizes() {
+     assert_eq!((extra::next_heap(Some(1536), false), extra::next_heap(Some(1536), true)), (2048, 1024));
+     assert_eq!((extra::next_heap(Some(4096), false), extra::next_heap(Some(4096), true)), (2048, 2048));
+ }
++
++/// VI8's menu in the place of the engine's (`DARNER_VI8=1`, which counts from a program's start on): every page is painted, every kind of click does
++/// what it says, and no option of the engine is out of reach. `DARNER_TEST_PICTURES=<a folder>` keeps the pages.
++#[test]
++fn vi8s_menu_has_every_page_and_answers_to_the_mouse() {
++    const CHILD: &str = "VI8_MENU_TEST";
++    if std::env::var_os(CHILD).is_none() {
++        // (Once more without VI8, for what there is.)
++        for (child, vi8) in [("all", None), ("vi8", Some("1"))] {
++            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
++            cmd.args(["--exact", "--nocapture", "panels::f1::tests::vi8s_menu_has_every_page_and_answers_to_the_mouse"]).env(CHILD, child).env_remove("DARNER_VI8");
++            if let Some(on) = vi8 {
++                cmd.env("DARNER_VI8", on).env("DARNER_VI8_VERSION", "0.2.0").env("DARNER_FORMER_KEYS", "1");
++            }
++            let output = cmd.output().unwrap();
++            assert!(output.status.success(), "{child}: {}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
++        }
++        return;
++    }
++    let folder = std::env::temp_dir().join(format!("vi8-menu-{}", std::process::id()));
++    std::fs::create_dir_all(&folder).unwrap();
++    std::fs::write(folder.join("menu_style.ini"), "language = en\n").unwrap();
++    let file = folder.join("settings.ini");
++    std::fs::write(&file, "[picture]\nupscaler = dlss\nupscaler_mode = ultra quality\ndraw_scale = 70%\nframe_rate = 30\n").unwrap();
++    crate::settings::load(file.clone());
++    load(file.clone());
++    let output = (1920, 1080);
++    let press = |what| {
++        input_with_state(what, 0, &[]);
++        input_with_state(0, 0, &[])
++    };
++    assert!(press(TOGGLE) && menu_open());
++    if std::env::var(CHILD).unwrap() == "all" {
++        // The engine's own menu is as it was.
++        assert!(look::tab_of(state().as_ref().unwrap(), "look.tab.trainer").is_some() && look::tab_of(state().as_ref().unwrap(), "Graphics").is_none());
++        return;
++    }
++    use overlay::dmenu::{Hit, hit_at};
++    let now = || state();
++    for (i, name) in ["Graphics", "Display", "Controls", "Key bindings", "Controller", "DualSense", "Advanced"].into_iter().enumerate() {
++        let at = look::tab_of(now().as_ref().unwrap(), name);
++        // (Without a pad in hand some pages may have nothing.)
++        println!("{name}: {at:?}");
++        assert!(at.is_some() || i > 2, "{name}");
++    }
++    assert!(["look.tab.quick", "look.tab.trainer", "online.tab"].iter().all(|name| look::tab_of(now().as_ref().unwrap(), name).is_none()));
++    let pictures = std::env::var_os("DARNER_TEST_PICTURES").map(PathBuf::from);
++    let first = look::page_now(now().as_ref().unwrap());
++    let click_tab = |tab| look::click(now().as_mut().unwrap(), Hit::Tab(tab));
++    for page in 0.. {
++        let pane = overlay::painted(output).expect("the menu can be painted");
++        assert!(pane.at[0] + pane.size[0] <= output.0 && pane.at[1] + pane.size[1] <= output.1);
++        let (names, _) = look::page_rows(now().as_ref().unwrap());
++        println!("page {page}: {} rows: {}", names.len(), names.join(" | "));
++        if let Some(to) = &pictures {
++            png(&to.join(format!("vi8-{page:02}.png")), [output.0, output.1], &pane);
++        }
++        press(NEXT_PAGE);
++        if look::page_now(now().as_ref().unwrap()) == first {
++            break;
++        }
++        assert!(page < 9);
++    }
++    // The search finds a row by its English name with any keyboard, and is left again.
++    let mut panels = crate::panels::Panels::default();
++    let mut key = |vk| [true, false].map(|down| panels.turn(Some(crate::panels::Event::Key { vk, down }), std::time::Instant::now()));
++    key(0xBF);
++    for letter in *b"SHARPNESS" {
++        key(letter);
++    }
++    assert_eq!(look::found(now().as_ref().unwrap()), ["Sharpness"]);
++    key(0x1B);
++    assert!(look::searched(now().as_ref().unwrap()).is_none() && menu_open());
++    click_tab(first);
++    // Every spot of the page that is there, and what it answers.
++    let hits = || {
++        look::show(now().as_ref().unwrap());
++        let pane = overlay::painted(output).unwrap();
++        let points = (0..pane.size[1]).step_by(5).flat_map(|y| (0..pane.size[0]).step_by(5).map(move |x| (x, y)));
++        let mut all: Vec<Hit> = Vec::new();
++        for hit in points.filter_map(|(x, y)| hit_at((pane.at[0] + x, pane.at[1] + y))) {
++            if !all.contains(&hit) {
++                all.push(hit);
++            }
++        }
++        all
++    };
++    let click = |hit| look::click(now().as_mut().unwrap(), hit);
++    let kept = || std::fs::read_to_string(&file).unwrap();
++    let picked = || {
++        let s = now();
++        let (names, at) = look::page_rows(s.as_ref().unwrap());
++        names[at].clone()
++    };
++    // Up from the first row is the last, and down from there the first again.
++    let first_row = picked();
++    press(UP);
++    assert_ne!(picked(), first_row);
++    press(DOWN);
++    assert_eq!(picked(), first_row);
++    // A click beside a control picks the row and changes nothing; its arrows change it, and the file says so by the name VI8 knows.
++    let before = kept();
++    let rows: Vec<usize> = hits().into_iter().filter_map(|hit| if let Hit::Pick(row) = hit { Some(row) } else { None }).collect();
++    assert!(rows.len() >= 6, "{rows:?}");
++    for &row in &rows {
++        click(Hit::Pick(row));
++    }
++    assert_eq!(kept(), before);
++    let option = |key: &str| now().as_ref().unwrap().opts.iter().find(|o| o.def.key == key).map(|o| o.wanted).unwrap();
++    let (mut found, was) = (false, option("upscaler_mode"));
++    for row in rows {
++        click(Hit::Pick(row));
++        if picked() == "Upscaling mode" {
++            let other = hits().into_iter().find(|hit| matches!(hit, Hit::Row { row: r, back: false, .. } if *r == row));
++            click(other.expect("its arrow"));
++            if option("upscaler_mode") != was {
++                found = true;
++                click(Hit::Row { row, back: true, tag: false });
++                assert_eq!(option("upscaler_mode"), was);
++                click(Hit::Reset);
++                assert_eq!(option("upscaler_mode"), None);
++                break;
++            }
++        }
++    }
++    assert!(found, "the upscaler's mode is on the first page");
++    assert!(kept().contains("draw_scale = 70%") && !kept().contains("draw_distance"), "{}", kept());
++    // The list goes along with the scroll bar, and back.
++    click(Hit::Scroll(3));
++    let moved = hits();
++    click(Hit::Scroll(0));
++    assert_ne!(moved, hits());
++    // Its key for the tools of the engine's menu does nothing, and its cross closes it.
++    look::click(now().as_mut().unwrap(), Hit::More);
++    assert!(!look::tools_open(now().as_ref().unwrap()));
++    assert!(hits().contains(&Hit::Leave));
++    click(Hit::Leave);
++    assert!(!menu_open());
++    let _ = std::fs::remove_dir_all(folder);
++}
+diff --git a/native/crates/darner-pc/src/panels/f1/vi8_rows.rs b/native/crates/darner-pc/src/panels/f1/vi8_rows.rs
+new file mode 100644
+index 0000000..b369836
+--- /dev/null
++++ b/native/crates/darner-pc/src/panels/f1/vi8_rows.rs
+@@ -0,0 +1,214 @@
++//! VI8's own order and names of the settings this engine has too, as the menu of VI8's first core has them (`vi8-hle` `settings/menu/catalog.rs`, from which
++//! this was made). A key is that of an option, with `+` that of a row of [`super::extra::STARTS`], with `*` one of the menu's own rows.
++
++/// A page's groups: the title, and its rows.
++pub(super) const PAGES: [(&str, &[(&str, &[&str])]); 3] = [
++    ("Graphics", &[
++        ("Image quality", &[
++            "*console", "upscaler", "upscaler_mode", "+dlss_preset", "upscaler_sharpening", "+sharpener", "+supersampling", "+ray_reconstruction",
++            "+rr_preset", "+rr_raw",
++        ]),
++        ("Smoothness and response", &[
++            "frame_generation", "frame_generator", "+mfg_unlocker", "*fetch", "reflex", "frame_warp", "+pace",
++        ]),
++        ("Detail", &[
++            "texture_detail", "sharper_textures", "+aniso", "+mip_bias", "draw_distance", "car_detail_distance", "crowd_density", "traffic_density",
++            "+ray_tracing",
++        ]),
++        ("Effects", &[
++            "motion_blur", "+depth_of_field", "+vignette", "+aim_vignette", "+darkening_strength", "+screen_gradient", "+screen_overlay",
++            "+lens_flare", "+heat_haze", "+fog_filter", "+hair",
++        ]),
++    ]),
++    ("Display", &[
++        ("Screen", &[
++            "+display_mode", "+monitor", "resolution", "frame_rate", "sync_interval", "+tearing", "+aspect_ratio", "+ultrawide", "+ultrawide_scale",
++            "+stretch", "+pause_bars", "+cutscene_bars",
++        ]),
++        ("Brightness and HDR", &[
++            "gamma", "exposure", "color_temperature", "+hdr", "+hdr_max_nits", "+hdr_paper_white",
++        ]),
++        ("Camera", &[
++            "first_person", "first_person_prompt", "first_person_fov", "first_person_vehicle_fov", "third_person_fov", "third_person_vehicle_fov",
++            "+view_key", "+view_notice",
++        ]),
++        ("Overlays", &[
++            "+perf_overlay", "+panel_scale", "hud_placement", "hud_scale", "language", "+building_notice",
++        ]),
++    ]),
++    ("Advanced", &[
++        ("Rendering", &[
++            "scaling_mode", "taa", "motion_blur_limit", "motion_blur_scale", "frame_warp_reach", "sync_interval",
++        ]),
++        ("Shadows and ray tracing", &[
++            "directional_shadow_quality", "local_shadow_quality", "rt_directional_shadows", "rt_local_shadows", "rt_lod_light_shadows",
++            "rt_dynamic_shadows", "bvh_quality", "directional_screen_space_shadow_quality", "world_height_shadow_quality",
++            "shadow_alpha_shadow_quality", "shadow_alpha_tinted_shadows", "shadow_grass_shadows", "shadow_long_shadows", "shadow_particle_shadows",
++            "shadow_soft_shadows",
++        ]),
++        ("Lighting and fog", &[
++            "global_illumination_quality", "volumetrics_quality", "lighting_quality", "volumetrics_lighting_quality",
++            "volumetrics_raymarch_resolution_unclamped", "alpha_transmission", "subsurface_scatter_quality", "lens_flares_screen_res_div_exponent",
++            "timecycle_quality",
++        ]),
++        ("Water and reflections", &[
++            "water_quality", "reflection_quality", "mirror_quality", "water_lighting_quality", "water_reflection_res_x", "water_reflection_res_y",
++            "water_reflection_ssr", "water_simulation_quality", "water_surface_wave_sim_quality", "water_tessellation_quality", "ssro_sample_count",
++        ]),
++        ("Textures and distance", &[
++            "grass_lod", "object_detail_distance", "texture_distance_all", "texture_distance_high_mat", "texture_distance_medium_mat",
++            "texture_distance_low_mat", "texture_distance_buildings", "texture_distance_objects", "texture_distance_hd_models",
++            "texture_distance_lone_hd", "texture_distance_distant", "texture_distance_far_1", "texture_distance_far_2", "texture_distance_far_3",
++            "texture_distance_far_4", "texture_quality", "texture_streaming_quality", "texture_upgrades_a_frame", "texture_level_bias",
++            "decoration_texture_shift", "small_cull_threshold", "imposter_quality", "sharpen_intensity",
++        ]),
++        ("World, vehicles and people", &[
++            "particle_quality", "tree_quality", "vehicle_hd_count", "vehicle_lod_bias", "vehicle_texture_limit", "damage_models_enabled",
++            "people_texture_limit", "people_props_texture_limit", "weapon_texture_limit", "hair_gpu_memory_budget", "hair_simulation_quality",
++            "fur_display_quality", "tree_tessellation_enabled", "tessellation", "pom_quality", "decal_quality", "deepsurface_quality", "map_msaa",
++            "vrs_enabled", "async_compute_enabled", "transfer_queues_enabled", "desired_fps", "graphics_quality_preset",
++        ]),
++    ]),
++];
++
++/// The names VI8 has for them.
++pub(super) const NAMES: &[(&str, &str)] = &[
++    ("*console", "Console quality"),
++    ("+dlss_preset", "DLSS model"),
++    ("+mfg_unlocker", "Unlock frame generation"),
++    ("+ray_tracing", "Ray tracing"),
++    ("+supersampling", "Supersampling"),
++    ("+pace", "Frame pacing"),
++    ("+monitor", "Monitor"),
++    ("+tearing", "Tearing (no VSync)"),
++    ("+stretch", "Stretch to the window"),
++    ("+mip_bias", "Texture detail bias"),
++    ("car_detail_distance", "Car detail distance"),
++    ("sharper_textures", "Sharper textures"),
++    ("exposure", "Exposure"),
++    ("color_temperature", "Colour temperature"),
++    ("hud_scale", "HUD scale"),
++    ("hud_placement", "HUD placement"),
++    ("language", "Menu language"),
++    ("upscaler", "Upscaling"),
++    ("upscaler_mode", "Upscaling mode"),
++    ("upscaler_sharpening", "Sharpness"),
++    ("+sharpener", "Sharpening filter"),
++    ("+ray_reconstruction", "Ray Reconstruction"),
++    ("+rr_raw", "Raw reflections"),
++    ("frame_generation", "Frame generation"),
++    ("frame_generator", "Frame generation type"),
++    ("reflex", "NVIDIA Reflex"),
++    ("frame_warp", "Reflex Frame Warp"),
++    ("texture_detail", "Texture quality"),
++    ("+aniso", "16x anisotropic filtering"),
++    ("draw_distance", "Draw distance"),
++    ("crowd_density", "Pedestrian density"),
++    ("traffic_density", "Traffic density"),
++    ("motion_blur", "Motion blur"),
++    ("+depth_of_field", "Depth of field"),
++    ("+vignette", "Vignette"),
++    ("+aim_vignette", "Aim and speed vignette"),
++    ("dark_edges", "Dark screen edges"),
++    ("+heat_haze", "Heat haze"),
++    ("neural_rendering", "Neural Rendering"),
++    ("neural_rendering_scale", "Neural Rendering resolution"),
++    ("+display_mode", "Display mode"),
++    ("resolution", "Resolution"),
++    ("frame_rate", "Frame rate limit"),
++    ("gamma", "Gamma"),
++    ("+hdr", "HDR"),
++    ("+hdr_max_nits", "Peak brightness"),
++    ("+hdr_paper_white", "HUD brightness"),
++    ("first_person", "First-person view"),
++    ("first_person_fov", "First-person field of view"),
++    ("+perf_overlay", "Performance overlay"),
++    ("+panel_scale", "Performance overlay size"),
++    ("scaling_mode", "Render scale"),
++    ("taa", "Temporal anti-aliasing"),
++    ("motion_blur_limit", "Motion blur limit"),
++    ("motion_blur_scale", "Motion blur strength"),
++    ("frame_warp_reach", "Frame Warp reach"),
++    ("sync_interval", "Sync interval"),
++    ("directional_shadow_quality", "Sun shadows"),
++    ("local_shadow_quality", "Local light shadows"),
++    ("rt_directional_shadows", "Ray-traced sun shadows"),
++    ("rt_local_shadows", "Ray-traced local shadows"),
++    ("rt_lod_light_shadows", "Ray-traced distant lights"),
++    ("rt_dynamic_shadows", "Ray-traced moving shadows"),
++    ("bvh_quality", "Ray-tracing detail"),
++    ("directional_screen_space_shadow_quality", "On-screen sun shadows"),
++    ("world_height_shadow_quality", "Terrain shadows"),
++    ("shadow_alpha_shadow_quality", "See-through shadows"),
++    ("shadow_alpha_tinted_shadows", "Tinted shadows"),
++    ("shadow_grass_shadows", "Grass shadows"),
++    ("shadow_long_shadows", "Long shadows"),
++    ("shadow_particle_shadows", "Particle shadows"),
++    ("shadow_soft_shadows", "Soft shadows"),
++    ("global_illumination_quality", "Global illumination"),
++    ("volumetrics_quality", "Fog and light shafts"),
++    ("lighting_quality", "Lighting"),
++    ("volumetrics_lighting_quality", "Fog lighting"),
++    ("volumetrics_raymarch_resolution_unclamped", "Uncapped fog resolution"),
++    ("alpha_transmission", "Light through thin surfaces"),
++    ("subsurface_scatter_quality", "Light under the skin"),
++    ("lens_flares_screen_res_div_exponent", "Lens flare resolution"),
++    ("timecycle_quality", "Time of day"),
++    ("water_quality", "Water"),
++    ("reflection_quality", "Reflections"),
++    ("mirror_quality", "Mirrors"),
++    ("water_lighting_quality", "Water lighting"),
++    ("water_reflection_res_x", "Water reflection width"),
++    ("water_reflection_res_y", "Water reflection height"),
++    ("water_reflection_ssr", "On-screen reflections on water"),
++    ("water_simulation_quality", "Water movement"),
++    ("water_surface_wave_sim_quality", "Surface waves"),
++    ("water_tessellation_quality", "Water surface detail"),
++    ("ssro_sample_count", "Reflection and shading samples"),
++    ("grass_lod", "Grass distance"),
++    ("object_detail_distance", "Object distance"),
++    ("texture_distance_all", "Texture distance"),
++    ("texture_distance_high_mat", "High-detail material distance"),
++    ("texture_distance_medium_mat", "Medium-detail material distance"),
++    ("texture_distance_low_mat", "Low-detail material distance"),
++    ("texture_distance_buildings", "Building texture distance"),
++    ("texture_distance_objects", "Object texture distance"),
++    ("texture_distance_hd_models", "Detailed model texture distance"),
++    ("texture_distance_lone_hd", "Standalone model texture distance"),
++    ("texture_distance_distant", "Distant model textures"),
++    ("texture_distance_far_1", "Far model textures, level 1"),
++    ("texture_distance_far_2", "Far model textures, level 2"),
++    ("texture_distance_far_3", "Far model textures, level 3"),
++    ("texture_distance_far_4", "Far model textures, level 4"),
++    ("texture_quality", "Engine texture quality"),
++    ("texture_streaming_quality", "Texture streaming"),
++    ("texture_upgrades_a_frame", "Texture upgrades per frame"),
++    ("texture_level_bias", "Texture detail bias"),
++    ("decoration_texture_shift", "Decoration texture resolution"),
++    ("small_cull_threshold", "Small object cutoff"),
++    ("imposter_quality", "Distant stand-ins"),
++    ("sharpen_intensity", "Engine sharpening"),
++    ("particle_quality", "Particles"),
++    ("tree_quality", "Trees"),
++    ("vehicle_hd_count", "High-detail vehicles"),
++    ("vehicle_lod_bias", "Vehicle detail bias"),
++    ("vehicle_texture_limit", "Vehicle texture limit"),
++    ("damage_models_enabled", "Damage models"),
++    ("people_texture_limit", "Character texture limit"),
++    ("people_props_texture_limit", "Accessory texture limit"),
++    ("weapon_texture_limit", "Weapon texture limit"),
++    ("hair_gpu_memory_budget", "Hair memory budget"),
++    ("hair_simulation_quality", "Hair movement"),
++    ("fur_display_quality", "Fur"),
++    ("tree_tessellation_enabled", "Extra tree geometry"),
++    ("tessellation", "Surface detail"),
++    ("pom_quality", "Surface depth"),
++    ("decal_quality", "Decals"),
++    ("deepsurface_quality", "Snow, mud and sand"),
++    ("map_msaa", "Smooth map edges"),
++    ("vrs_enabled", "Variable-rate shading"),
++    ("async_compute_enabled", "Asynchronous compute"),
++    ("transfer_queues_enabled", "Transfer queues"),
++    ("desired_fps", "Desired frame rate"),
++    ("graphics_quality_preset", "Engine graphics preset"),
++];
+diff --git a/native/crates/darner-pc/src/panels/mod.rs b/native/crates/darner-pc/src/panels/mod.rs
+index f9baf74..deb4035 100644
+--- a/native/crates/darner-pc/src/panels/mod.rs
++++ b/native/crates/darner-pc/src/panels/mod.rs
+@@ -600,7 +600,11 @@ impl Panels {
+             self.painted[4] = self.awards.as_ref().and_then(|view| awards::paint(view, picture)).map(Arc::new);
+         }
+         if notice_changed {
+-            self.painted[2] = self.notices.page().and_then(|page| self.paint(&page, 1.0, &[Place::Below]));
++            self.painted[2] = if overlay::vi8::on() {
++                self.notices.said().and_then(|(head, text)| overlay::vi8::notice(head, text, picture))
++            } else {
++                self.notices.page().and_then(|page| self.paint(&page, 1.0, &[Place::Below]))
++            };
+         }
+         if figures == 0 {
+             (self.painted[1], self.overlay) = (None, Default::default());
+diff --git a/native/crates/darner-pc/src/panels/notice.rs b/native/crates/darner-pc/src/panels/notice.rs
+index 5af0240..0d72359 100644
+--- a/native/crates/darner-pc/src/panels/notice.rs
++++ b/native/crates/darner-pc/src/panels/notice.rs
+@@ -102,6 +102,11 @@ impl Notices {
+         before || self.now.is_some()
+     }
+ 
++    /// What is seen now: what it is about (nothing: only the text), and the text.
++    pub(super) fn said(&self) -> Option<(&str, &str)> {
++        self.now.as_ref().map(|(notice, _)| (notice.head.as_str(), notice.text.as_str()))
++    }
++
+     pub(super) fn page(&self) -> Option<Page> {
+         const MARGIN: f32 = 1.0;
+         let (notice, _) = self.now.as_ref()?;
+diff --git a/native/crates/darner-pc/src/panels/overlay/mod.rs b/native/crates/darner-pc/src/panels/overlay/mod.rs
+index db6e655..824979c 100644
+--- a/native/crates/darner-pc/src/panels/overlay/mod.rs
++++ b/native/crates/darner-pc/src/panels/overlay/mod.rs
+@@ -12,6 +12,7 @@ mod small;
+ mod specs;
+ mod stats;
+ pub(super) mod temps;
++pub(super) mod vi8;
+ 
+ pub(super) fn pc() -> String {
+     specs::line()
+@@ -54,6 +55,9 @@ pub(super) fn shown_or_not(now: u8) -> u8 {
+ 
+ /// ... after F9.
+ pub(super) fn next_size(now: u8) -> u8 {
++    if vi8::on() {
++        return vi8::next_size(now);
++    }
+     if now >= ALL { NOTHING } else { now + 1 }
+ }
+ 
+@@ -448,6 +452,9 @@ pub(super) struct Overlay {
+ impl Overlay {
+     /// The panel with these figures in one of its sizes, for a picture of this size. None: it cannot be painted.
+     pub(super) fn pane(&mut self, numbers: &Figures, how: u8, picture: [u32; 2], now: Instant) -> Option<Arc<Pane>> {
++        if vi8::on() {
++            return vi8::pane(numbers, how, picture, settings::panel_scale(), settings::panel_left());
++        }
+         let (began, look) = (Instant::now(), look::now());
+         let says = match how {
+             ALL => Says::All(self.facts(numbers, picture, now, &look).stats(&look)),
+diff --git a/native/crates/darner-pc/src/panels/overlay/small.rs b/native/crates/darner-pc/src/panels/overlay/small.rs
+index e8abfc0..ef26dd2 100644
+--- a/native/crates/darner-pc/src/panels/overlay/small.rs
++++ b/native/crates/darner-pc/src/panels/overlay/small.rs
+@@ -92,7 +92,7 @@ mod tests {
+         assert_eq!((h, texels.len()), (36, (w * h) as usize));
+         assert_eq!(texels[0] >> 24, 0, "round corners");
+         assert_eq!(texels[(w * h / 2 + 4) as usize] >> 24, 191);
+-        assert!(texels.iter().filter(|&&t| t == 0xff5c_ebff).count() > 50, "how fast it is, in the menu's colour");
++        assert!(texels.iter().filter(|&&t| t == u32::from_be_bytes([0xff, theme::CYAN[0], theme::CYAN[1], theme::CYAN[2]])).count() > 50, "how fast it is, in the menu's colour");
+         let (large, _) = said.paint(234, &Look::default().ground()).unwrap();
+         assert!(large[1] == 73 && large[0] > w * 18 / 10, "{large:?}");
+     }
+diff --git a/native/crates/darner-pc/src/panels/overlay/stats.rs b/native/crates/darner-pc/src/panels/overlay/stats.rs
+index 9518cc3..8278d44 100644
+--- a/native/crates/darner-pc/src/panels/overlay/stats.rs
++++ b/native/crates/darner-pc/src/panels/overlay/stats.rs
+@@ -338,7 +338,8 @@ mod tests {
+         assert!(texels.iter().filter(|&&t| t >> 24 < 255).count() < 100);
+         let part = |t: u32| [t >> 16 & 255, t >> 8 & 255, t & 255];
+         let (from, to) = (part(texels[10]), part(texels[at[0] as usize - 11]));
+-        assert!(from[0] > 240 && from[1] < 100 && to[0] < 110 && to[1] > 220, "{from:?} {to:?}");
++        let near = |seen: [u32; 3], colour: Colour| seen.into_iter().zip(colour).all(|(a, b)| a.abs_diff(u32::from(b)) < 24);
++        assert!(near(from, theme::PINK) && near(to, theme::CYAN), "{from:?} {to:?}");
+         for colour in [theme::CYAN, theme::AMBER, theme::CORAL] {
+             assert!(texels.iter().filter(|&&t| part(t) == colour.map(u32::from)).count() > 100, "{colour:?}");
+         }
+diff --git a/native/crates/darner-pc/src/panels/overlay/vi8.rs b/native/crates/darner-pc/src/panels/overlay/vi8.rs
+new file mode 100644
+index 0000000..c15f90e
+--- /dev/null
++++ b/native/crates/darner-pc/src/panels/overlay/vi8.rs
+@@ -0,0 +1,160 @@
++//! VI8's own frame panel in the place of Darner's: the same drawing as in VI8's first core (`vi8-overlay`), fed with this engine's figures.
++//!
++//! `DARNER_VI8=1`, which VI8's launcher sets, turns it on. The panel's key then goes through off, small and full, as it does there.
++use std::sync::{Arc, OnceLock};
++
++use vi8_overlay::perf::{Cpu, FrameGeneration, Full, Lows, Pipelines};
++use vi8_overlay::{Notice, PerfView, Picture, Size, Theme, Vram};
++
++use super::super::{Pane, figures::Figures};
++use super::{ALL, MEDIUM, Memory, NOTHING, SMALL};
++use crate::render;
++
++/// As VI8's first core has them (`vi8-gpu` `overlay/fit.rs`): the panel's size on a picture of 720 lines, the smallest that reads, its distance
++/// from the edge, and how much it covers.
++const HUD_SCALE: f32 = 0.64;
++const LEAST_SCALE: f32 = 11.0 / 13.5;
++const INSET: f32 = 11.0;
++pub(in crate::panels) const OPACITY: u32 = 80;
++
++pub(in crate::panels) fn on() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| std::env::var("DARNER_VI8").is_ok_and(|v| v == "1"))
++}
++
++/// What the key for it makes of a size: off, small, full, off.
++pub(super) fn next_size(now: u8) -> u8 {
++    match now {
++        NOTHING => SMALL,
++        SMALL | MEDIUM => ALL,
++        _ => NOTHING,
++    }
++}
++
++pub(in crate::panels) fn theme() -> &'static Theme {
++    static THEME: OnceLock<Theme> = OnceLock::new();
++    THEME.get_or_init(|| Theme::parse(&std::env::var("DARNER_OVERLAY_THEME").unwrap_or_default()))
++}
++
++/// The panel's figures as VI8's drawing wants them.
++fn view(numbers: &Figures, all: bool, size: [u32; 2]) -> PerfView {
++    let made = render::figures::made(size);
++    let fps = numbers.frame.map(|ms| 1000.0 / ms.max(0.001));
++    PerfView {
++        version: std::env::var("DARNER_VI8_VERSION").unwrap_or_default(),
++        fps,
++        frame_ms: numbers.frame,
++        frames_ms: numbers.last.clone(),
++        frame_generation: numbers.shown.zip(fps).map(|(shown, fps)| FrameGeneration {
++            backend: render::generate::name().into(),
++            ratio: shown as f32 / fps.max(0.001),
++            fps: shown as f32,
++        }),
++        render: Some(made.upscaler.map_or((made.output, made.output), |(_, drawn)| (drawn, made.output))),
++        lows: numbers.slow.map(|[one_percent_ms, tenth_percent_ms, longest_ms]| Lows { one_percent_ms, tenth_percent_ms, longest_ms }),
++        limiter: None,
++        full: all.then(|| {
++            let memory = Memory::now();
++            let card = render::figures::memory();
++            Box::new(Full {
++                gpu_percent: numbers.card,
++                copied_mb: None,
++                cpu: numbers.processor.map(|[own, pc]| Cpu { own, pc, busiest_thread: None }),
++                ram: memory.map_or(0, |m| m.game),
++                ram_total: memory.map_or(0, |m| m.all),
++                vram: card.map(|[[used, budget], _]| Vram { used, target: None, budget, pools: Vec::new() }),
++                shared: card.map(|[_, [used, budget]]| (used, budget)),
++                frame_warp: None,
++                pipelines: Pipelines { ready: render::figures::counted().pipelines, making: numbers.waiting, queued: 0 },
++            })
++        }),
++    }
++}
++
++/// Where the panel lies and how large it is drawn; none: there is no room.
++fn place(panel: Size, [width, height]: [u32; 2], larger: f32, left: bool) -> Option<([u32; 2], f32)> {
++    let unit = height as f32 / 720.0;
++    let inset = (INSET * unit).round() as u32;
++    let room = [width.checked_sub(2 * inset)? as f32, height.checked_sub(2 * inset)? as f32];
++    let scale = (HUD_SCALE * unit * larger).max(LEAST_SCALE).min(room[0] / panel.width).min(room[1] / panel.height);
++    let x = if left { inset } else { width - inset - (panel.width * scale).round() as u32 };
++    (scale >= 0.5).then_some(([x, inset], scale))
++}
++
++/// The card wants blue in the lowest byte and the cover in the highest; both have the colours multiplied by it already.
++fn texels(picture: &Picture) -> Vec<u32> {
++    let inside = |i: usize| picture.span(i as u32 / picture.width).contains(&(i as u32 % picture.width));
++    let of = picture.pixels.iter().zip(&picture.alpha).enumerate();
++    of.map(|(i, (&[r, g, b], &a))| if inside(i) { u32::from_le_bytes([b, g, r, a]) } else { 0 }).collect()
++}
++
++pub(super) fn pane(numbers: &Figures, how: u8, picture: [u32; 2], larger: f32, left: bool) -> Option<Arc<Pane>> {
++    let view = view(numbers, how == ALL, picture);
++    let (at, scale) = place(view.size(), picture, larger, left)?;
++    let drawn = view.draw_with_opacity(&theme().for_opacity(OPACITY), scale, OPACITY);
++    Some(Arc::new(Pane { at, size: [drawn.width, drawn.height], texels: texels(&drawn) }))
++}
++
++/// Words that come over the picture for a few seconds, at its top, as VI8 shows them.
++pub(in crate::panels) fn notice(head: &str, text: &str, [width, height]: [u32; 2]) -> Option<Arc<Pane>> {
++    let (headline, detail) = if head.is_empty() { (text, None) } else { (head, Some(text.to_owned())) };
++    let view = Notice::Progress { headline: headline.to_owned(), detail, done: None, warning: None };
++    let unit = height as f32 / 720.0;
++    let edge = (13.0 * unit).round().max(1.0) as u32;
++    let room = width.checked_sub(2 * edge)? as f32;
++    let usual = (HUD_SCALE * unit).max(LEAST_SCALE);
++    let scale = usual.min(usual * room / (view.size(room / usual).width * usual).max(1.0));
++    if scale < 0.5 {
++        return None;
++    }
++    let drawn = view.draw_with_opacity(&theme().for_opacity(OPACITY), scale, room / scale, OPACITY);
++    let at = [width.saturating_sub(drawn.width) / 2, edge];
++    (drawn.width <= width && at[1] + drawn.height <= height).then(|| Arc::new(Pane { at, size: [drawn.width, drawn.height], texels: texels(&drawn) }))
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn numbers() -> Figures {
++        let times: Vec<f32> = (0..400).map(|i| if i % 50 == 0 { 45.0 } else { 33.3 }).collect();
++        Figures { shown: Some(60), processor: Some([62.0, 71.0]), card: Some(66.0), ..Figures::of_frames(&times) }
++    }
++
++    #[test]
++    fn the_key_goes_through_off_small_and_full() {
++        assert_eq!([next_size(NOTHING), next_size(SMALL), next_size(ALL)], [SMALL, ALL, NOTHING]);
++    }
++
++    #[test]
++    fn it_lies_in_the_corner_of_every_picture() {
++        for size in [[1280, 720], [1920, 1080], [3840, 2160], [3440, 1440]] {
++            for how in [SMALL, ALL] {
++                for left in [true, false] {
++                    let pane = pane(&numbers(), how, size, 1.0, left).unwrap();
++                    assert!(pane.at[0] + pane.size[0] <= size[0] && pane.at[1] + pane.size[1] <= size[1], "{size:?}");
++                    assert_eq!(pane.texels.len(), (pane.size[0] * pane.size[1]) as usize);
++                    assert!(pane.texels.iter().any(|&t| t >> 24 == 255) && left == (pane.at[0] < size[0] / 2));
++                }
++            }
++        }
++        assert!(pane(&numbers(), ALL, [64, 48], 1.0, true).is_none());
++    }
++
++    #[test]
++    fn a_notice_lies_at_the_top_in_the_middle() {
++        for (head, text) in [("", "on"), ("Screenshot", "VI8_2027-01-01_12-00-00.png"), ("Save import", "A text that is longer than the picture is wide. ".repeat(6).as_str())] {
++            for size in [[1280, 720], [1920, 1080], [3840, 2160]] {
++                let Some(pane) = notice(head, text, size) else { assert!(text.len() > 200, "{text}"); continue };
++                assert!(pane.at[0] + pane.size[0] <= size[0] && pane.at[1] < 60);
++                assert!((pane.at[0] * 2 + pane.size[0]).abs_diff(size[0]) <= 1, "in the middle");
++            }
++        }
++    }
++
++    #[test]
++    fn the_colours_are_in_the_cards_order() {
++        let picture = Picture { width: 2, height: 1, pixels: vec![[1, 2, 3], [4, 5, 6]], alpha: vec![255, 128], corner: 0 };
++        assert_eq!(texels(&picture), [0xff01_0203, 0x8004_0506]);
++    }
++}
+diff --git a/native/crates/darner-pc/src/panels/page.rs b/native/crates/darner-pc/src/panels/page.rs
+index 227f910..241c41e 100644
+--- a/native/crates/darner-pc/src/panels/page.rs
++++ b/native/crates/darner-pc/src/panels/page.rs
+@@ -3,15 +3,16 @@
+ /// Red, green, blue.
+ pub(super) type Colour = [u8; 3];
+ 
+-pub(super) const GROUND: Colour = [0x0d, 0x08, 0x18];
+-pub(super) const HEAD: Colour = [0x17, 0x0f, 0x2a];
+-pub(super) const CHOSEN: Colour = [0x2d, 0x1c, 0x50];
+-pub(super) const LINE: Colour = [0x2f, 0x22, 0x49];
+-pub(super) const EDGE: Colour = [0x45, 0x33, 0x6b];
+-pub(super) const TEXT: Colour = [0xf4, 0xf0, 0xff];
+-pub(super) const QUIET: Colour = [0xb4, 0xa9, 0xd2];
+-pub(super) const ACCENT: Colour = [0xff, 0x2d, 0x95];
+-pub(super) const VALUE: Colour = [0xff, 0x9a, 0xcd];
++// (VI8's colours, as its launcher's.)
++pub(super) const GROUND: Colour = [0x12, 0x0a, 0x0d];
++pub(super) const HEAD: Colour = [0x1c, 0x10, 0x15];
++pub(super) const CHOSEN: Colour = [0x36, 0x20, 0x29];
++pub(super) const LINE: Colour = [0x47, 0x2a, 0x36];
++pub(super) const EDGE: Colour = [0x75, 0x43, 0x56];
++pub(super) const TEXT: Colour = [0xff, 0xf5, 0xee];
++pub(super) const QUIET: Colour = [0xd1, 0xae, 0xb9];
++pub(super) const ACCENT: Colour = [0xff, 0x5f, 0x86];
++pub(super) const VALUE: Colour = [0xff, 0x94, 0x42];
+ pub(super) const GOOD: Colour = [0x3d, 0xdc, 0x97];
+ pub(super) const WARN: Colour = [0xff, 0xb5, 0x47];
+ pub(super) const BAD: Colour = [0xff, 0x5c, 0x7a];
+diff --git a/native/crates/darner-pc/src/panels/waiting.rs b/native/crates/darner-pc/src/panels/waiting.rs
+index 0dec227..fc39981 100644
+--- a/native/crates/darner-pc/src/panels/waiting.rs
++++ b/native/crates/darner-pc/src/panels/waiting.rs
+@@ -227,7 +227,7 @@ pub(super) fn em(window: HWND) -> f32 {
+ 
+ fn make() -> Option<HWND> {
+     let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+-    let (class, name) = (wide("darner-waiting"), wide("Darner"));
++    let (class, name) = (wide("darner-waiting"), wide("VI8"));
+     // SAFETY: plain creations, with texts that have an end; the window belongs to this thread.
+     unsafe {
+         let module = GetModuleHandleW(null());
+diff --git a/native/crates/darner-pc/src/render/crawl.rs b/native/crates/darner-pc/src/render/crawl.rs
+index 72d1d80..38af641 100644
+--- a/native/crates/darner-pc/src/render/crawl.rs
++++ b/native/crates/darner-pc/src/render/crawl.rs
+@@ -130,7 +130,7 @@ pub(super) fn took(ms: f64) {
+     match note {
+         Note::Copies => {
+             tracing::warn!("PC renderer: the card crawls ({ms:.0} ms a frame): from the next start on what the processor writes goes to it by copies");
+-            crate::panels::lasting_notice("Very slow graphics card", "It reads Darner's data far too slowly. Restart the game: Darner then works another way.");
++            crate::panels::lasting_notice("Very slow graphics card", "It reads the game's data far too slowly. Restart the game: VI8 then works another way.");
+         }
+         Note::NoUse => tracing::warn!("PC renderer: the card crawls ({ms:.0} ms a frame) by copies too: the next start is without them again"),
+     }
+diff --git a/native/crates/darner-pc/src/render/generate.rs b/native/crates/darner-pc/src/render/generate.rs
+index c5c5af0..ad6a4fa 100644
+--- a/native/crates/darner-pc/src/render/generate.rs
++++ b/native/crates/darner-pc/src/render/generate.rs
+@@ -151,6 +151,15 @@ pub(crate) fn rest_in_cutscenes(on: bool) {
+     }
+ }
+ 
++/// Who makes them, by name.
++pub(crate) fn name() -> &'static str {
++    match stands().1 {
++        Generator::Dlss => "DLSS",
++        Generator::Fsr => "FSR",
++        Generator::Xess => "XeSS",
++    }
++}
++
+ /// What it does now, for the menu.
+ pub(crate) fn status() -> String {
+     // (Without an upscaler it waits for good, and why is said below.)
+diff --git a/native/crates/darner-pc/src/screenshot.rs b/native/crates/darner-pc/src/screenshot.rs
+index eb4dda2..37036ff 100644
+--- a/native/crates/darner-pc/src/screenshot.rs
++++ b/native/crates/darner-pc/src/screenshot.rs
+@@ -28,14 +28,14 @@ fn folder() -> Option<PathBuf> {
+ fn folder_for(set: Option<&str>, profile: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+     match set.map(str::trim).unwrap_or_default() {
+         "" | "darner" => home.map(|home| home.join("screenshots")),
+-        "pictures" => profile.map(|own| own.join("Pictures").join("Darner")),
++        "pictures" => profile.map(|own| own.join("Pictures").join("VI8")),
+         "captures" => profile.map(|own| own.join("Videos").join("Captures")),
+         path => Some(PathBuf::from(path)),
+     }
+ }
+ 
+ /// How the pictures are named unless the player says otherwise. (`[number]` counts what is there already under the same name.)
+-pub(crate) const NAMES: &str = "Darner_[date]_[time]";
++pub(crate) const NAMES: &str = "VI8_[date]_[time]";
+ /// Letters a pattern of the player's may have: with the time filled in the game's 250 bytes have room for it in every script.
+ pub(crate) const LONGEST: usize = 60;
+ const NUMBER: &str = "[number]";
 diff --git a/native/crates/darner-pc/src/settings/file.rs b/native/crates/darner-pc/src/settings/file.rs
 index 6db7306..a23b52e 100644
 --- a/native/crates/darner-pc/src/settings/file.rs
@@ -464,9 +2330,18 @@ index 6db7306..a23b52e 100644
          text
      }
 diff --git a/native/crates/darner-pc/src/start.rs b/native/crates/darner-pc/src/start.rs
-index 6b8b647..3584412 100644
+index 6b8b647..02cb24d 100644
 --- a/native/crates/darner-pc/src/start.rs
 +++ b/native/crates/darner-pc/src/start.rs
+@@ -45,7 +45,7 @@ fn tell(why: &str) {
+     // SAFETY: plain calls, with texts that have an end.
+     unsafe {
+         if GetStdHandle(STD_ERROR_HANDLE).is_null() {
+-            let (text, name) = (wide(&format!("The game cannot start: {why}.")), wide("Darner"));
++            let (text, name) = (wide(&format!("The game cannot start: {why}.")), wide("VI8"));
+             MessageBoxW(std::ptr::null_mut(), text.as_ptr(), name.as_ptr(), MB_OK | MB_ICONERROR);
+         }
+     }
 @@ -188,6 +188,8 @@ fn set_up() -> Result<Option<usize>, String> {
      }
      // (Others' changes go into the program as it is, before ours.)

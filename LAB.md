@@ -553,3 +553,13 @@ The last 2658 is a program compiled for the first time (1628 ms by the log). Sho
 **The translation off the phone.** `keyboard/apps/native-mod/src/translation.rs` stands at the one call fa_persian takes over and hands it to the title while the phone is out. With the real mod it went in 13 s after the start and the other texts stayed Persian. The phone itself was not looked at.
 
 **RX 580.** See `notes/rx580.md`. Vodka Legacy 0.9.2-a against VODKA 0.9.2 merges into VI8 with two clashes in 148 files (branch `legacy-gpu`, not compiled, not committed).
+
+### 1 January 2027, the morning: the engine by other people's rules, and with the unlocker
+
+**By PortWatch's picture rules** (city, settings at their defaults, upscaler at Quality, no generated frames, no cap): Series S values, 720p to 1080p: native engine 30.2 real frames a second (1 % low 15.9), VI8's first core 22.8 (the round was disturbed). 1440p to 4K on the native engine: 22.4, but with the values of Series S by mistake, as rounds of that engine did not hear of the console until now; to be flown again. The first core ended at its start in 4K (0xC0000409), which is open.
+
+**DLSS frame generation by the MFG unlocker in the native engine**, cap 30, 2x: city 29.3 real (longest 68 ms), fast drive 29.1 and 29.2 (153 and 137 ms).
+
+**Upscaler mode Native (1920x1080 drawn) against Ultra Quality (1472x832)** there, same settings else, both rounds disturbed: city 28.9 against 29.3, 1 % low 15.8; fast drive 27.3 and 28.5 against 29.1 and 29.2, 1 % low 12.7. The card was 79 % busy on average and at 99 % at times, 74 °C and 187 W at the most, its memory at 7.1 GB of 8 in the drive.
+
+**The core for old Radeons** starts here with its cold cache, and makes 106,000 pipelines in play then, one to five a second: nobody should play with it before its shaders are prepared. It keeps a cache of its own now.

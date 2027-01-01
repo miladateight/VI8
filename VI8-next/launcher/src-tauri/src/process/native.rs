@@ -9,6 +9,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result};
 
+use super::runtimes::MFG_UI_INI;
 use crate::{config::Config, save_import, settings};
 
 pub(crate) const NATIVE: &str = "native";
@@ -23,7 +24,7 @@ pub(crate) const CACHE: &str = "cache-native";
 const SHARED: &[&str] = &[
     "AIM_VIGNETTE", "CROWD_DENSITY", "DARK_EDGES", "DEPTH_OF_FIELD", "DISPLAY_MODE", "DLSS_PATH", "DLSS_PRESET", "DSTORAGE_CACHE_GB",
     "DS_HAPTICS", "DS_LIGHTBAR", "DS_TRIGGERS", "DS_TRIGGER_STRENGTH", "FIRST_PERSON", "FRAME_GENERATION", "FRAME_GENERATOR", "FRAME_RATE",
-    "FSR_PATH", "GAME_LANGUAGE", "HDR", "HDR_PAPER_WHITE", "HEAT_HAZE", "MIP_BIAS", "NO_TEARING", "OWNED", "PANEL_SCALE", "PERF_OVERLAY",
+    "FSR_PATH", "GAME_LANGUAGE", "HDR", "HDR_PAPER_WHITE", "HEAT_HAZE", "MIP_BIAS", "NO_TEARING", "OVERLAY_THEME", "OWNED", "PANEL_SCALE", "PERF_OVERLAY",
     "RAIN_FIX", "REFLEX", "RESOLUTION", "RR", "RR_PRESET", "SHARPENER", "SHARPENING", "STREAMLINE_DIR", "TEXTURE_DETAIL", "TRAFFIC_DENSITY",
     "UPSCALER", "UPSCALER_SCALE", "VIGNETTE", "VSYNC", "WEATHER_FIX", "XESS_PATH",
 ];
@@ -79,10 +80,16 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         }
     }
     unlocked(core, &mut child);
+    if value(core, "LARP_MFG_UNLOCKER").is_some()
+        && let Err(error) = unlockers_keys(root)
+    {
+        eprintln!("The unlocker's menu keeps its own key: {error:#}");
+    }
     let chosen = settings::load(&data)?;
     if asks_for_dlss(&chosen) && !by_dlss(core) {
         child.env("DARNER_FRAME_GENERATOR", "fsr");
     }
+    as_vi8(&mut child, &chosen);
     // (Its settings file has no such rates; its variable takes any.)
     if let Some(rate @ ("25" | "35")) = chosen.get("frame_rate").map(String::as_str) {
         child.env("DARNER_FRAME_RATE", rate);
@@ -105,12 +112,41 @@ fn decline_profile(home: &Path) {
     }
 }
 
+/// It shows itself as VI8: VI8's frame panel, and the keys VI8's settings name for the menu and for that panel.
+fn as_vi8(child: &mut Command, chosen: &settings::Values) {
+    let key = |name: &str, usual: &str| chosen.get(name).map_or(usual, String::as_str).to_uppercase();
+    child
+        .env("DARNER_VI8", "1")
+        // (Its own frame rate in the corner, and its advice at the start of a game.)
+        .env("DARNER_FPS_LINE", "0")
+        .env("DARNER_ADVISOR", "0")
+        .env("DARNER_VI8_KEYS", format!("{},{}", key("menu_key", "f10"), key("panel_key", "f9")))
+        .env("DARNER_VI8_VERSION", include_str!("../../../../VI8-VERSION").trim());
+}
+
 /// The unlocker for an RTX 20 or 30 as the start of VI8's core, `core`, has it, if it has one: this engine takes the same file
 /// by another name, and has DLSS make frames in between through Streamline.
 fn unlocked(core: &Command, child: &mut Command) {
     if let Some(dll) = value(core, "LARP_MFG_UNLOCKER") {
         child.env("DARNER_MFG_UNLOCKER_DLL", dll);
     }
+}
+
+/// The unlocker keeps its menu's key and looks beside the program it is in, and that is another one here: what the player chose goes along once, and
+/// its menu does not open by itself.
+fn unlockers_keys(root: &Path) -> Result<()> {
+    let folder = game_in(root).parent().context("the game's folder")?.to_owned();
+    let (from, to) = (root.join(MFG_UI_INI), folder.join(MFG_UI_INI));
+    let named = |text: &str| text.lines().any(|line| line.trim_start().to_ascii_lowercase().starts_with("togglekey"));
+    let ours = settings::read_optional(&from)?;
+    if named(&ours) && !named(&settings::read_optional(&to)?) {
+        std::fs::create_dir_all(&folder)?;
+        settings::atomic_write(&to, ours.as_bytes())?;
+    }
+    if folder.is_dir() {
+        super::runtimes::mark_mfg_menu_seen(&folder);
+    }
+    Ok(())
 }
 
 fn value<'a>(command: &'a Command, name: &str) -> Option<&'a std::ffi::OsStr> {
@@ -175,6 +211,7 @@ pub(crate) fn renamed(runner: &mut Command, root: &Path, console: &str) {
         runner.env_remove(&name);
     }
     runner.env("DARNER_HOME", data_dir(root)).env("DARNER_CONSOLE", console).env_remove("DARNER_MODS_DIR");
+    as_vi8(runner, &settings::Values::new());
     // (`VI8_NATIVE_MODS=1`, for trials: a round with the folder `mods` and VI8's keyboard, as in play.)
     if std::env::var_os("VI8_NATIVE_MODS").is_some() {
         runner.env("DARNER_MODS_DIR", root.join("keyboard")).env_remove("DARNER_NO_MODS");
@@ -188,7 +225,7 @@ pub(crate) fn renamed(runner: &mut Command, root: &Path, console: &str) {
 mod tests {
     use std::{collections::BTreeMap, fs, path::Path, process::Command};
 
-    use super::{CLASSIC, DATA, NATIVE, fitted, game_in, hands_over, keep_saves, plays, program, renamed, start};
+    use super::{CLASSIC, DATA, MFG_UI_INI, NATIVE, fitted, game_in, hands_over, keep_saves, plays, program, renamed, start};
     use crate::{config::Config, settings};
 
     fn env(command: &Command) -> BTreeMap<String, Option<String>> {
@@ -229,15 +266,38 @@ mod tests {
         assert!(env["DARNER_HOME"].as_deref().unwrap().ends_with(DATA));
         assert_eq!(env["DARNER_DATA_DIR"].as_deref(), config.paths.data_dir.to_str(), "the saves and settings both engines share");
         assert!(!env.contains_key("DARNER_FRAME_RATE"));
-        settings::atomic_write(&settings::path(&config.paths.data_dir), b"[picture]\nframe_rate = 25\n").unwrap();
+        assert_eq!((env["DARNER_VI8"].as_deref(), env["DARNER_VI8_KEYS"].as_deref()), (Some("1"), Some("F10,F9")), "VI8's own panel and keys");
+        assert_eq!((env["DARNER_FPS_LINE"].as_deref(), env["DARNER_ADVISOR"].as_deref()), (Some("0"), Some("0")), "no words of its own over the game");
+        settings::atomic_write(&settings::path(&config.paths.data_dir), b"[picture]\nframe_rate = 25\npanel_key = f11\n").unwrap();
         let env = self::env(&start(&core, &config, root.path(), false).unwrap());
         assert_eq!(env["DARNER_FRAME_RATE"].as_deref(), Some("25"), "a rate its settings file does not know");
+        assert_eq!(env["DARNER_VI8_KEYS"].as_deref(), Some("F10,F11"));
         // Nothing in the title's folder, and the question about the driver's profile answered.
         assert!(!root.path().join("title").exists());
         assert!(root.path().join("data-native/nv-heap-declined").is_file());
         assert!(!env.contains_key("DARNER_MODS_DIR"), "no keyboard of ours there");
         assert_eq!(hands_over(&child), Some(game_in(root.path())));
         assert_eq!(hands_over(&core), None);
+    }
+
+    #[test]
+    fn the_unlockers_menu_opens_with_the_key_the_player_chose() {
+        let root = tempfile::tempdir().unwrap();
+        let config = installed(root.path());
+        let mut core = Command::new("vi8-runtime.exe");
+        let there = root.path().join("native").join(MFG_UI_INI);
+        fs::write(root.path().join(MFG_UI_INI), "[Overlay]\r\nFirstLaunchMenuShown=1\r\nToggleKey=219\r\n").unwrap();
+        // Without the unlocker it is nobody's.
+        start(&core, &config, root.path(), false).unwrap();
+        assert!(!there.exists());
+        core.env("LARP_MFG_UNLOCKER", "u.dll");
+        start(&core, &config, root.path(), false).unwrap();
+        assert!(fs::read_to_string(&there).unwrap().contains("ToggleKey=219"));
+        // One chosen there stays, and its menu does not open by itself.
+        fs::write(&there, "[Overlay]\r\nToggleKey=45\r\n").unwrap();
+        start(&core, &config, root.path(), false).unwrap();
+        let text = fs::read_to_string(&there).unwrap();
+        assert!(text.contains("ToggleKey=45") && text.contains("FirstLaunchMenuShown=1"), "{text}");
     }
 
     #[test]
