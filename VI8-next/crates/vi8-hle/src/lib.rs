@@ -13,6 +13,7 @@
 
 pub mod beer;
 pub mod firstperson;
+pub mod fov;
 mod host;
 pub mod mapmark;
 pub mod modules;

@@ -1,6 +1,6 @@
 //! Ultra GI reflection rules, adapted from MarkPorohnja's VODKA #902 tests.
 //! Exercise the same compiled tables as lowering and cache lookup, without game files.
-use super::{Feed, LDS_BYTES, code_rules_for, feed_code, lds_bytes, lds_rule};
+use super::{Feed, LDS_BYTES, code_rules_for_key, feed_code, lds_bytes, lds_rule};
 use crate::native::ComputeIo;
 
 const OPAQUE: u64 = 0x425f_4f8e_ab8c_7578; // 71883e40620a567a
@@ -8,6 +8,10 @@ const ALPHA: u64 = 0x4a91_3b36_d8c4_f41d; // 34992f2b65a789a5
 const STD: u64 = 0x5760_82ff_a6c8_171c; // 63381c3250b287fa
 const FULL: u64 = 0x0af3_8db4_05c5_9ec3; // ff6fdf23ce0b9048
 const WATER: u64 = 0x50dd_1599_dd20_8467; // 9a33a94e28209a2f
+
+fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static super::Code> {
+    code_rules_for_key(len, fnv, false, false)
+}
 
 fn length(fnv: u64) -> usize {
     match fnv {

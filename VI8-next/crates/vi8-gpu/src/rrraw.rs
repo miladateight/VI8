@@ -561,7 +561,7 @@ pub(crate) fn made_once<T>(
 fn stable_texture(extent: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, &'static str> {
     energy::check_extent(extent)?;
     let host = crate::host::host().ok_or("no host device for raw reflections")?;
-    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: u64::from(extent[0]),
@@ -1690,12 +1690,25 @@ fn drop_held() {
     EVAL_RAW.store(false, Relaxed);
 }
 
+/// Raw guide integration tests use global host-backed caches. Own a fresh
+/// process and install WARP before the first production-host probe.
+#[cfg(test)]
+pub(crate) fn isolate_host_test() -> bool {
+    let thread = std::thread::current();
+    if crate::descriptor::stage::run_isolated(thread.name().expect("raw RR test name")) {
+        return true;
+    }
+    crate::host::isolated_resource_test_host();
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn rrraw_resolve_output_takes_what_the_program_writes_and_refuses_views_and_counters() {
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let mut fixture = energy::tests::Fixture::on_device(host.device.clone());
@@ -1724,6 +1737,7 @@ mod tests {
 
     #[test]
     fn a_layout_comes_from_the_list_and_its_program_never_from_another_list() {
+        if crate::rrraw::isolate_host_test() { return; }
         use crate::barriers::{ACCESS_COPY_SOURCE, ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS, LAYOUT_COMMON,
             LAYOUT_COPY_DEST, LAYOUT_COPY_SOURCE, LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS, holds};
         const ALL: [u32; 6] = [u32::MAX, 0, 0, 0, 0, 0];
@@ -1755,6 +1769,7 @@ mod tests {
 
     #[test]
     fn rrraw_gpu_water_bias_uses_a_dedicated_snapshot() {
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let size = surfaces::BIAS_BYTES as u64;
@@ -1908,6 +1923,7 @@ mod tests {
 
     #[test]
     fn an_input_is_the_first_subresource_and_nothing_that_was_written_through_an_alias() {
+        if crate::rrraw::isolate_host_test() { return; }
         let texture = stable_texture([4, 4], DXGI_FORMAT_R32_UINT).unwrap();
         let copy = Arc::new(HostTexture::new_for_test(texture, crate::barriers::LAYOUT_COMMON));
         const TITLE: usize = 0x1000;
@@ -1930,6 +1946,7 @@ mod tests {
 
     #[test]
     fn a_texture_read_through_bindings_that_disagree_needs_a_barrier_of_the_list() {
+        if crate::rrraw::isolate_host_test() { return; }
         use crate::barriers::{LAYOUT_COMMON, LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS};
         const ALL: [u32; 6] = [u32::MAX, 0, 0, 0, 0, 0];
         let host = crate::host::host().unwrap();
@@ -1962,6 +1979,7 @@ mod tests {
     /// of before stay, and the count says so, which leaves the frame without rays of its own.
     #[test]
     fn a_copy_behind_a_count_of_zero_leaves_its_target_and_is_not_counted() {
+        if crate::rrraw::isolate_host_test() { return; }
         use energy::tests::{Fixture, bytes_u32};
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();

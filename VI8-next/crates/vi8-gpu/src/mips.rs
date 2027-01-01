@@ -2737,10 +2737,70 @@ struct Stored {
     hashes: Option<Arc<Hashes>>,
 }
 
+// The runtime has no reliable area ID. Use a short window of physical
+// chunk returns, including map releases, to detect large streaming changes.
+#[derive(Default)]
+struct ReleaseWindow {
+    samples: [Option<(u64, usize)>; 16],
+    until: u64,
+}
+
+impl ReleaseWindow {
+    // Maintenance and releases sample only when there is idle data to trim.
+    // Use absolute frame numbers so missing samples never extend a deadline.
+    fn observe(&mut self, frame: u64, total: usize, near_target: bool) -> bool {
+        let slot = frame as usize % self.samples.len();
+        if near_target && self.samples.iter().flatten().any(|&(at, bytes)| {
+            frame.checked_sub(at).is_some_and(|age| age <= 16) && total.wrapping_sub(bytes) >= 128 << 20
+        }) {
+            self.until = frame.saturating_add(30);
+            self.samples.fill(None);
+        }
+        self.samples[slot] = Some((frame, total));
+        near_target && frame < self.until
+    }
+}
+
+#[test]
+fn release_burst_needs_recent_samples_and_pressure_and_expires() {
+    let mut window = ReleaseWindow::default();
+    let burst = 128 << 20;
+    assert!(!window.observe(1, 0, true));
+    assert!(!window.observe(18, burst, true));
+    assert!(!window.observe(19, 2 * burst - 1, true));
+    assert!(!window.observe(20, 2 * burst, false));
+    assert!(window.observe(21, 2 * burst, true));
+    assert!(!window.observe(22, 2 * burst, false));
+    assert!(window.observe(50, 2 * burst, true));
+    assert!(!window.observe(51, 2 * burst, true));
+}
+
+#[test]
+fn release_windows_expire_by_frame_number_even_when_no_textures_are_kept() {
+    let mut window = ReleaseWindow::default();
+    let burst = 128 << 20;
+    assert!(!window.observe(100, 0, true));
+    assert!(window.observe(116, burst, true));
+    // No kept textures, so trim has no reason to sample frames 117..145.
+    assert!(!window.observe(146, burst, true));
+    // A long gap also makes a new burst impossible to date.
+    assert!(!window.observe(200, 2 * burst, true));
+    assert!(window.observe(201, 3 * burst, true));
+}
+
+#[test]
+fn release_counter_wrap_preserves_the_threshold() {
+    let mut window = ReleaseWindow::default();
+    assert!(!window.observe(2, usize::MAX - 3, true));
+    assert!(!window.observe(3, 0, true));
+    assert!(window.observe(18, (128 << 20) - 4, true));
+}
+
 /// Every complete mip texture on the card by its name (module comment,
 /// "Kept textures"). Under the handles' lock.
 #[derive(Default)]
 struct Store {
+    releases: ReleaseWindow,
     by_name: HashMap<Name, Stored>,
     /// The kept side, least recently kept first: by when, the name.
     kept: BTreeMap<u64, Name>,
@@ -2894,6 +2954,13 @@ impl Store {
             return;
         };
         self.limit = limit;
+        if kept_cap().is_none() && figures.is_some_and(|f| self.releases.observe(
+            frame,
+            crate::streamed::released_bytes(),
+            f.budget != 0 && f.used.saturating_add(f.reserve()) >= f.target(),
+        )) {
+            self.limit /= 2;
+        }
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         if going >= asked || self.kept.is_empty() {
@@ -3192,7 +3259,14 @@ fn movable_pools(pooled: u64, taken: u64, block: u64, destination_free: u64, ove
 
 /// Heap statistics take allocator locks. Check pressure first and sample
 /// fragmentation without holding up streaming workers on the handles lock.
+const EARLY_COMPACTION_RETRY_FRAMES: u64 = 4;
+
+fn early_compaction_due(frame: u64, next: u64, card_over: bool, always: bool) -> bool {
+    card_over || always || frame >= next
+}
+
 fn sparse_heaps() -> Option<SparseHeaps> {
+    static NEXT_EARLY: AtomicU64 = AtomicU64::new(0);
     let always = match current_compaction_mode() {
         CompactionMode::Off => return None,
         CompactionMode::UnderPressure | CompactionMode::Worker => false,
@@ -3200,8 +3274,18 @@ fn sparse_heaps() -> Option<SparseHeaps> {
     };
     let figures = crate::cardmem::figures().map(|f| (f, crate::cardmem::compaction_threshold(f)));
     let card_over = compaction_pressure(figures, always)?;
+    let frame = crate::frame::current();
+    if !early_compaction_due(frame, NEXT_EARLY.load(Relaxed), card_over, always) {
+        return None;
+    }
+    let retry_early = || {
+        if !card_over && !always {
+            NEXT_EARLY.store(frame.saturating_add(EARLY_COMPACTION_RETRY_FRAMES), Relaxed);
+        }
+    };
     let (ids, free) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS)?;
     if ids.is_empty() || free == 0 {
+        retry_early();
         return None;
     }
     let (mut pooled, mut taken, mut page) = (0, 0, 0);
@@ -3210,6 +3294,7 @@ fn sparse_heaps() -> Option<SparseHeaps> {
     // its own capacity before copying one revision per returned id.
     let ok = unsafe { larp_d3d12ma_sparse_stats(&mut pooled, &mut taken, &mut page, revisions.as_mut_ptr(), ids.len() as u64) };
     if ok == 0 || !movable_pools(pooled, taken, crate::texheap::block(), free, card_over) {
+        retry_early();
         return None;
     }
     let pressure = Pressure {
@@ -3217,7 +3302,19 @@ fn sparse_heaps() -> Option<SparseHeaps> {
         over_target: card_over,
         at_budget: figures.is_some_and(|(f, _)| f.budget != 0 && f.used >= f.budget),
     };
+    NEXT_EARLY.store(0, Relaxed);
     Some(SparseHeaps { ids, page: page as usize, revisions, pressure })
+}
+
+#[test]
+fn early_compaction_negative_scan_retries_without_delaying_pressure() {
+    let next = 100 + EARLY_COMPACTION_RETRY_FRAMES;
+    for frame in 100..next {
+        assert!(!early_compaction_due(frame, next, false, false));
+        assert!(early_compaction_due(frame, next, true, false));
+        assert!(early_compaction_due(frame, next, false, true));
+    }
+    assert!(early_compaction_due(next, next, false, false));
 }
 
 /// Arkenoz's VODKA #1008 moves the scan earlier. Only crossing the actual

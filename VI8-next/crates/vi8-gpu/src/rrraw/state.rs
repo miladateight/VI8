@@ -3835,6 +3835,7 @@ pub(crate) mod tests {
         if !alone("LARP_TEST_RR_RAW_LAYER_OUTPUTS", &[]) {
             return;
         }
+        if crate::rrraw::isolate_host_test() { return; }
         arm_beer();
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();

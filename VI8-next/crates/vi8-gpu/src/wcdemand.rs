@@ -146,6 +146,41 @@ fn freeing_with(
     }
 }
 
+fn live_covers(allocations: &BTreeMap<usize, Allocation>, at: usize, end: usize) -> bool {
+    at < end && allocations.range(..=at).next_back().is_some_and(|(&start, entry)| {
+        entry.counted && start.checked_add(entry.len).is_some_and(|last| end <= last)
+    })
+}
+
+#[test]
+fn in_place_write_requires_one_whole_live_allocation() {
+    let allocations = BTreeMap::from([(0x1000, Allocation { len: 0x1000, counted: true }), (0x2000, Allocation { len: 0x1000, counted: true }), (0x4000, Allocation { len: 0x1000, counted: true })]);
+    assert!(live_covers(&allocations, 0x1010, 0x2000));
+    assert!(!live_covers(&allocations, 0x1fff, 0x2001));
+    assert!(!live_covers(&allocations, 0x3000, 0x3001));
+    assert!(!live_covers(&allocations, 0x4000, 0x4000));
+    assert!(!live_covers(&allocations, 0x4fff, 0x5001));
+}
+
+pub(crate) fn with_live_write<R>(at: usize, len: usize, write: impl FnOnce() -> R) -> Option<R> {
+    let end = at.checked_add(len)?;
+    let base = RANGE[0].load(Relaxed);
+    let limit = RANGE[1].load(Relaxed);
+    if base == 0 || end <= base || at >= limit {
+        return Some(write());
+    }
+    if at < base || end > limit {
+        return None;
+    }
+    let allocations = live();
+    if !live_covers(&allocations, at, end) {
+        return None;
+    }
+    let result = write();
+    drop(allocations);
+    Some(result)
+}
+
 /// The allocator object `allocator` handed out `[at, at + len)`: its pages
 /// are committed before the caller has the address if the host allows it.
 pub fn allocated(allocator: usize, at: usize, len: usize) {

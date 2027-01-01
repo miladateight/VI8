@@ -395,7 +395,32 @@ fn compare(old: &Manifest, new: &Manifest) -> bool {
     old == new
 }
 
-pub(crate) fn key(diff: Option<PathBuf>, require_equal: bool) -> Result<()> {
+fn verify_source_only(explicit: bool, table_empty: bool, manifest_missing: bool, sources: &str) -> Result<()> {
+    ensure!(explicit, "not an explicitly built source-only runtime");
+    ensure!(table_empty && manifest_missing, "source-only runtime contains a translation table");
+    ensure!(key::unhex::<32>(sources).is_ok(), "invalid translation source digest");
+    Ok(())
+}
+
+#[test]
+fn source_only_verifier_rejects_stale_or_malformed_tables() {
+    let digest = "12".repeat(32);
+    assert!(verify_source_only(true, true, true, &digest).is_ok());
+    assert!(verify_source_only(false, true, true, &digest).is_err());
+    assert!(verify_source_only(true, false, true, &digest).is_err());
+    assert!(verify_source_only(true, true, false, &digest).is_err());
+    assert!(verify_source_only(true, true, true, "bad").is_err());
+}
+
+pub(crate) fn key(diff: Option<PathBuf>, require_equal: bool, source_only: bool) -> Result<()> {
+    if source_only {
+        release_environment()?;
+        verify_source_only(key::source_only_build(), key::embedded_manifest_empty(),
+            key::manifest().is_none(), key::SOURCES_DIGEST)?;
+        println!("{} sources {}", std::hint::black_box(key::CACHE_MODE_MARKER), key::SOURCES_DIGEST);
+        return Ok(());
+    }
+    ensure!(!key::source_only_build(), "source-only developer runtime is not a checked manifest release");
     let table = key::manifest().context("missing or invalid embedded translation manifest")?;
     ensure!(
         table.sources == key::SOURCES_DIGEST,

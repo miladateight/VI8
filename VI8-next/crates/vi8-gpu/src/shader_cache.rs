@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::sync::{Once, OnceLock};
 
 use vi8_pipeline::{Cache, CacheKey};
-use vi8_shader::emit::{HostShader, StaticSampler, Strips, UserData};
+use vi8_shader::emit::{HostShader, MeshEmu, MeshOutput, StaticSampler, Strips, UserData};
 use vi8_shader::resource::RootIndexedView;
 use vi8_shader::{HwStage, RootType};
 
@@ -339,9 +339,16 @@ fn build() -> Arc<BuildState> {
             && !warp
             && key::release_build()
             && !cfg!(feature = "diagnostics")
+            && !emit::global_mesh_emulation()
+            && !emit::no_barycentrics()
+            && !emit::sites::host_no_rt()
+            && !emit::host_wave64_only()
             && crate::vendor::policy().translation_supported;
         let profile = matching_profile(key::manifest(), key::SOURCES_DIGEST, &settings, &signature, eligible);
-        let source = source_stamp(&settings_hash, warp);
+        let mut legacy_stamp = blake3::Hasher::new();
+        legacy_stamp.update(&settings_hash);
+        legacy_stamp.update(&legacy_translation_settings(settings.float_bits, settings.wave32, emit::host_wave64_only()));
+        let source = source_stamp(legacy_stamp.finalize().as_bytes(), warp);
         let state = Arc::new(BuildState {
             generation,
             warp,
@@ -386,6 +393,74 @@ pub(crate) fn translation_settings() -> [u8; 32] {
     build().settings_hash
 }
 
+pub(crate) fn compiler_translation_key() -> [u8; 32] {
+    build().source
+}
+
+fn legacy_translation_settings(float_bits: u32, wave32: bool, wave64_only: bool) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(&vi8_shader::emit::loop_limit().to_le_bytes());
+    // So are the view heap's null slot (it differs by host GPU) and the
+    // null slot that ends the title's slots there (it follows from the
+    // host's own regions, `descriptor/host.rs`): a translation cached
+    // with another clamp must not be served.
+    hash.update(&vi8_shader::emit::view_heap_limit().to_le_bytes());
+    hash.update(&vi8_shader::emit::view_title_limit().to_le_bytes());
+    // And whether the host runs waves of 32 (wave64 programs are made
+    // for them then) plus its reported max wave size for wave-bound folds:
+    // known once the host is made, as it is now.
+    hash.update(&[
+        u8::from(wave32),
+        u8::from(vi8_shader::emit::host_is_rdna2()),
+        u8::from(wave64_only),
+        u8::from(emit::global_mesh_emulation()),
+        u8::from(vi8_shader::emit::no_barycentrics()),
+        u8::from(vi8_shader::emit::barycentrics_emulated()),
+        u8::from(vi8_shader::emit::heap_first_lane_enabled()),
+        u8::from(vi8_shader::emit::coherent_views_enabled()),
+        u8::from(vi8_shader::emit::bvh_fences_enabled()),
+        u8::from(vi8_shader::emit::mesh_position_guard_enabled()),
+        u8::from(vi8_shader::emit::sites::missed()),
+        u8::from(vi8_shader::emit::loop_exit()),
+        u8::from(vi8_shader::emit::join_edges()),
+        u8::from(vi8_shader::emit::ps_keep_waterfall_enabled()),
+    ]);
+    hash.update(&vi8_shader::emit::host_max_wave().to_le_bytes());
+    hash.update(&float_bits.to_le_bytes());
+    // And whether the host is NVIDIA's, whose graphics stages read user
+    // data at rows the driver cannot know (`vi8_shader::emit::USER_ZERO`).
+    hash.update(&[u8::from(vi8_shader::emit::host_nvidia())]);
+    if vi8_shader::emit::host_is_amd() {
+        hash.update(b"AMD_SAFE_DESCRIPTOR_JOINS\0");
+    }
+    // So are the switches a translation reads: without them here a
+    // run with a translator switch set is served the translations an
+    // earlier run of the same executable cached with the switch unset.
+    for name in vi8_shader::SWITCHES {
+        hash.update(name.as_bytes());
+        hash.update(b"=");
+        if let Some(value) = std::env::var_os(name) {
+            hash.update(value.as_encoded_bytes());
+        }
+        hash.update(&[0]);
+    }
+    // And `LARP_NO_LIVE_QUADS` as it comes out on this host, an AMD card's default
+    // included (the host device is made by now, as for the fences above): nothing when
+    // it takes no program, so the keys of other hosts stay as they were.
+    if let Some(value) = vi8_shader::emit::no_live_quads_key() {
+        hash.update(b"LARP_NO_LIVE_QUADS=");
+        hash.update(value.as_bytes());
+        hash.update(&[0]);
+    }
+    // And which clean-up passes ran over the translated code.
+    hash.update(&vi8_shader::emit::shader_opt().to_le_bytes());
+    hash.update(&[u8::from(screen_probe_compat_enabled())]);
+    if vi8_shader::emit::shore_mul_enabled() {
+        hash.update(b"SHORE_MUL_V1");
+    }
+    *hash.finalize().as_bytes()
+}
+
 pub(crate) fn warm_index_allowed() -> bool {
     let state = build();
     if !state.ready || offline_warp() {
@@ -411,7 +486,7 @@ pub(crate) fn check_warm_index() -> bool {
 }
 
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    translation(container, Variant::Base)
+    translation(container, base_variant(container))
 }
 pub(crate) fn host_shader_unpromoted(container: &[u8]) -> Result<HostShader, String> {
     translation(container, Variant::BaseUnpromoted)
@@ -441,6 +516,35 @@ enum Variant {
     Quad,
     BaseUnpromoted,
     QuadUnpromoted,
+}
+
+fn screen_probe_compat_requested(value: Option<&str>) -> bool {
+    !value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
+fn screen_probe_compat_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    vi8_shader::emit::host_is_amd()
+        && vi8_shader::emit::sites::host_no_rt()
+        && *ENABLED.get_or_init(|| screen_probe_compat_requested(std::env::var("LARP_SCREEN_PROBE_LEAN").ok().as_deref()))
+}
+
+fn screen_probe_compat(hash: &[u8; 8], enabled: bool) -> bool {
+    enabled && *hash == [0x39, 0xf0, 0xe9, 0xae, 0xb1, 0x56, 0xa6, 0x1c]
+}
+
+fn base_variant(container: &[u8]) -> Variant {
+    if crate::ambient::role(container).is_some() {
+        return Variant::BaseUnpromoted;
+    }
+    if screen_probe_compat_enabled()
+        && screen_probe_compat(blake3::hash(container).as_bytes()[..8].try_into().unwrap(), true)
+    {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::info!("ScreenProbes ActivateRays: using the unpromoted binding ABI on Radeon without DXR"));
+        return Variant::BaseUnpromoted;
+    }
+    Variant::Base
 }
 
 fn variant_id(variant: Variant) -> &'static str {
@@ -560,7 +664,7 @@ pub(crate) fn cached_dxil(container: &[u8], quad: bool) -> Option<Vec<u8>> {
 /// Variant-aware persistence probe (promoted vs unpromoted fallback).
 pub(crate) fn cached_dxil_variant(container: &[u8], quad: bool, unpromoted: bool) -> Option<Vec<u8>> {
     let variant = match (quad, unpromoted) {
-        (false, false) => Variant::Base,
+        (false, false) => base_variant(container),
         (true, false) => Variant::Quad,
         (false, true) => Variant::BaseUnpromoted,
         (true, true) => Variant::QuadUnpromoted,
@@ -571,6 +675,96 @@ pub(crate) fn cached_dxil_variant(container: &[u8], quad: bool, unpromoted: bool
         return None;
     }
     CACHE.cached_dxil(|| translation_key(&state, container, variant, postfx_strips(container)))
+}
+
+fn mesh_vertex_scope(rules: &[u8; 32], emu: &MeshEmu, ps: Option<&[u8]>) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    hash.update(b"mesh-vertex-scope-v1");
+    hash.update(rules);
+    let layout = format!("{emu:?}");
+    hash.update(&(layout.len() as u64).to_le_bytes());
+    hash.update(layout.as_bytes());
+    match ps {
+        None => { hash.update(&[0]); }
+        Some(bytes) => {
+            hash.update(&[1]);
+            hash.update(blake3::hash(bytes).as_bytes());
+        }
+    }
+    *hash.finalize().as_bytes()
+}
+
+pub(crate) fn mesh_output_pruned_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u8]>) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| vi8_shader::emit::translate_mesh_output_pruned(c, emu, ps).map_err(|e| e.to_string());
+    if CACHE.disk.get().is_none() { return translate(container); }
+    let scope = mesh_vertex_scope(&vi8_shader::emit::rules_for(container), emu, ps);
+    translation_scoped(container, "mesh-output-pruned.dxil", &scope, translate)
+}
+
+pub(crate) fn mesh_fused_index_shader(container: &[u8], emu: &MeshEmu) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| vi8_shader::emit::translate_mesh_fused_index(c, emu).map_err(|e| e.to_string());
+    if CACHE.disk.get().is_none() { return translate(container); }
+    let scope = mesh_vertex_scope(&vi8_shader::emit::rules_for(container), emu, None);
+    translation_scoped(container, "mesh-fused-index.dxil", &scope, translate)
+}
+
+pub(crate) fn mesh_depth_packed_shader(container: &[u8], emu: &MeshEmu) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| vi8_shader::emit::translate_mesh_depth_packed(c, emu).map_err(|e| e.to_string());
+    if CACHE.disk.get().is_none() { return translate(container); }
+    let scope = mesh_vertex_scope(&vi8_shader::emit::rules_for(container), emu, None);
+    translation_scoped(container, "mesh-depth-packed.dxil", &scope, translate)
+}
+
+pub(crate) fn mesh_vertex_shader(container: &[u8], emu: &MeshEmu, ps: Option<&[u8]>, indexed: bool) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| {
+        (if indexed {
+            vi8_shader::emit::translate_mesh_vertex_indexed(c, emu, ps)
+        } else {
+            vi8_shader::emit::translate_mesh_vertex(c, emu, ps)
+        }).map_err(|e| e.to_string())
+    };
+    if CACHE.disk.get().is_none() { return translate(container); }
+    let id = if indexed { "mesh-vertex-indexed.dxil" } else { "mesh-vertex-corner.dxil" };
+    let scope = mesh_vertex_scope(&vi8_shader::emit::rules_for(container), emu, ps);
+    translation_scoped(container, id, &scope, translate)
+}
+
+pub(crate) fn mesh_indices_shader(container: &[u8], indexed: bool) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| {
+        (if indexed {
+            vi8_shader::emit::translate_mesh_indices_indexed(c)
+        } else {
+            vi8_shader::emit::translate_mesh_index_only(c)
+        }).map_err(|e| e.to_string())
+    };
+    let id = if indexed { "mesh-indices-indexed.dxil" } else { "mesh-indices-corner.dxil" };
+    translation_scoped(container, id, &emit::rules_for(container), translate)
+}
+
+fn translation_scoped(
+    container: &[u8],
+    id: &'static str,
+    scope: &[u8; 32],
+    translate: impl Fn(&[u8]) -> Result<HostShader, String>,
+) -> Result<HostShader, String> {
+    let strips = postfx_strips(container);
+    let translated = |c: &[u8]| emit::with_postfx_strips(strips, || translate(c));
+    let out = loop {
+        let state = build();
+        if !state.ready || CACHE.disk.get().is_none() {
+            break translated(container);
+        }
+        let key = cache_key(id, &state.source, emit::host_uses_wave32(),
+            emit::differs_by_diagnostics(container), &postfx_key(*scope, strips), container);
+        let result = CACHE.cached(container, Variant::Base, || Lookup {
+            key, source: key, basis: KeyBasis::Source, generation: state.generation, trust: None,
+        }, &translated);
+        if state.generation == emit::settings_generation() {
+            break result;
+        }
+    };
+    if strips.any() { stripped(container, id, strips, &out); }
+    out
 }
 
 fn translation(container: &[u8], variant: Variant) -> Result<HostShader, String> {
@@ -1054,6 +1248,7 @@ pub fn finish_canaries() -> Result<usize, String> {
 /// `raw_uav_shift_base`, and `packed_shifts` (with VODKA's BLAKE3 entry digest);
 /// older formats are ignored and translated again.
 const MAGIC: &[u8; 4] = b"VSH5";
+const MESH_MAGIC: &[u8; 4] = b"VSH6";
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -1122,7 +1317,7 @@ pub fn abi_digest(shader: &HostShader) -> [u8; 32] {
 }
 
 fn encode_body(s: &HostShader) -> Vec<u8> {
-    let mut out = MAGIC.to_vec();
+    let mut out = if s.mesh_emu.is_some() { MESH_MAGIC } else { MAGIC }.to_vec();
     let word = |out: &mut Vec<u8>, v: u32| out.extend(v.to_le_bytes());
     let stage = STAGES.iter().position(|&x| x == s.stage).unwrap_or(0) as u32;
     word(&mut out, stage);
@@ -1195,6 +1390,44 @@ fn encode_body(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    if s.mesh_emu.is_some() {
+        match &s.mesh_emu {
+            None => word(&mut out, 0),
+            Some(m) => {
+                word(&mut out, 1);
+                for v in [
+                    m.threads,
+                    m.max_vertices,
+                    m.max_primitives,
+                    m.vertex_dwords,
+                    m.prim_dwords,
+                    u32::from(m.reads_group_id),
+                ] {
+                    word(&mut out, v);
+                }
+                for list in [&m.vertex_outputs, &m.prim_outputs] {
+                    word(&mut out, list.len() as u32);
+                    for o in list {
+                        let nb = o.name.as_bytes();
+                        word(&mut out, nb.len() as u32);
+                        out.extend(nb);
+                        for v in [
+                            o.index,
+                            u32::from(o.kind),
+                            u32::from(o.comp),
+                            u32::from(o.interp),
+                            o.row.unwrap_or(u32::MAX),
+                            u32::from(o.col),
+                            u32::from(o.cols),
+                            o.dword_offset,
+                        ] {
+                            word(&mut out, v);
+                        }
+                    }
+                }
+            }
+        }
+    }
     word(&mut out, s.promoted_cbvs.len() as u32);
     for &(b_reg, slot, entry) in &s.promoted_cbvs {
         word(&mut out, u32::from(b_reg));
@@ -1263,7 +1496,8 @@ fn decode(key: &CacheKey, bytes: &[u8]) -> Option<HostShader> {
         }
     }
     let (body, digest) = bytes.split_last_chunk::<{ blake3::OUT_LEN }>()?;
-    let payload = body.strip_prefix(MAGIC)?;
+    let mesh_format = body.starts_with(MESH_MAGIC);
+    let payload = body.strip_prefix(if mesh_format { MESH_MAGIC } else { MAGIC })?;
     if entry_digest(key, body).as_bytes() != digest {
         return None;
     }
@@ -1330,6 +1564,59 @@ fn decode(key: &CacheKey, bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let mesh_emu = if mesh_format { match r.word()? {
+        0 => return None,
+        1 => {
+            let threads = r.word()?;
+            let max_vertices = r.word()?;
+            let max_primitives = r.word()?;
+            let vertex_dwords = r.word()?;
+            let prim_dwords = r.word()?;
+            let reads_group_id = r.word()? != 0;
+            let decode_outputs = |r: &mut Reader<'_>| -> Option<Vec<MeshOutput>> {
+                let n = r.word()? as usize;
+                let mut out = Vec::with_capacity(n.min(64));
+                for _ in 0..n {
+                    let name_len = r.word()? as usize;
+                    let name = std::str::from_utf8(r.take(name_len)?).ok()?.to_string();
+                    let index = r.word()?;
+                    let kind = u8::try_from(r.word()?).ok()?;
+                    let comp = u8::try_from(r.word()?).ok()?;
+                    let interp = u8::try_from(r.word()?).ok()?;
+                    let row_raw = r.word()?;
+                    let row = (row_raw != u32::MAX).then_some(row_raw);
+                    let col = u8::try_from(r.word()?).ok()?;
+                    let cols = u8::try_from(r.word()?).ok()?;
+                    let dword_offset = r.word()?;
+                    out.push(MeshOutput {
+                        name,
+                        index,
+                        kind,
+                        comp,
+                        interp,
+                        row,
+                        col,
+                        cols,
+                        dword_offset,
+                    });
+                }
+                Some(out)
+            };
+            let vertex_outputs = decode_outputs(&mut r)?;
+            let prim_outputs = decode_outputs(&mut r)?;
+            Some(MeshEmu {
+                threads,
+                max_vertices,
+                max_primitives,
+                vertex_dwords,
+                prim_dwords,
+                reads_group_id,
+                vertex_outputs,
+                prim_outputs,
+            })
+        }
+        _ => return None,
+    } } else { None };
     let n = r.word()? as usize;
     let mut promoted_cbvs = Vec::with_capacity(n.min(64));
     for _ in 0..n {
@@ -1397,6 +1684,7 @@ fn decode(key: &CacheKey, bytes: &[u8]) -> Option<HostShader> {
         lds_meetings,
         constant_reads,
         slot_views,
+        mesh_emu,
         promoted_cbvs,
         promoted_srvs,
         promoted_table_srvs,
@@ -1411,6 +1699,39 @@ fn decode(key: &CacheKey, bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_probe_compat_is_hash_exact_and_optional() {
+        let hash = [0x39, 0xf0, 0xe9, 0xae, 0xb1, 0x56, 0xa6, 0x1c];
+        assert!(screen_probe_compat(&hash, true));
+        assert!(!screen_probe_compat(&hash, false));
+        let mut other = hash;
+        other[7] ^= 1;
+        assert!(!screen_probe_compat(&other, true));
+        assert!(screen_probe_compat_requested(None));
+        for v in ["0", "off", " FALSE ", "no"] {
+            assert!(!screen_probe_compat_requested(Some(v)));
+        }
+        assert!(screen_probe_compat_requested(Some("1")));
+        assert_ne!(variant_id(Variant::Base), variant_id(Variant::BaseUnpromoted));
+    }
+
+    #[test]
+    fn ambient_hooks_require_the_listed_descriptor_abi() {
+        for name in [
+            &b"CS_ScreenProbes_TemporalResolve"[..],
+            b"CS_CacheScreenSpaceRadiance",
+            b"CS_AccumulateLocalLightInscatteringVolume",
+            b"CS_SpatialFilterAlpha",
+            b"CS_RayMiss_01234567_main",
+        ] {
+            assert!(matches!(base_variant(name), Variant::BaseUnpromoted));
+            assert_ne!(variant_id(base_variant(name)), variant_id(Variant::Base));
+        }
+        for name in [&b"CS_Unrelated"[..], b"CS_RayMiss_Volumetrics", b"CS_SpatialFilter_Std"] {
+            assert!(matches!(base_variant(name), Variant::Base));
+        }
+    }
 
     fn source_lookup(key: CacheKey) -> Lookup {
         Lookup {
@@ -1516,6 +1837,7 @@ mod tests {
             half_accesses: 1,
             lds_meetings: [3, 1],
             constant_reads: vec![(1, 2, 3, 4)],
+            mesh_emu: None,
             slot_views: vec![(2, 1)],
             promoted_cbvs: Vec::new(),
             promoted_srvs: Vec::new(),
@@ -1834,6 +2156,33 @@ mod tests {
                 heat_haze: true
             }
         );
+    }
+
+    #[test]
+    fn mesh_metadata_uses_a_separate_authenticated_format() {
+        let mut s = shader();
+        s.mesh_emu = Some(MeshEmu {
+            threads: 32,
+            max_vertices: 64,
+            max_primitives: 16,
+            vertex_dwords: 4,
+            prim_dwords: 0,
+            reads_group_id: true,
+            vertex_outputs: vec![MeshOutput {
+                name: "SV_Position".to_owned(),
+                index: 0, kind: 3, comp: 9, interp: 0,
+                row: Some(0), col: 0, cols: 4, dword_offset: 0,
+            }],
+            prim_outputs: Vec::new(),
+        });
+        let key = Fixture::key();
+        let encoded = encode(&key, &s);
+        assert_eq!(&encoded[..4], MESH_MAGIC);
+        assert_eq!(decode(&key, &encoded).as_ref(), Some(&s));
+        let native = shader();
+        let native_body = encode_body(&native);
+        assert_eq!(&native_body[..4], MAGIC);
+        assert!(decode(&key, &bind_body(&key, native_body)).unwrap().mesh_emu.is_none());
     }
 
     #[test]

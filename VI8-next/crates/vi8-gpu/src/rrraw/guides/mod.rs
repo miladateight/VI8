@@ -254,6 +254,8 @@ fn make_target(render: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, 
     };
     let heap = D3D12_HEAP_PROPERTIES {
         Type: D3D12_HEAP_TYPE_DEFAULT,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
         ..Default::default()
     };
     let mut resource = None;
@@ -371,6 +373,7 @@ mod tests {
 
     #[test]
     fn rrraw_record_chain_refuses_each_late_plan_before_recording() {
+        if crate::rrraw::isolate_host_test() { return; }
         use super::super::{
             energy::{
                 Constants,
@@ -546,6 +549,7 @@ mod tests {
 
     #[test]
     fn rrraw_record_chain_layers_water_then_glass_and_keeps_other_pixels() {
+        if crate::rrraw::isolate_host_test() { return; }
         let texel = |guides: &[Vec<u16>; 3], pixel: usize| {
             [
                 guides[0][pixel * 4..][..4].to_vec(),

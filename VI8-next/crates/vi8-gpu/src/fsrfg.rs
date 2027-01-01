@@ -90,6 +90,15 @@ struct Configure {
     frame: u64,
 }
 
+/// `ffxConfigureDescFrameGenerationRegisterDistortionFieldResource`.
+#[repr(C)]
+struct RegisterDistortion {
+    header: Header,
+    resource: Resource,
+}
+
+const REGISTER_DISTORTION: u64 = 0x0002_0008;
+
 /// `ffxDispatchDescFrameGenerationPrepareV2`.
 #[repr(C)]
 struct Prepare {
@@ -256,6 +265,7 @@ fn dims(texture: &ID3D12Resource) -> [u32; 2] {
 
 /// A frame generation context of the runtime's.
 pub(crate) struct Context {
+    library: ffx::Library,
     handle: ffx::Context,
     /// The pictures' size and the largest inputs it was made for.
     size: [u32; 2],
@@ -266,6 +276,8 @@ pub(crate) struct Context {
     pub(crate) provider: String,
     /// The card memory it took, in bytes (0: not said).
     pub(crate) memory: u64,
+    /// Its passes that are ours ([`crate::fgcar`]).
+    pub(crate) patched: crate::fgcar::swap::Passes,
 }
 
 // SAFETY: the runtime's handle, used under [`crate::dlssfg`]'s lock.
@@ -275,7 +287,7 @@ unsafe impl Sync for Context {}
 
 impl Drop for Context {
     fn drop(&mut self) {
-        let Some(api) = ffx::api() else { return };
+        let Some(api) = ffx::api_for(self.library) else { return };
         // Every list of ours that named the context has run (as for NGX's
         // feature, `crate::dlssfg`). The SDK's shutdown configures the
         // context off first to flush its replacement swap chain's work,
@@ -317,19 +329,24 @@ pub(crate) struct Frame<'a> {
     pub up: [f32; 3],
     pub right: [f32; 3],
     pub forward: [f32; 3],
+    /// The colour without the interface (`crate::hudless`), read by the runtime.
+    pub hudless: Option<&'a ID3D12Resource>,
+    /// The car's marks ([`crate::fgcar`]), in a non-pixel shader read state.
+    pub distortion: Option<&'a ID3D12Resource>,
 }
 
 impl Context {
+    pub(crate) fn library(&self) -> ffx::Library {
+        self.library
+    }
     /// A context for pictures of `size` and `format`, from inputs of
     /// `render` at most, with creation `flags` ([`flags`]).
-    pub(crate) fn make(size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
-        let api = ffx::api().ok_or("no FidelityFX runtime")?;
-        if ffx::device_removed() {
-            return Err("the host device is removed".to_owned());
+    pub(crate) fn make(library: ffx::Library, size: [u32; 2], format: DXGI_FORMAT, render: [u32; 2], flags: u32) -> Result<Context, String> {
+        let surface = ffx::surface_format(format);
+        if let Some(why) = unfit_context(size, render, surface) {
+            return Err(why);
         }
-        if let Some(why) = unfit_context(size, render, ffx::surface_format(format)) {
-            return Err(format!("the context is not asked for: {why}"));
-        }
+        let api = ffx::api_for(library).ok_or("no FidelityFX runtime")?;
         let mut backend = ffx::backend().ok_or("no host device")?;
         let mut version =
             CreateVersion { header: Header { kind: ffx::CREATE_FRAMEGENERATION_VERSION, next: &mut backend.header }, version: HEADERS_VERSION };
@@ -338,47 +355,55 @@ impl Context {
             flags,
             display: size,
             max_render: render,
-            format: ffx::surface_format(format),
+            format: surface,
         };
         let mut handle: ffx::Context = std::ptr::null_mut();
         // SAFETY: a chain of descriptions that live until the call returns;
         // no allocation callbacks.
-        let result = unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+        let mut create = || unsafe { (api.create)(&mut handle, &mut desc.header, std::ptr::null()) };
+        let wanted = crate::fgcar::wanted();
+        let host = crate::host::host().filter(|_| library == ffx::Library::Amd && wanted.any());
+        let (result, swapped) = match host {
+            Some(host) => crate::fgcar::swap::creating(&host.device, flags & DEPTH_INVERTED != 0, wanted, create),
+            None => (create(), Default::default()),
+        };
         if result != OK || handle.is_null() {
             return Err(format!("the context could not be made (FidelityFX {result})"));
         }
-        let provider = ffx::provider(&mut handle).unwrap_or_else(|| "?".to_owned());
+        let provider = ffx::provider_for(library, &mut handle).unwrap_or_else(|| library.name().to_owned());
         let mut usage = MemoryUsage::default();
         let mut query = MemoryQuery { header: Header::new(ffx::QUERY_FRAMEGENERATION_GPU_MEMORY_USAGE), usage: &mut usage };
         // SAFETY: a context the runtime made; it writes the usage.
         let memory = if unsafe { (api.query)(&mut handle, &mut query.header) } == OK { usage.total } else { 0 };
-        Ok(Context { handle, size, max_render: render, next: AtomicU64::new(0), provider, memory })
+        if host.is_some() {
+            let shadow = crate::fgcar::shadow_on();
+            if swapped.interpolation && (swapped.disocclusion || !wanted.car) {
+                tracing::info!(provider, ?wanted, shadow, "FSR frame generation fixes: AMD's passes swapped for ours");
+            } else {
+                tracing::warn!(provider, ?wanted, ?swapped, "FSR frame generation fixes: AMD's passes not found; off");
+            }
+        }
+        Ok(Context { library, size, max_render: render, handle, next: AtomicU64::new(0), provider, memory, patched: swapped })
     }
 
     /// Records the generation of the frame before `f`'s picture on `list`;
     /// Err: the call that failed and its code.
     pub(crate) fn generate(&self, list: &ID3D12GraphicsCommandList, f: &Frame) -> Result<(), String> {
-        let api = ffx::api().ok_or("no FidelityFX runtime")?;
-        if ffx::device_removed() {
-            return Err("the host device is removed".to_owned());
+        if let Some(why) = unfit_frame(
+            self.size, self.max_render, f.size, f.render,
+            dims(f.depth), dims(f.vectors), dims(f.picture), dims(f.output),
+        ) {
+            return Err(why);
         }
-        let unfit = unfit_frame(
-            self.size,
-            self.max_render,
-            f.size,
-            f.render,
-            dims(f.depth),
-            dims(f.vectors),
-            dims(f.picture),
-            dims(f.output),
-        );
-        if let Some(why) = unfit {
-            return Err(format!("the frame is not given to the context: {why}"));
-        }
+        let api = ffx::api_for(self.library).ok_or("no FidelityFX runtime")?;
         let frame = self.next.fetch_add(1, Relaxed);
         let rect = [0, 0, f.size[0] as i32, f.size[1] as i32];
         let mut handle = self.handle;
-        let configure = Configure {
+        let mut distortion = f.distortion.map(|field| RegisterDistortion {
+            header: Header::new(REGISTER_DISTORTION),
+            resource: ffx::resource(field, ffx::STATE_COMPUTE_READ),
+        });
+        let mut configure = Configure {
             header: Header::new(ffx::CONFIGURE_FRAMEGENERATION),
             swap_chain: f.swap_chain,
             present_callback: std::ptr::null(),
@@ -387,20 +412,23 @@ impl Context {
             generation_callback_context: std::ptr::null_mut(),
             enabled: true,
             allow_async: false,
-            hudless: Resource::NONE,
+            hudless: f.hudless.map_or(Resource::NONE, |t| ffx::resource(t, ffx::STATE_COMPUTE_READ)),
             flags: NO_SWAP_CHAIN,
             only_generated: false,
             rect,
             frame,
         };
-        // SAFETY: a context the runtime made and a description that lives
-        // until the call returns.
+        if let Some(d) = &mut distortion {
+            configure.header.next = &mut d.header;
+        }
+        // SAFETY: a context the runtime made and a chain of descriptions that
+        // live until the call returns.
         let result = unsafe { (api.configure)(&mut handle, &configure.header) };
         if result != OK {
             return Err(format!("configuring returned FidelityFX {result}"));
         }
         let prepare = Prepare {
-            header: Header::new(ffx::DISPATCH_FRAMEGENERATION_PREPARE_V2),
+            header: Header::new(if self.library == ffx::Library::Ditto { ffx::DISPATCH_FRAMEGENERATION_PREPARE } else { ffx::DISPATCH_FRAMEGENERATION_PREPARE_V2 }),
             frame,
             flags: NO_SWAP_CHAIN,
             list: list.as_raw(),
@@ -464,6 +492,16 @@ mod tests {
         assert!(unfit_context([2560, 1440], [1712, 0], 10).is_some());
         assert!(unfit_context([1712, 960], [2560, 1440], 10).is_some());
         assert!(unfit_context([2560, 1440], [1712, 960], 0).is_some());
+    }
+
+    #[test]
+    fn invalid_context_is_refused_before_opening_the_sdk() {
+        let result = super::Context::make(
+            crate::ffx::Library::Amd, [0, 720],
+            windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8B8A8_UNORM,
+            [640, 360], 0,
+        );
+        assert!(result.err().is_some_and(|why| why.contains("a size of nothing")));
     }
 
     #[test]

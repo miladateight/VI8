@@ -64,6 +64,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_QUEUE_COALESCE",
     "LARP_CACHE_GC",
     "LARP_CACHE_GC_GRACE_DAYS",
+    "LARP_AMD_RT_REBUILD",
+    "LARP_LAZY_COMPUTE",
+    "LARP_COPY_SLAB",
+    "LARP_LIST_UPLOAD_POOL",
     // The view-age switch (`texevents`): whether a streamed texture's view
     // is made ahead and its slot held, or the young ones only counted. It
     // is read at record time and reaches no pipeline's description, so an
@@ -94,6 +98,9 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_GEOMETRY_FULLEST_FIRST",
     "LARP_FED_DIRECT",
     "LARP_RT_TRANSIENT_POOL",
+    // Sparse buffers vs whole committed buffers only changes resource
+    // creation, never a pipeline description.
+    "LARP_SPARSE_BUFFERS",
     "LARP_RT_COMPACT_SEGREGATE",
     "LARP_GUARD_RT_DISPATCH",
     "LARP_RT_FULL_TLAS",
@@ -202,6 +209,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_DEFER_CLOSE",
     "VODKA_BATCH_DETILE",
     "LARP_SYNC_LOG",
+    "LARP_LOCAL_SHADOW_ISOLATION",
     "LARP_NV_COMPILER_PRIO",
     "LARP_THROTTLE_NV_COMPILER",
     "LARP_LAZY_PIPELINES",
@@ -224,6 +232,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_KEEP_GRAPHICS_PIPELINES",
     "LARP_DRIVER_CACHE_TRIM", "LARP_DRIVER_CACHE_WARM", "LARP_KEEP_MIN_FREE_MB",
     "LARP_TILES_AFTER_COPIES", "LARP_COMPILER_GUARD",
+    "LARP_GUARD_RT_DISPATCH",
     // Resource placement and which thread records the same command lists.
     "LARP_PLACE_MOVE", "LARP_COPY_ADMIT_RESERVE_MB", "LARP_COPY_SLAB_BUDGET", "LARP_COPY_SLAB_BINS", "LARP_COPY_SLAB_REUSE",
     "LARP_BIND_SPARE_TRIM", "LARP_IDLE_INDIRECT_CAP_MB",
@@ -236,6 +245,7 @@ const RUNTIME_ONLY: &[&str] = &[
     // How many host lists take the same title recordings, in the same order.
     "LARP_CARRIERS", "LARP_CARRIER_SMALL_WORDS", "LARP_CARRIER_MAX_WORDS", "LARP_CARRIER_MAX_SEGMENTS",
     "LARP_CARRIER_RUN_WORDS",
+    "LARP_COMPUTE_RUN",
     "LARP_KEEP_DRAWN_PIPELINES",
     "LARP_KEEP_WORLD_LOAD",
     "LARP_KEPT_MIPS_MB",
@@ -245,6 +255,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_PIPELINE_WAIT_MS",
     "LARP_PIPELINE_HOLD_PRIORITY",
     "LARP_PIPELINE_BLOBS_MEMORY_MB",
+    "LARP_AMD_STUB_AUTO_REFRESH",
     "LARP_WORKER_STACK_MB",
     "LARP_LOG",
     "LARP_LOG_FILE",
@@ -286,6 +297,14 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SWAPCHAIN_BUFFERS",
     "LARP_NO_TEARING",
     "LARP_PERF_OVERLAY",
+    "LARP_OVERLAY_THEME",
+    "LARP_DLSS_PRESET",
+    "LARP_XESS_FG",
+    // Input and prompts. Keep these exact so an unrelated new switch
+    // still participates in the identity by default.
+
+    "LARP_NO_TEARING",
+    "LARP_PERF_OVERLAY",
     "LARP_PANEL_SCALE",
     "LARP_PANEL_POSITION",
     "LARP_MENU_SCALE",
@@ -322,6 +341,46 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_HIDE_PAD_CURSOR",
     "LARP_MOUSE_RAW_BATCH",
     "LARP_MOUSE_RAW_THREAD",
+    "LARP_KEPT_BY_HEAP",
+    "LARP_MESH_INDIRECT_SPLIT",
+    "LARP_MESH_WIDE",
+    "LARP_MESH_HALF_CHUNKS",
+    "LARP_BENCH_CSV",
+    "LARP_BENCH_CPU",
+    "LARP_DESC_STATS",
+    "LARP_CARD_MESH_PIPELINES",
+    "LARP_MESH_SCOPED_BARRIERS",
+    "LARP_LEGACY_BARRIER_BATCH",
+    "LARP_LEGACY_UAV_SCOPED",
+    "LARP_LEGACY_PROVED_COPY_ORDER",
+    "LARP_MESH_ROOT_DELTA",
+    "LARP_INPUT_SCRIPT",
+    "LARP_PROMPTS",
+    "LARP_MNK_BINDINGS",
+    "LARP_DS_TRIGGERS",
+    "LARP_DS_TRIGGER_STRENGTH",
+    "LARP_DS_TRIGGER_RUMBLE",
+    "LARP_DS_HAPTICS",
+    "LARP_DS_LIGHTBAR",
+    "LARP_DS_TOUCHPAD",
+    "LARP_DS_SDL",
+    // Store entitlements, the DirectStorage cap and queue/thread layout.
+    "LARP_OWNED",
+    "LARP_DSTORAGE_CACHE_GB",
+    "LARP_ALIAS_LET_GO",
+    "LARP_SUBRENDER_WORKERS",
+    "LARP_ASYNC_COMPUTE",
+    "LARP_HEAP_DIRECT",
+    "LARP_OBJECT_DIRECT",
+    "LARP_BARRIER_MERGE",
+    "LARP_SHED_DXIL",
+    "LARP_COMPACT_TEXTURES",
+    "LARP_GPU_DETILE",
+    "LARP_DLSS_KEEP_SR",
+    "LARP_MMCSS_RELAY",
+    "LARP_ALIAS_TILED",
+    "LARP_LATEWARP_PATH",
+
     "LARP_INPUT_SCRIPT",
     "LARP_CONTROLS",
     "LARP_PROMPTS",
@@ -576,7 +635,7 @@ pub(crate) fn load() {
         return;
     }
     let Some(dir) = super::blobs::entries_dir() else {
-        tracing::debug!("pipeline warm manifest: off, the pipelines' blobs are not kept on disk");
+        tracing::info!("pipeline warm manifest: off, the pipelines' blobs are not kept on disk");
         return;
     };
     let began = std::time::Instant::now();
@@ -999,7 +1058,10 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
     };
     // Key the same active shadow variant as the pipeline workers. Without a
     // selected adapter there is no reliable replacement identity to reuse.
-    crate::host::host()?;
+    if crate::host::host().is_none() {
+        tracing::warn!("pipeline warm manifest: off, no selected host adapter");
+        return None;
+    }
     let parts = Parts {
         dir: dir.as_os_str().as_encoded_bytes().to_vec(),
         exe,
@@ -1020,7 +1082,7 @@ fn identity_now(dir: &Path) -> Option<[u8; IDENTITY]> {
 
 /// The settings a translation runs with, matching `crate::shader_cache::build`.
 fn translation_settings() -> [u8; 32] {
-    crate::shader_cache::translation_settings()
+    crate::shader_cache::compiler_translation_key()
 }
 
 #[cfg(test)]
@@ -1275,6 +1337,9 @@ mod tests {
         assert_ne!(with_bits(0), with_bits(1));
         assert_ne!(with_bits(1), with_bits(0b111));
         assert_eq!(with_bits(0b101), with_bits(0b101));
+        let mut wave = settings.clone();
+        wave.max_wave ^= 32;
+        assert_ne!(translation_settings_for(&settings), translation_settings_for(&wave));
     }
 
     #[test]
@@ -1325,7 +1390,7 @@ mod tests {
             "LARP_UPLOAD_ARENA_SHARED", "LARP_UPLOAD_ARENA_AHEAD", "LARP_HEAP_GROW_ONE", "LARP_UPLOAD_HEAP_RETAIN",
             "LARP_ASYNC_RESIDENT", "LARP_MIPS_READ_POOL", "LARP_TEXTURE_ALLOC_INFO_CACHE", "LARP_TEXHEAP_FAST_SEARCH",
             "LARP_GEOMETRY_CHUNK_MB", "LARP_GEOMETRY_FULLEST_FIRST",
-            "LARP_FED_DIRECT", "LARP_RT_TRANSIENT_POOL",
+            "LARP_FED_DIRECT", "LARP_SPARSE_BUFFERS", "LARP_RT_TRANSIENT_POOL",
             "LARP_RT_COMPACT_SEGREGATE", "LARP_RT_SCOPED_BARRIERS", "LARP_GUARD_RT_DISPATCH",
             "LARP_RT_PREBUILD_MEMO", "LARP_RT_SERIAL_BUILDS", "LARP_RT_BUILD_LOG", "LARP_INDIRECT_ADAPTIVE_SPLIT", "LARP_CLAMP_HOIST",
             "LARP_TEXTURE_ASYNC_UPLOAD", "LARP_CARD_PRELUDE", "LARP_BIND_UNIFIED",
@@ -1374,7 +1439,7 @@ mod tests {
         };
         for key in [
             "LARP_LOADED_DETILE", "LARP_SDL", "LARP_HDR_PAPER_WHITE", "LARP_HDR_MAX_NITS", "LARP_HDR_REFRESH",
-            "LARP_NO_TEARING", "LARP_NO_LETTERBOX", "LARP_PERF_OVERLAY", "LARP_PANEL_SCALE", "LARP_PANEL_KEY", "LARP_COLOR_FILTER", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET", "LARP_RR_PRESET",
+            "LARP_DESC_STATS", "LARP_NO_TEARING", "LARP_NO_LETTERBOX", "LARP_PERF_OVERLAY", "LARP_PANEL_SCALE", "LARP_PANEL_KEY", "LARP_COLOR_FILTER", "LARP_OVERLAY_THEME", "LARP_DLSS_PRESET", "LARP_RR_PRESET",
             "LARP_FG_SPIN_US", "LARP_XESS_FG", "Larp_Input_Script", "LARP_PROMPTS", "LARP_MNK_BINDINGS", "LARP_DS_TRIGGERS",
             "LARP_DS_TRIGGER_STRENGTH", "LARP_DS_TRIGGER_RUMBLE", "LARP_DS_HAPTICS", "LARP_DS_LIGHTBAR",
             "LARP_DS_TOUCHPAD", "LARP_DS_SDL", "LARP_OWNED", "LARP_DSTORAGE_CACHE_GB", "LARP_DSTORAGE_PRIORITY",
@@ -1398,6 +1463,7 @@ mod tests {
             "LARP_PLACED_DROP_EVICT",
             "LARP_RR_MENU_PLAIN",
             "LARP_RESIDENCY_ALIAS_POOL", "LARP_RESIDENCY_IDLE_LOW",
+            "LARP_COMPUTE_RUN",
             "LARP_POOL_PACK", "LARP_UHD_PACK", "LARP_SWAP_BUFFERS", "LARP_BUFFER_SEQ_ISOLATE", "LARP_PLACED_UNMAP_EVICT",
             "LARP_THIN_STREAM_YIELD", "LARP_THIN_THREADS", "LARP_THIN_EARLY_PRIORITY", "LARP_THIN_LARGEST_FIRST", "LARP_THIN_TRACE_MS",
             "LARP_DRIVER_CACHE_TRIM", "LARP_DRIVER_CACHE_WARM", "LARP_KEEP_MIN_FREE_MB", "LARP_INFLATE_CACHE_MB", "LARP_INFLATE_STATS", "LARP_ARENA_KEEP",
@@ -1451,7 +1517,7 @@ mod tests {
             "LARP_MIXER_CADENCE_UNKNOWN", "LARP_PIPELINE_RECOVERY_UNKNOWN",
             "LARP_UW_MAP_UNKNOWN", "LARP_FG_SPIN_US_EXTRA", "LARP_FRAME_RATE_UNKNOWN", "LARP_FRAME_PACING_UNKNOWN", "LARP_PRESENT_GATE_UNKNOWN", "LARP_MEM_LOG_UNKNOWN",
             "LARP_SEND_AS_PREPARED_UNKNOWN",
-            "LARP_MFG_UNLOCKER", "LARP_RT", "LARP_AMD_GLASS_PREPASS", "VKD3D_CONFIG",
+            "LARP_MFG_UNLOCKER", "LARP_RT", "LARP_AMD_GLASS_PREPASS", "LARP_NVIDIA_MATERIAL_FLICKER", "VKD3D_CONFIG",
         ] {
             assert!(with(key).is_none(), "{key} must stay in the identity");
         }
@@ -1506,6 +1572,8 @@ mod tests {
                 }
             }
         }
+        assert!(!affects_blobs(OsStr::new("LARP_LOCAL_SHADOW_ISOLATION")));
+        assert!(affects_blobs(OsStr::new("LARP_NVIDIA_MATERIAL_FLICKER")));
         assert!(affects_blobs(OsStr::new("LARP_MFG_UNLOCKER")));
     }
 
@@ -1522,6 +1590,7 @@ mod tests {
             "LARP_THIN_TAIL_BOOST",
             "LARP_THIN_PRIORITY_HOLD", "LARP_THIN_SPIN_US", "LARP_THIN_BACKGROUND_MAX",
             "LARP_THIN_BACKGROUND_PHASE", "LARP_THIN_EARLY_LARGE", "LARP_SUBMIT_AHEAD_TRANSLATE",
+            "LARP_LEGACY_BARRIER_BATCH", "LARP_LEGACY_UAV_SCOPED", "LARP_AMD_STUB_AUTO_REFRESH", "LARP_LEGACY_PROVED_COPY_ORDER",
         ] {
             assert!(RUNTIME_ONLY.contains(&key));
             assert!(!affects_blobs(OsStr::new(key)));

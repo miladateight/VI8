@@ -14,10 +14,12 @@ pub enum Backend {
     Dlss,
     Fsr,
     Xess,
+    Mvfg,
+    Ditto,
 }
 
 impl Backend {
-    pub const ALL: [Backend; 3] = [Backend::Dlss, Backend::Fsr, Backend::Xess];
+    pub const ALL: [Backend; 5] = [Backend::Dlss, Backend::Fsr, Backend::Xess, Backend::Mvfg, Backend::Ditto];
 
     /// From the setting's number (`frame_generator`).
     pub fn from_setting(value: f64) -> Option<Backend> {
@@ -33,6 +35,8 @@ impl Backend {
             Backend::Dlss => "DLSS",
             Backend::Fsr => "FSR",
             Backend::Xess => "XeSS",
+            Backend::Mvfg => "MVFG",
+            Backend::Ditto => "DittoSR",
         }
     }
 }
@@ -128,7 +132,7 @@ pub enum DlssStack {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Live {
     /// By [`Backend`].
-    pub generators: [Result<Cap, Blocked>; 3],
+    pub generators: [Result<Cap, Blocked>; 5],
     /// What Auto generates with now.
     pub auto: Option<Backend>,
     pub dlss_stack: DlssStack,
@@ -142,7 +146,7 @@ pub struct Live {
 impl Default for Live {
     fn default() -> Self {
         Live {
-            generators: [Err(Blocked::NoUpscaler); 3],
+            generators: [Err(Blocked::NoUpscaler); 5],
             auto: None,
             dlss_stack: DlssStack::Native,
             running: None,
@@ -192,7 +196,7 @@ fn assess(dlss: Result<(u32, bool), Blocked>, fsr: Result<u32, Blocked>, xess: X
         Xess::Idle { installed: true } => Err(Blocked::Startup),
         Xess::Idle { installed: false } => Err(Blocked::NotInstalled),
     };
-    let generators = [dlss, fsr, xess];
+    let generators = [dlss, fsr, xess, Err(Blocked::NoUpscaler), Err(Blocked::NoUpscaler)];
     // The order of `default_generator`, after XeSS when it presents.
     let auto = [Backend::Xess, Backend::Dlss, Backend::Fsr].into_iter().find(|&b| generators[b as usize].is_ok());
     Live { generators, auto, ..Live::default() }
@@ -252,7 +256,7 @@ pub fn live() -> Live {
         Xess::Idle { installed: crate::xefg::installed() }
     };
     let known = DLSS_MOST_SETTLED.load(Relaxed) || streamline::stepped_down_max().is_some();
-    Live {
+    let mut result = Live {
         dlss_stack: if streamline::mfg_unlocker_resident() {
             DlssStack::Unlocker
         } else if streamline::dlss_fg_unlocker_active() {
@@ -263,7 +267,20 @@ pub fn live() -> Live {
         running: OBSERVED.get(),
         upscaling: crate::dlss::on(),
         ..assess(offered(Generator::Dlss).map(|most| (most, known)), offered(Generator::Fsr), xess)
+    };
+    for (backend, generator) in [(Backend::Mvfg, Generator::Mvfg), (Backend::Ditto, Generator::Ditto)] {
+        let cap = offered(generator).map(|most| Cap { most: most + 1, known: true });
+        result.generators[backend as usize] = if matches!(xess, Xess::Presents(_)) && cap.is_ok() {
+            Err(Blocked::XessChosen)
+        } else if generator == Generator::Ditto && OFFERED[generator.index()].get().is_none()
+            && super::CAMERA_SOURCE.get().is_some() && !matches!(xess, Xess::Presents(_))
+        {
+            Err(Blocked::Unsupported("Select DittoSR and enable frame generation to check the configured DittoSR runtime."))
+        } else {
+            cap
+        };
     }
+    result
 }
 
 #[cfg(test)]
@@ -387,7 +404,7 @@ mod tests {
 
     #[test]
     fn the_settings_numbers_name_the_same_generators() {
-        for (value, backend) in [(1.0, Backend::Dlss), (2.0, Backend::Fsr), (3.0, Backend::Xess)] {
+        for (value, backend) in [(1.0, Backend::Dlss), (2.0, Backend::Fsr), (3.0, Backend::Xess), (4.0, Backend::Mvfg), (5.0, Backend::Ditto)] {
             assert_eq!(Backend::from_setting(value), Some(backend));
             assert_eq!(backend.setting(), value);
         }

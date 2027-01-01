@@ -1230,9 +1230,19 @@ mod tests {
         }
     }
 
+    // Windows CI can expose TEMP through an 8.3 alias (RUNNER~1). The
+    // production path validation deliberately rejects alternate component
+    // spellings. Use the actual directory spelling in fixtures so we reach
+    // the signature/hash and pinning checks they intend to exercise.
+    fn local_fixture_root(label: &str) -> PathBuf {
+        std::fs::canonicalize(std::env::temp_dir())
+            .unwrap()
+            .join(format!("larp-nr-{label}-{}", std::process::id()))
+    }
+
     #[test]
     fn invalid_signed_model_stops_discovery_even_with_a_silent_driver() {
-        let root = std::env::temp_dir().join(format!("larp-nr-invalid-{}", std::process::id()));
+        let root = local_fixture_root("invalid");
         std::fs::create_dir(&root).unwrap();
         let dll = root.join(RUNTIME);
         std::fs::write(&dll, b"not a signed model").unwrap();
@@ -1287,7 +1297,7 @@ mod tests {
 
     #[test]
     fn missing_or_tampered_compatibility_gives_f10_guidance() {
-        let root = std::env::temp_dir().join(format!("larp-nr-compat-{}", std::process::id()));
+        let root = local_fixture_root("compat");
         let compat = root.join("dlss-nr-compat");
         std::fs::create_dir_all(&compat).unwrap();
         assert!(matches!(compatibility(&root), Err(MISSING)));
@@ -1357,7 +1367,7 @@ mod tests {
 
     #[test]
     fn pinned_directory_allows_bindings_replacement_but_keeps_the_model_read_only() {
-        let root = std::env::temp_dir().join(format!("larp-nr-bindings-{}", std::process::id()));
+        let root = local_fixture_root("bindings");
         std::fs::create_dir(&root).unwrap();
         let model = root.join(RUNTIME);
         let bindings = root.join("bindings.ini");
@@ -1386,7 +1396,7 @@ mod tests {
 
     #[test]
     fn ordinary_local_model_is_pinned_and_still_requires_a_signature() {
-        let root = std::env::temp_dir().join(format!("larp-nr-path-{}", std::process::id()));
+        let root = local_fixture_root("path");
         std::fs::create_dir(&root).unwrap();
         let path = root.join(RUNTIME);
         std::fs::write(&path, b"unsigned model").unwrap();

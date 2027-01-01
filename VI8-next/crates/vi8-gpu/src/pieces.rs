@@ -2074,19 +2074,55 @@ const READERS: [&str; 6] = ["fills", "constant views", "rectangles", "vertex hea
 /// where a program was declared to write the piece: its bytes on the card
 /// are not the system copy's), else `at`.
 pub(crate) fn readable(at: u64, len: u64, reader: Reader) -> u64 {
+    readable_piece(at, len, reader).0
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct PieceRead {
+    base: u64,
+    id: u64,
+}
+
+impl PieceRead {
+    pub(crate) fn with_source<T>(self, from: usize, len: usize, copy: impl FnOnce() -> Option<T>) -> Option<T> {
+        let guard = state();
+        let p = guard.as_ref()?.pieces.get(&self.base)?;
+        if !piece_read_valid(self.id, p.id, p.system, p.used, from, len) {
+            return None;
+        }
+        let value = copy();
+        drop(guard);
+        value
+    }
+}
+
+fn piece_read_valid(recorded: u64, current: u64, system: usize, used: usize, from: usize, len: usize) -> bool {
+    recorded == current && from.checked_sub(system).and_then(|offset| offset.checked_add(len)).is_some_and(|end| end <= used)
+}
+
+#[test]
+fn recorded_piece_rejects_reuse_and_padding() {
+    assert!(piece_read_valid(4, 4, 100, 64, 116, 48));
+    assert!(!piece_read_valid(4, 5, 100, 64, 116, 48));
+    assert!(!piece_read_valid(4, 4, 100, 64, 116, 49));
+    assert!(!piece_read_valid(4, 4, 100, 64, 99, 1));
+    assert!(!piece_read_valid(4, 4, 100, 64, 101, usize::MAX));
+}
+
+pub(crate) fn readable_piece(at: u64, len: u64, reader: Reader) -> (u64, Option<PieceRead>) {
     if !holds(at, len) {
-        return at;
+        return (at, None);
     }
     let g = state();
     let Some((a, p)) = g.as_ref().and_then(|s| s.at(at)) else {
         add(READ_NO_PIECE, 1);
-        return at;
+        return (at, None);
     };
     add(READS + reader as usize, 1);
     if p.written {
         add(READS_WRITTEN + reader as usize, 1);
     }
-    p.system as u64 + (at - a)
+    (p.system as u64 + (at - a), Some(PieceRead { base: *a, id: p.id }))
 }
 
 /// [`readable`] for a piece no program was declared to write: None for

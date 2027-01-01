@@ -113,6 +113,10 @@ pub use by_hash::{RR_RAW, RrRaw, rr_raw};
 // rr-raw:end
 pub mod sites;
 mod container;
+mod bary_gs;
+pub use bary_gs::{barycentric_gs, mesh_position_guard_gs, reads_emulated_barycentrics};
+pub use lower::host_fixed_wave_supported;
+pub use lower::{barycentrics_emulated, set_emulate_barycentrics};
 mod counted;
 mod f16native;
 #[cfg(feature = "host")]
@@ -126,6 +130,8 @@ pub use key::{
 mod lower;
 mod made;
 mod meshexact;
+pub(crate) mod mesh_emu;
+pub use mesh_emu::{INDIRECT_SLOT_MAP_FLAG, MeshEmu, MeshOutput, mesh_position_guard_enabled, unpack_vertex_shader, unpack_vertex_shader_indexed};
 mod own_bits;
 mod postfx;
 pub use postfx::{Strips, postfx_strips_for, with_postfx_strips};
@@ -142,6 +148,7 @@ use crate::{ShaderError, io, ir, resource, structure};
 
 pub use sampler::StaticSampler;
 pub use lower::{
+    host_wave64_only, ps_keep_waterfall_enabled, set_ps_keep_waterfall_default, set_host_wave_range,
     host_float_bits, host_max_wave, host_uses_wave32, set_host_max_wave, host_nvidia,
     set_host_nvidia, promote_bindings_enabled, root_budget_guard, with_promote_cbvs_disabled,
 };
@@ -150,7 +157,7 @@ pub use lower::{host_is_rdna2, set_host_rdna2};
 pub use rect::rect_list_gs;
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES,
-    PROMOTED_CBV_BASE, PROMOTED_SRV_BASE, PROMOTED_TABLE_SRV_SPACE, ROOT_CBV_SPACE,
+    MESH_EMU_SPACE, PROMOTED_CBV_BASE, PROMOTED_SRV_BASE, PROMOTED_TABLE_SRV_SPACE, ROOT_CBV_SPACE,
     SAMPLER_SPACE, SHIFT_PACK_SHIFT, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS,
     SLOT_STRIDES, SLOT_STRIDES_COUNT, SLOT_STRIDE_CBV, SLOT_TABLES, TABLE_SLOT_MASK,
     USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_PROMOTED_SRV_SHIFTS,
@@ -171,6 +178,109 @@ pub use shader::{MESH_REPORT_BUCKETS, MESH_REPORT_DWORDS, mesh_report_cell, mesh
 
 /// The loop limit without an override: 2^20.
 pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
+
+static MESH_EMULATION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static NO_BARYCENTRICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether console mesh shaders (`HwStage::Ms`) are translated as compute +
+/// unpack vertex shader pairs instead of native `ms_6_6`.
+pub fn set_mesh_emulation(on: bool) {
+    if MESH_EMULATION.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        key::settings_changed();
+    }
+}
+
+fn on_wine() -> bool {
+    static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WINE.get_or_init(|| {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+            // SAFETY: plain lookups in ntdll, always loaded.
+            unsafe {
+                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
+                !ntdll.is_null() && GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()).is_some()
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    })
+}
+
+/// A translator switch that is on by default on Windows and off under Wine (vkd3d-proton):
+/// `1` turns it on, `0` off, anything else (or unset) leaves the default.
+fn windows_switch(name: &str) -> bool {
+    match std::env::var(name).ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => !on_wine(),
+    }
+}
+
+/// `LARP_LOOP_EXIT`: a loop whose back edge is a block of its own (a latch reached from one
+/// branch whose other side leaves the loop) meets its iteration limit ([`loop_limit`]) in that
+/// branch and leaves through the loop's own exit, as a loop whose branch goes straight back
+/// already does, instead of returning from the program at the latch. That return inside each
+/// loop made AMD's compiler keep the values of the whole program live through its loops
+/// (CS_Gather_Classified_19: 256 VGPRs and spills, 144 without). A lane stopped by the limit
+/// then goes on after the loop (a pixel lane is no longer discarded there). On by default on
+/// Windows (measured on an RX 7900 XT), off under Wine (never measured under vkd3d-proton);
+/// `0` / `1` say otherwise. Part of the translation: the shader cache keys on it
+/// ([`crate::SWITCHES`], and its value as this host takes it). Ported from cool_fox 6becc5fc2.
+pub fn loop_exit() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| windows_switch("LARP_LOOP_EXIT"))
+}
+
+/// `LARP_JOIN_EDGES`: empty edge blocks are left out of the module
+/// ([`bitcode::Module::skip_empty_edges`]), so that a loop whose exits all lead to one join
+/// has one exit block, as DXC's code has, not one empty block per exit, which the AMD
+/// compiler joined behind per-lane flags (CS 8cb27ccf 144 -> 72 VGPRs, 57724872 96 -> 45).
+/// Exact: no instruction moves. On by default on Windows (measured on an RX 7900 XT), off
+/// under Wine (never measured under vkd3d-proton); `0` / `1` say otherwise. Part of the
+/// translation: the shader cache keys on it ([`crate::SWITCHES`], and its value as this host
+/// takes it). Ported from cool_fox 1e316adbe.
+pub fn join_edges() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| windows_switch("LARP_JOIN_EDGES"))
+}
+
+/// See [`set_mesh_emulation`].
+pub fn mesh_emulation() -> bool {
+    lower::mesh_fast_translation() || global_mesh_emulation()
+}
+
+/// Cache/policy identity for the adapter, excluding thread-local mesh translation scopes.
+pub fn global_mesh_emulation() -> bool {
+    if MESH_EMULATION.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        std::env::var_os("LARP_MESH_EMULATION").is_some_and(|v| v != "0" && !v.is_empty())
+    })
+}
+
+/// Whether to avoid emitting DXIL `SV_Barycentrics` / `attributeAtVertex`
+/// (the host GPU has no barycentrics support).
+pub fn set_no_barycentrics(on: bool) {
+    if NO_BARYCENTRICS.swap(on, std::sync::atomic::Ordering::Relaxed) != on {
+        key::settings_changed();
+    }
+}
+
+/// See [`set_no_barycentrics`].
+pub fn no_barycentrics() -> bool {
+    if NO_BARYCENTRICS.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    static ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENV.get_or_init(|| {
+        std::env::var_os("LARP_NO_BARYCENTRICS").is_some_and(|v| v != "0" && !v.is_empty())
+    })
+}
 
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
@@ -290,6 +400,28 @@ pub fn shader_opt() -> u32 {
     } else {
         passes.radeon
     }
+}
+
+pub fn shore_mul_enabled() -> bool {
+    static ASKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| shore_mul_requested(
+        std::env::var("LARP_SHORE_MUL").ok().as_deref(),
+        std::env::var_os("LARP_SHADER_OPT").is_some(),
+        std::env::var_os("LARP_AMD_FAST_FP").is_some(),
+    )) && host_is_amd() && shader_opt() & FAST_MUL_LEGACY == 0
+}
+
+fn shore_mul_requested(asked: Option<&str>, explicit_mask: bool, explicit_fast: bool) -> bool {
+    lighting_override(asked).unwrap_or(true) && !explicit_mask && !explicit_fast
+}
+
+#[test]
+fn shore_mul_defaults_on_and_respects_explicit_global_settings() {
+    assert!(shore_mul_requested(None, false, false));
+    assert!(!shore_mul_requested(Some("0"), false, false));
+    assert!(shore_mul_requested(Some("1"), false, false));
+    assert!(!shore_mul_requested(Some("1"), true, false));
+    assert!(!shore_mul_requested(Some("1"), false, true));
 }
 
 struct ShaderPasses {
@@ -489,6 +621,9 @@ pub struct HostShader {
     /// lie in place of a view ([`BYTES_IN_HEAP`]): the program makes only
     /// raw handles of it, which take the dword either way, or none.
     pub slot_views: Vec<(u8, u32)>,
+    /// Populated when a mesh program (`HwStage::Ms`) was translated as a
+    /// compute shader for GPUs without hardware mesh shaders.
+    pub mesh_emu: Option<MeshEmu>,
     /// Static table-bound constant buffers promoted to native root CBVs
     /// (`b<b_reg>` in [`ROOT_CBV_SPACE`]): `(b_reg, table_root_slot, table_entry_index)`.
     pub promoted_cbvs: Vec<(u8, u8, u32)>,
@@ -627,12 +762,91 @@ pub struct UserData {
 
 /// Translates the vertex, pixel, compute or mesh program of a console
 /// shader container.
+pub fn translate_mesh_output_pruned(container: &[u8], emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<HostShader, ShaderError> {
+    let mask = mesh_emu::mesh_output_mask(emu, ps_dxil)?;
+    if mask.vertex.iter().chain(&mask.primitive).all(|&used| used) {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh output has no unused channels" });
+    }
+    let shader = lower::with_mesh_output_mask(mask, || translate(container))?;
+    if shader.mesh_emu.as_ref() != Some(emu) {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh output pruning changed the original layout" });
+    }
+    Ok(shader)
+}
+
+pub fn translate_mesh_depth_packed(container: &[u8], emu: &MeshEmu) -> Result<HostShader, ShaderError> {
+    let expected = mesh_emu::depth_packed_layout(emu).ok_or(ShaderError::Unsupported { offset: 0, what: "mesh depth packing requires position-only raster output and unused attributes" })?;
+    let shader = lower::with_mesh_depth_pack(|| translate(container))?;
+    if shader.mesh_emu.as_ref() != Some(&expected) {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh depth packing layout mismatch" });
+    }
+    Ok(shader)
+}
+
+pub fn translate_mesh_fused_index(container: &[u8], emu: &MeshEmu) -> Result<HostShader, ShaderError> {
+    let shader = lower::with_mesh_fused_index(|| translate(container))?;
+    if shader.mesh_emu.as_ref() != Some(emu) {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh fused index layout mismatch" });
+    }
+    Ok(shader)
+}
+
+pub fn translate_mesh_index_only(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::with_mesh_index_only(|| translate(container))
+}
+
+pub fn translate_mesh_indices_indexed(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::with_mesh_vertex_indexed(|| lower::with_mesh_index_only(|| translate(container)))
+}
+
+/// The mesh program of `container` as the `vs_6_6` of its emulated draw, in place of
+/// [`unpack_vertex_shader`]: `SV_VertexID` names the group, primitive and corner as there; the
+/// corner's vertex comes from the index word [`translate_mesh_index_only`]'s compute step
+/// wrote at `t0` (`emu`'s layout), and the program runs as that vertex's thread, its vertex
+/// written straight to the outputs `ps_dxil` reads. Per-primitive values are read from the
+/// buffer. The group base is `b0` and an indirect draw's slot map `t1` (both in
+/// `mesh_emu::MESH_EMU_SPACE`). Refused (use the unpack program) where the program needs
+/// other lanes, barriers or shared memory, writes memory, or an input reads another corner.
+pub fn translate_mesh_vertex(container: &[u8], emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<HostShader, ShaderError> {
+    let plan = mesh_emu::vertex_plan(emu, ps_dxil)?;
+    let shader = lower::with_mesh_vertex(plan, || translate(container))?;
+    same_mesh_layout(shader, emu)
+}
+
+/// [`translate_mesh_vertex`] drawn indexed: `SV_VertexID` is `1 + group * max_vertices + vertex` (zero denotes a culled triangle)
+/// (the index buffer [`translate_mesh_index_only`]'s compute step writes at `u1` in
+/// `mesh_emu::MESH_EMU_SPACE`), so each vertex runs once and the hardware reuses it across the
+/// triangles that share it. Refused where an output the pixel program reads is per primitive or
+/// per corner (barycentric weights): those need the corner, which only the plain vertex mode has.
+pub fn translate_mesh_vertex_indexed(container: &[u8], emu: &MeshEmu, ps_dxil: Option<&[u8]>) -> Result<HostShader, ShaderError> {
+    let plan = mesh_emu::vertex_plan(emu, ps_dxil)?;
+    if plan.iter().any(|o| {
+        matches!(o.src, mesh_emu::OutputSource::Prim { .. } | mesh_emu::OutputSource::Weights | mesh_emu::OutputSource::Corner { .. })
+    }) {
+        return Err(ShaderError::Unsupported { offset: 0, what: "mesh vertex mode, indexed: an output per primitive or corner" });
+    }
+    let shader = lower::with_mesh_vertex_indexed(|| {
+        lower::with_mesh_vertex(plan, || translate(container))
+    })?;
+    same_mesh_layout(shader, emu)
+}
+
+/// `shader` if its mesh layout is `emu`'s (the compute step's): the same program, the same layout.
+fn same_mesh_layout(shader: HostShader, emu: &MeshEmu) -> Result<HostShader, ShaderError> {
+    // the same program, so the same layout as the compute step's
+    match &shader.mesh_emu {
+        Some(m) if m.max_vertices == emu.max_vertices && m.max_primitives == emu.max_primitives
+            && m.vertex_dwords == emu.vertex_dwords && m.prim_dwords == emu.prim_dwords => Ok(shader),
+        _ => Err(ShaderError::Unsupported { offset: 0, what: "mesh vertex mode: a layout other than the compute step's" }),
+    }
+}
+
 pub fn translate(container: &[u8]) -> Result<HostShader, ShaderError> {
     let first = translate_for_host(container);
-    // A host whose widest waves are 64 lanes (AMD RDNA) runs waves of 32 too: a program that
-    // does not translate for 64 lanes is translated once more with the forms for 32 lanes,
-    // the ones tested on NVIDIA. Every program that translates stays as it was.
-    if matches!(first, Err(ShaderError::Unsupported { .. })) && host_is_amd() && lower::host_runs_wave64() && !host_uses_wave32() {
+    // A host whose widest waves are 64 lanes (AMD RDNA) runs waves of 32 too: a program
+    // that does not translate for 64 lanes is translated once more with the forms for 32
+    // lanes, the ones tested on NVIDIA. Every program that translates stays as it was.
+    if matches!(first, Err(ShaderError::Unsupported { .. })) && lower::host_runs_wave64() && !host_uses_wave32() && !host_wave64_only() {
         if let Ok(shader) = lower::with_forced_wave32(|| translate_for_host(container)) {
             return Ok(shader);
         }
@@ -779,6 +993,7 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         raw_uav_shift_base: 0,
         packed_shifts: false,
         lds_meetings: [0; 2],
+        mesh_emu: None,
     })
 }
 
@@ -816,6 +1031,178 @@ pub fn differs_by_diagnostics(container: &[u8]) -> bool {
     sites::counted() && Container::parse(container).is_ok_and(|c| sites::has_bodies(by_hash::hash(&c)))
 }
 
+/// What `LARP_NO_LIVE_QUADS` says of the pixel programs whose killed lanes go on with their
+/// quad ([`structure::live_quad_sources`]): which of them are translated with those lanes
+/// leaving at the kill instead ([`structure::without_live_quads`]).
+///
+/// On AMD cards under Windows (RX 6800 XT, RX 6950 XT, RX 6600 and RX 9070 XT in the reports;
+/// driver 32.0.21045.29003) a pixel program in the first form removed the device seconds
+/// into the world (0x887A0006, a page fault at an address inside no allocation): its kill
+/// reads the live bit of the four lanes of the quad (`isHelperLane`, four `QuadReadLaneAt`),
+/// and the lanes of a quad without a live lane leave there (`discard`, `ret`). Several
+/// programs of that form each did it alone, and with every one in the other form the world
+/// ran on (#353: Dyll-Dot found the form and wrote the switch; #430: 88 minutes on the
+/// RX 6950 XT). Why the driver faults on it is not known.
+///
+/// The other form is the one a program falls back to when the first does not translate:
+/// a killed lane is no quad partner past the kill, so derivatives at the edge of an
+/// alpha-tested surface can differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NoLiveQuads {
+    /// Not set, or not readable: the known failing programs on an AMD host under Windows, none on another
+    /// (nor under Wine, [`live_quads_host`]).
+    ByHost,
+    /// `0`, `off`, `none`, `false`, `no`.
+    None,
+    /// `1`, `on`, `all`, `true`, `yes`, also as one entry of a list (`all,<hash>`).
+    All,
+    /// A list of program hashes (16 hex digits each, `0x` before them allowed, by commas), in order.
+    Named(Vec<u64>),
+}
+
+/// The words for every program and for none, as `LARP_NO_LIVE_QUADS` takes them (case aside).
+const NO_LIVE_QUADS_ALL: [&str; 5] = ["1", "on", "all", "true", "yes"];
+const NO_LIVE_QUADS_NONE: [&str; 5] = ["0", "off", "none", "false", "no"];
+const AMD_NO_LIVE_QUADS: [u64; 5] = [
+    0x35df_f737_5942_8365,
+    0x43fc_2af1_f709_20f1,
+    0x59b1_ba49_4f18_c894,
+    0xb375_6505_5f2f_7d3b,
+    0xc10e_7d95_d826_6d2a,
+];
+
+#[cfg(test)]
+fn parse_no_live_quads(value: Option<&str>) -> NoLiveQuads {
+    read_no_live_quads(value).0
+}
+
+/// [`NoLiveQuads`] of a `LARP_NO_LIVE_QUADS` value, and the entries of a list that are no
+/// program hash and no word for every program, as written (for the log, [`no_live_quads_unread`]).
+fn read_no_live_quads(value: Option<&str>) -> (NoLiveQuads, Vec<String>) {
+    let v = value.map(str::trim).unwrap_or_default();
+    let word = v.to_ascii_lowercase();
+    if word.is_empty() {
+        return (NoLiveQuads::ByHost, Vec::new());
+    }
+    if NO_LIVE_QUADS_NONE.contains(&word.as_str()) {
+        return (NoLiveQuads::None, Vec::new());
+    }
+    if NO_LIVE_QUADS_ALL.contains(&word.as_str()) {
+        return (NoLiveQuads::All, Vec::new());
+    }
+    let hash = |h: &str| {
+        let digits = h.strip_prefix("0x").or_else(|| h.strip_prefix("0X")).unwrap_or(h);
+        (digits.len() == 16).then(|| u64::from_str_radix(digits, 16).ok()).flatten()
+    };
+    let (mut named, mut unread, mut all) = (Vec::new(), Vec::new(), false);
+    for entry in v.split(',').map(str::trim).filter(|h| !h.is_empty()) {
+        if NO_LIVE_QUADS_ALL.contains(&entry.to_ascii_lowercase().as_str()) {
+            all = true;
+        } else if let Some(h) = hash(entry) {
+            named.push(h);
+        } else {
+            unread.push(entry.to_owned());
+        }
+    }
+    let asked = if all {
+        // Every program: the hashes beside it name some of them.
+        NoLiveQuads::All
+    } else if named.is_empty() || !unread.is_empty() {
+        // An entry that is no hash: as not set, so an AMD host keeps its default.
+        NoLiveQuads::ByHost
+    } else {
+        named.sort_unstable();
+        named.dedup();
+        NoLiveQuads::Named(named)
+    };
+    (asked, unread)
+}
+
+impl NoLiveQuads {
+    /// Whether the pixel program `hash` is translated with its killed lanes leaving at the kill.
+    fn takes(&self, host_amd: bool, hash: u64) -> bool {
+        match self {
+            NoLiveQuads::ByHost => host_amd && AMD_NO_LIVE_QUADS.binary_search(&hash).is_ok(),
+            NoLiveQuads::None => false,
+            NoLiveQuads::All => true,
+            NoLiveQuads::Named(named) => named.binary_search(&hash).is_ok(),
+        }
+    }
+
+    /// What the translation cache keys: nothing when no program is taken, so the keys of
+    /// the hosts and runs it changes nothing for stay as they were.
+    fn key(&self, host_amd: bool) -> Option<String> {
+        match self {
+            NoLiveQuads::ByHost => host_amd.then(|| AMD_NO_LIVE_QUADS.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(",")),
+            NoLiveQuads::None => None,
+            NoLiveQuads::All => Some("all".to_owned()),
+            NoLiveQuads::Named(named) => {
+                Some(named.iter().map(|h| format!("{h:016x}")).collect::<Vec<_>>().join(","))
+            }
+        }
+    }
+}
+
+fn no_live_quads_read() -> &'static (NoLiveQuads, Vec<String>) {
+    static ASKED: std::sync::OnceLock<(NoLiveQuads, Vec<String>)> = std::sync::OnceLock::new();
+    ASKED.get_or_init(|| read_no_live_quads(std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref()))
+}
+
+static AMD_NO_MESH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set before deriving either shader cache keys or shader variants.
+pub fn set_amd_no_mesh(enabled: bool) {
+    if AMD_NO_MESH.swap(enabled, std::sync::atomic::Ordering::Relaxed) != enabled {
+        key::settings_changed();
+    }
+}
+
+// Vodka #527: on affected drivers several unrelated programs can each hang the device.
+fn effective_quads(policy: &NoLiveQuads, native_amd_no_mesh: bool) -> &NoLiveQuads {
+    if native_amd_no_mesh && matches!(policy, NoLiveQuads::ByHost) {
+        &NoLiveQuads::All
+    } else {
+        policy
+    }
+}
+
+fn no_live_quads() -> &'static NoLiveQuads {
+    effective_quads(&no_live_quads_read().0, cfg!(windows)
+        && AMD_NO_MESH.load(std::sync::atomic::Ordering::Relaxed) && live_quads_host())
+}
+
+/// The entries of `LARP_NO_LIVE_QUADS` that were not read (no program hash, no word for every
+/// program), as written: for the log, which this crate does not write.
+pub fn no_live_quads_unread() -> &'static [String] {
+    &no_live_quads_read().1
+}
+
+/// `LARP_NO_LIVE_QUADS` as it comes out on this host ([`NoLiveQuads`]), for the translation
+/// cache's key and the log: `all`, a list of hashes, or nothing. The host's vendor is read
+/// at each call (`set_host_amd`, when the host device is made), not kept.
+pub fn no_live_quads_key() -> Option<String> {
+    no_live_quads().key(live_quads_host())
+}
+
+/// The host [`NoLiveQuads::ByHost`] takes programs on: an AMD card under Windows only. The
+/// device losses it avoids were AMD's Windows driver's (`amdxc64`); under Wine the programs go
+/// to vkd3d-proton and RADV/ACO, which run the first form, and the other form there gives the
+/// quad partners of killed lanes undefined derivatives (rainbow glass and lamps on an RX 9070 XT
+/// under Proton). As `LARP_LOOP_EXIT` and `LARP_JOIN_EDGES`, measured on Windows only.
+fn live_quads_host() -> bool {
+    lower::host_is_amd() && !on_wine()
+}
+
+/// [`translate`] with every pixel program's killed lanes leaving at the kill, whatever
+/// `LARP_NO_LIVE_QUADS` says: the form [`NoLiveQuads`] picks, for tools and tests.
+pub fn translate_leaving_at_kills(container: &[u8]) -> Result<HostShader, ShaderError> {
+    let c = Container::parse(container)?;
+    let native = translated_program(&c)?;
+    let p = crate::spill::build(&native)?;
+    FELL_BACK.with(|f| f.set(None));
+    structure::without_live_quads(|| translate_structured(&c, &native, &p))
+}
+
 /// [`translate`] of the program built. A pixel program whose killed lanes go on with their
 /// quad ([`structure::live_quad_sources`]) and does not translate so is translated with them
 /// leaving at the kill ([`structure::without_live_quads`]), as before they went on. With
@@ -829,7 +1216,7 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
         // Whole-quad mode is a pixel program's: no other stage has a kill that goes on.
         return structure::without_live_quads(|| translate_structured(c, native, p));
     }
-    if no_live_quads() {
+    if no_live_quads().takes(live_quads_host(), by_hash::hash(c)) {
         if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), kills_go_on_default(), by_hash::hash(c))
             && !structure::live_quad_sources(p).is_empty()
         {
@@ -857,13 +1244,7 @@ fn translate_built(c: &Container, native: &NativeProgram, p: &ir::Program) -> Re
 /// Whether killed pixels leave at the kill rather than go on with their quad: on AMD hosts,
 /// where the other form lost the device seconds into the world (larp #353, #430; why AMD's
 /// driver faults on it is not known). `LARP_NO_LIVE_QUADS`: `1` on, `0` off.
-pub fn no_live_quads() -> bool {
-    match std::env::var("LARP_NO_LIVE_QUADS").ok().as_deref().map(str::trim) {
-        Some("1") => true,
-        Some("0") => false,
-        _ => lower::host_is_amd(),
-    }
-}
+
 
 /// [from larp #3535] `LARP_KILLS_GO_ON`: of the pixel programs [`no_live_quads`] takes, those
 /// translated with every lane going on past the kill, the killed ones until the export
@@ -1069,6 +1450,7 @@ fn kills_go_on_takes(asked: &KillsGoOn, host: bool, default: bool, hash: u64) ->
 /// the host device is made), not kept.
 fn kills_go_on_default() -> bool {
     kills_go_on_default_for(lower::host_is_amd(), lower::host_is_rdna2())
+        && !AMD_NO_MESH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// [`kills_go_on_default`] of a host by its vendor and whether it is an RX 6000 card: on for
@@ -1099,7 +1481,7 @@ pub fn kills_go_on_unread() -> &'static [String] {
 /// no translation ([`kills_go_on_key_of`]), so the keys of the hosts and runs it changes
 /// nothing for stay as they were.
 pub fn kills_go_on_key() -> Option<String> {
-    kills_go_on_key_of(no_live_quads(), kills_go_on(), lower::host_is_amd(), kills_go_on_default())
+    kills_go_on_key_of(no_live_quads() != &NoLiveQuads::None, kills_go_on(), lower::host_is_amd(), kills_go_on_default())
 }
 
 /// [`kills_go_on_key`] of the switches as read (`no_live`: [`no_live_quads`], `asked`:
@@ -2052,6 +2434,7 @@ fn emit_program(
         lds_meetings: l.lds_meetings,
         constant_reads: l.constant_reads,
         slot_views: l.slot_views,
+        mesh_emu: l.mesh_emu,
         promoted_cbvs: l.promoted_cbvs,
         promoted_srvs: l.promoted_srvs,
         promoted_table_srvs: l.promoted_table_srvs,
@@ -2213,6 +2596,230 @@ fn signature(part: &[u8]) -> Result<Vec<container::SigElement>, ShaderError> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::mesh_emu::{INDIRECT_SLOT_MAP_FLAG, MeshEmu, MeshOutput};
+
+    #[test]
+    fn slot_map_flag_is_sentinel() {
+        // 0xFFFFFFFF 是 CS shader 用来区分 "slot-map indirect group" vs
+        // "direct group base" 的特殊值；它必须和任何合法 slot 数量
+        //（≤ RING=32）以及 base 值都不冲突。
+        assert_eq!(INDIRECT_SLOT_MAP_FLAG, u32::MAX);
+    }
+
+    #[test]
+    fn mesh_output_dword_offsets_pack_contiguously() {
+        // 顶点/图元输出的 dword_offset 必须无间隙连续——CS shader 用
+        // 一个 4 dword 一组的 packed rawBufferStore 批量写回 slot。
+        let outputs = vec![
+            MeshOutput {
+                name: "SV_Position".into(),
+                index: 0,
+                kind: 0,
+                comp: 0,
+                interp: 0,
+                row: Some(0),
+                col: 0,
+                cols: 4,
+                dword_offset: 0,
+            },
+            MeshOutput {
+                name: "COLOR".into(),
+                index: 1,
+                kind: 0,
+                comp: 0,
+                interp: 2,
+                row: Some(1),
+                col: 0,
+                cols: 2,
+                dword_offset: 4,
+            },
+        ];
+        let total: u32 = outputs.iter().map(|o| o.dword_offset + o.cols as u32).max().unwrap_or(0);
+        assert_eq!(total, 6, "two outputs should pack to 6 dwords");
+    }
+
+    #[test]
+    fn mesh_emu_index_bytes() {
+        let emu = MeshEmu {
+            threads: 32,
+            max_vertices: 64,
+            max_primitives: 128,
+            vertex_dwords: 8,
+            prim_dwords: 4,
+            reads_group_id: true,
+            vertex_outputs: Vec::new(),
+            prim_outputs: Vec::new(),
+        };
+        assert_eq!(emu.index_bytes(), 128 * 4);
+        assert_eq!(emu.vertex_offset_bytes(), 128 * 4);
+        assert_eq!(emu.vertex_stride_bytes(), 8 * 4);
+        assert_eq!(emu.prim_offset_bytes(), 128 * 4 + 64 * 32); // index + verts
+        assert_eq!(emu.prim_stride_bytes(), 4 * 4);
+        assert_eq!(emu.group_bytes(), emu.prim_offset_bytes() + 128 * 16);
+    }
+
+    #[test]
+    fn mesh_emu_round_trip_no_extra_bytes() {
+        // vertex_stride 必须是 vertex_dwords*4；prim_stride 同理。
+        // 一旦 translate 改了这些字段，slot output 的总 byte 数就会漂移。
+        let emu = MeshEmu {
+            threads: 32,
+            max_vertices: 32,
+            max_primitives: 32,
+            vertex_dwords: 12,
+            prim_dwords: 2,
+            reads_group_id: false,
+            vertex_outputs: Vec::new(),
+            prim_outputs: Vec::new(),
+        };
+        let expected_group_bytes = emu.index_bytes()
+            + emu.max_vertices * emu.vertex_stride_bytes()
+            + emu.max_primitives * emu.prim_stride_bytes();
+        assert_eq!(
+            emu.group_bytes(),
+            expected_group_bytes,
+            "group_bytes should exactly sum the slot layout"
+        );
+        // Packed 4-dword batches: group_bytes 必须是 4 的倍数（rawBufferStore 对齐要求）。
+        assert_eq!(emu.group_bytes() % 4, 0);
+    }
+}
+
+#[cfg(test)]
+mod no_live_quads_tests {
+    use super::{AMD_NO_LIVE_QUADS, NoLiveQuads, parse_no_live_quads, read_no_live_quads};
+
+    const A: u64 = 0xc10e_7d95_d826_6d2a;
+    const B: u64 = 0x43fc_2af1_f709_20f1;
+
+    #[test]
+    fn rdna1_policy_and_cache_key_agree() {
+        let policy = super::effective_quads(&NoLiveQuads::ByHost, true);
+        assert!(policy.takes(true, A + 1));
+        assert_eq!(policy.key(true).as_deref(), Some("all"));
+        for explicit in [NoLiveQuads::None, NoLiveQuads::All, NoLiveQuads::Named(vec![A])] {
+            assert_eq!(super::effective_quads(&explicit, true), &explicit);
+        }
+        assert_eq!(super::effective_quads(&NoLiveQuads::ByHost, false), &NoLiveQuads::ByHost);
+    }
+
+    #[test]
+    fn unset_takes_known_programs_on_an_amd_host_and_none_on_another() {
+        for unset in [None, Some(""), Some("  ")] {
+            let asked = parse_no_live_quads(unset);
+            assert_eq!(asked, NoLiveQuads::ByHost);
+            for hash in AMD_NO_LIVE_QUADS {
+                assert!(asked.takes(true, hash));
+                assert!(!asked.takes(false, hash));
+            }
+            assert!(!asked.takes(true, A + 1));
+            assert!(!asked.takes(true, 0));
+        }
+    }
+
+    #[test]
+    fn off_takes_none_and_all_takes_every_program_whatever_the_host() {
+        for off in ["0", "off", "none", " OFF ", "false", "No"] {
+            let asked = parse_no_live_quads(Some(off));
+            assert_eq!(asked, NoLiveQuads::None, "{off:?}");
+            assert!(!asked.takes(true, A) && !asked.takes(false, A));
+        }
+        for all in ["1", "on", "all", "All", "true", " YES "] {
+            let asked = parse_no_live_quads(Some(all));
+            assert_eq!(asked, NoLiveQuads::All, "{all:?}");
+            assert!(asked.takes(true, A) && asked.takes(false, A));
+        }
+    }
+
+    #[test]
+    fn a_list_takes_the_programs_it_names_only_on_any_host() {
+        let asked = parse_no_live_quads(Some(" C10E7D95D8266D2A , 43fc2af1f70920f1,c10e7d95d8266d2a,"));
+        assert_eq!(asked, NoLiveQuads::Named(vec![B, A]));
+        for amd in [false, true] {
+            assert!(asked.takes(amd, A) && asked.takes(amd, B));
+            assert!(!asked.takes(amd, A + 1));
+        }
+    }
+
+    #[test]
+    fn a_value_that_is_no_list_of_hashes_is_as_unset() {
+        for bad in ["maybe", "c10e7d95", "c10e7d95d8266d2a,xyz", "c10e7d95d8266d2a;43fc2af1f70920f1", ",", "0,c10e7d95d8266d2a"] {
+            assert_eq!(parse_no_live_quads(Some(bad)), NoLiveQuads::ByHost, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hashes_may_be_written_with_0x() {
+        let asked = parse_no_live_quads(Some("0xc10e7d95d8266d2a, 0X43FC2AF1F70920F1"));
+        assert_eq!(asked, NoLiveQuads::Named(vec![B, A]));
+        assert_eq!(parse_no_live_quads(Some("0XC10E7D95D8266D2A")), NoLiveQuads::Named(vec![A]));
+        // Still 16 digits after the prefix.
+        assert_eq!(parse_no_live_quads(Some("0xc10e7d95")), NoLiveQuads::ByHost);
+        assert_eq!(parse_no_live_quads(Some("0x0c10e7d95d8266d2a")), NoLiveQuads::ByHost);
+    }
+
+    #[test]
+    fn all_in_a_list_takes_every_program() {
+        for all in ["all,c10e7d95d8266d2a", "c10e7d95d8266d2a, ALL", "yes,0x43fc2af1f70920f1", "all,xyz"] {
+            let asked = parse_no_live_quads(Some(all));
+            assert_eq!(asked, NoLiveQuads::All, "{all:?}");
+            assert!(asked.takes(false, A) && asked.takes(true, B));
+        }
+    }
+
+    #[test]
+    fn the_entries_not_read_are_named_as_written() {
+        let read = |value: &str| read_no_live_quads(Some(value)).1;
+        assert_eq!(read("c10e7d95d8266d2a, XYZ ,c10e7d95"), ["XYZ", "c10e7d95"]);
+        assert_eq!(read("all,Junk"), ["Junk"]);
+        assert_eq!(read("0,c10e7d95d8266d2a"), ["0"]);
+        // A word, a list of hashes or nothing leaves nothing unread.
+        for read_all in ["", "0", "true", "all,c10e7d95d8266d2a", "0xc10e7d95d8266d2a,", ","] {
+            assert!(read(read_all).is_empty(), "{read_all:?}");
+        }
+        assert!(read_no_live_quads(None).1.is_empty());
+    }
+
+    /// The cache's key holds the switch only where it takes a program, and one spelling of
+    /// each choice: a host or run it changes nothing for keeps the translations it has, and
+    /// one it changes something for is never served the other form's.
+    #[test]
+    fn the_cache_key_differs_exactly_where_the_translations_do() {
+        let key = |value: Option<&str>, amd: bool| parse_no_live_quads(value).key(amd);
+        // As before the switch: another vendor's host with it unset or off, an AMD host with it off.
+        assert_eq!(key(None, false), None);
+        assert_eq!(key(Some("0"), false), None);
+        assert_eq!(key(Some("0"), true), None);
+        let defaults = "35dff73759428365,43fc2af1f70920f1,59b1ba494f18c894,b37565055f2f7d3b,c10e7d95d8266d2a";
+        assert_eq!(key(None, true).as_deref(), Some(defaults));
+        assert_eq!(key(Some(defaults), false), key(None, true));
+        let all = key(Some("all"), true);
+        assert_ne!(all, key(None, true));
+        assert_eq!(key(Some("ALL"), false), all);
+        assert_eq!(key(Some("1"), true), all);
+        assert_eq!(key(Some("yes"), false), all);
+        assert_eq!(key(Some("all,c10e7d95d8266d2a"), false), all);
+        // A list is keyed by its programs, however it is written.
+        let list = key(Some("c10e7d95d8266d2a,43fc2af1f70920f1"), true);
+        assert_eq!(list.as_deref(), Some("43fc2af1f70920f1,c10e7d95d8266d2a"));
+        assert_eq!(key(Some(" 43FC2AF1F70920F1 ,c10e7d95d8266d2a, 43fc2af1f70920f1"), false), list);
+        assert_eq!(key(Some("0x43fc2af1f70920f1,0XC10E7D95D8266D2A"), false), list);
+        assert_ne!(list, key(Some("all"), true));
+        assert_ne!(key(Some("c10e7d95d8266d2a"), true), list);
+        // What is keyed takes programs, and what is not keyed takes none.
+        for value in [None, Some("0"), Some("all"), Some("c10e7d95d8266d2a"), Some("junk")] {
+            for amd in [false, true] {
+                let asked = parse_no_live_quads(value);
+                let takes_some = asked.takes(amd, A) || asked.takes(amd, B);
+                assert_eq!(asked.key(amd).is_some(), takes_some, "{value:?} amd={amd}");
+            }
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod kills_go_on_tests {
@@ -2437,6 +3044,7 @@ mod paired_retry_tests {
             lds_meetings: [0; 2],
             constant_reads: Vec::new(),
             slot_views: Vec::new(),
+            mesh_emu: None,
             promoted_cbvs: Vec::new(),
             promoted_srvs: Vec::new(),
             promoted_table_srvs: Vec::new(),

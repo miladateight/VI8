@@ -6,10 +6,10 @@
 //! the immediate samplers, and directly indexed heaps.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 
 use vi8_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use vi8_shader::emit::host::PipelineDesc;
@@ -25,6 +25,98 @@ pub(crate) use super::make::{QuadVariant, quad_variant};
 
 #[path = "compiler_guard.rs"]
 pub(crate) mod compiler_guard;
+
+/// Native typed null view for an explicitly empty title output slot.
+fn null_output_view(format:u32,samples:u32)->Option<D3D12_RENDER_TARGET_VIEW_DESC> {
+    let typeless=crate::resource::family(format)==format&&crate::resource::family(format.saturating_add(1))==format;
+    if format==0||typeless||samples==0||matches!(format,20|40|45|55){return None;}
+    Some(D3D12_RENDER_TARGET_VIEW_DESC{
+        Format:DXGI_FORMAT(format as i32),
+        ViewDimension:if samples>1{D3D12_RTV_DIMENSION_TEXTURE2DMS}else{D3D12_RTV_DIMENSION_TEXTURE2D},
+        Anonymous:Default::default(),
+    })
+}
+
+/// A positively null output has no geometry to preserve. Its declared
+/// type, when specified, must still agree with the actual current PSO.
+/// An omitted type can be filled from the PSO; never do this for a missing
+/// nonzero record or a resource whose host copy was unavailable.
+fn compatible_null_output(
+    hint:D3D12_RENDER_TARGET_VIEW_DESC,declared:Option<&D3D12_RENDER_TARGET_VIEW_DESC>,
+)->Option<D3D12_RENDER_TARGET_VIEW_DESC> {
+    if let Some(d)=declared {
+        if d.Format!=DXGI_FORMAT_UNKNOWN && d.Format!=hint.Format{return None;}
+        let multisampled=match d.ViewDimension {
+            D3D12_RTV_DIMENSION_UNKNOWN=>None,
+            D3D12_RTV_DIMENSION_TEXTURE2DMS|D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY=>Some(true),
+            D3D12_RTV_DIMENSION_BUFFER|D3D12_RTV_DIMENSION_TEXTURE1D|D3D12_RTV_DIMENSION_TEXTURE1DARRAY
+                |D3D12_RTV_DIMENSION_TEXTURE2D|D3D12_RTV_DIMENSION_TEXTURE2DARRAY|D3D12_RTV_DIMENSION_TEXTURE3D=>Some(false),
+            _=>return None,
+        };
+        if multisampled.is_some_and(|ms|ms!=(hint.ViewDimension==D3D12_RTV_DIMENSION_TEXTURE2DMS)){return None;}
+    }
+    Some(hint)
+}
+
+/// One immutable native host device is selected for the process. Cache
+/// its actual rendering-format support, not merely the format number.
+fn null_rtv_supported(device:&ID3D12Device,format:DXGI_FORMAT,msaa:bool)->bool {
+    static SUPPORT:OnceLock<Mutex<HashMap<i32,u32>>>=OnceLock::new();
+    let mut m=SUPPORT.get_or_init(Default::default).lock().unwrap_or_else(|e|e.into_inner());
+    let bits=*m.entry(format.0).or_insert_with(||{
+        let mut s=D3D12_FEATURE_DATA_FORMAT_SUPPORT{Format:format,..Default::default()};
+        if unsafe{device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT,(&raw mut s).cast(),size_of_val(&s) as u32)}.is_ok() {
+            s.Support1.0 as u32
+        } else {0}
+    });
+    let wanted=(D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0 |
+        if msaa {D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RENDERTARGET.0} else {0}) as u32;
+    bits&wanted==wanted
+}
+
+/// Uses the already recorded title graphics PSO description; never starts
+/// a pipeline compile for a null target.
+pub(crate) fn null_rtv_hint(device:&ID3D12Device,this:crate::object::This,slot:usize,
+    declared:Option<&D3D12_RENDER_TARGET_VIEW_DESC>)->Option<D3D12_RENDER_TARGET_VIEW_DESC> {
+    if this.is_null(){return None;}
+    let g=super::pipeline(this).host.graphics.as_ref()?;
+    if slot>=g.targets.NumRenderTargets as usize{return None;}
+    let hint=null_output_view(g.targets.RTFormats.get(slot)?.0 as u32,g.samples.Count)?;
+    if !null_rtv_supported(device,hint.Format,g.samples.Count>1){return None;}
+    compatible_null_output(hint,declared)
+}
+
+#[test]
+fn compat_null_output_view_uses_pipeline_format_and_sample_type() {
+    let a=null_output_view(28,1).unwrap();
+    assert_eq!(a.Format.0,28);
+    assert_eq!(a.ViewDimension,D3D12_RTV_DIMENSION_TEXTURE2D);
+    let b=null_output_view(10,4).unwrap();
+    assert_eq!(b.Format.0,10);
+    assert_eq!(b.ViewDimension,D3D12_RTV_DIMENSION_TEXTURE2DMS);
+    assert!(null_output_view(0,1).is_none());
+    assert!(null_output_view(27,1).is_none());
+    assert!(null_output_view(40,1).is_none());
+}
+
+#[test]
+fn compat_recorded_null_output_cannot_disagree_with_title_pipeline() {
+    let one=null_output_view(28,1).unwrap();
+    let four=null_output_view(28,4).unwrap();
+    assert!(compatible_null_output(one,None).is_some());
+    assert!(compatible_null_output(four,None).is_some());
+    assert!(compatible_null_output(one,Some(&one)).is_some());
+    assert!(compatible_null_output(four,Some(&one)).is_none());
+    assert!(compatible_null_output(one,Some(&four)).is_none());
+    let bad=D3D12_RENDER_TARGET_VIEW_DESC{Format:DXGI_FORMAT_R16G16B16A16_FLOAT,..one};
+    assert!(compatible_null_output(one,Some(&bad)).is_none());
+    let omitted=D3D12_RENDER_TARGET_VIEW_DESC{Format:DXGI_FORMAT_UNKNOWN,ViewDimension:D3D12_RTV_DIMENSION_UNKNOWN,..Default::default()};
+    assert!(compatible_null_output(four,Some(&omitted)).is_some());
+    let array=D3D12_RENDER_TARGET_VIEW_DESC{ViewDimension:D3D12_RTV_DIMENSION_TEXTURE2DMSARRAY,..four};
+    assert!(compatible_null_output(four,Some(&array)).is_some());
+    let invalid=D3D12_RENDER_TARGET_VIEW_DESC{ViewDimension:D3D12_RTV_DIMENSION(99),..one};
+    assert!(compatible_null_output(one,Some(&invalid)).is_none());
+}
 
 /// A stream's graphics state, owned (the title's stream lives only for the
 /// creation call). Subobjects the stream leaves out keep D3D12's defaults.
@@ -193,6 +285,103 @@ fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY) -> D3D1
         }
     }
     host
+}
+
+
+fn conservative_supported(device: &ID3D12Device) -> Option<bool> {
+    let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS::default();
+    unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32) }
+        .ok().map(|()| options.ConservativeRasterizationTier != D3D12_CONSERVATIVE_RASTERIZATION_TIER_NOT_SUPPORTED)
+}
+
+fn amd_aniso_point_mip_supported(device: &ID3D12Device) -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS19::default();
+        if unsafe { device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS19, (&raw mut options).cast(), size_of_val(&options) as u32) }.is_ok() {
+            options.AnisoFilterWithPointMipSupported.as_bool()
+        } else {
+            conservative_supported(device) != Some(false)
+        }
+    })
+}
+
+fn sanitize_sampler_filter(filter: u32, supported: bool) -> u32 {
+    if !supported && (filter & !0x180) == 0x54 { filter | 1 } else { filter }
+}
+
+fn sanitize_rasterizer_for(g: &GraphicsState, conservative_ok: bool) -> (D3D12_RASTERIZER_DESC, bool, bool) {
+    let mut r = g.rasterizer;
+    let cr = !conservative_ok && r.ConservativeRaster != D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF;
+    let fs = r.ForcedSampleCount != 0 && (g.depth.DepthEnable.as_bool() || g.depth.StencilEnable.as_bool()
+        || g.depth_format != DXGI_FORMAT_UNKNOWN || g.depth_bounds || g.samples.Count != 1);
+    if cr { r.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF; }
+    if fs { r.ForcedSampleCount = 0; }
+    (r, cr, fs)
+}
+
+fn clear_unsupported_blend(mut blend: D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARRAY, blendable: &[bool; 8]) -> (D3D12_BLEND_DESC, u8) {
+    let count = (targets.NumRenderTargets as usize).min(8);
+    let per_target = blend.IndependentBlendEnable.as_bool();
+    let mut mask = 0u8;
+    for i in 0..count {
+        if !blendable[i] && blend.RenderTarget[if per_target { i } else { 0 }].BlendEnable.as_bool() {
+            mask |= 1 << i;
+        }
+    }
+    if mask != 0 {
+        if !per_target && count > 1 {
+            blend.IndependentBlendEnable = true.into();
+            blend.RenderTarget = [blend.RenderTarget[0]; 8];
+        }
+        for i in 0..count {
+            if mask & (1 << i) != 0 { blend.RenderTarget[i].BlendEnable = false.into(); }
+        }
+    }
+    (blend, mask)
+}
+
+struct CompatibleGraphics {
+    raster: D3D12_RASTERIZER_DESC,
+    blend: D3D12_BLEND_DESC,
+    cr: bool,
+    fs: bool,
+    mask: u8,
+}
+
+impl CompatibleGraphics {
+    fn new(device: &ID3D12Device, g: &GraphicsState, shaders: &[Arc<Shader>]) -> Self {
+        let conservative_ok = g.rasterizer.ConservativeRaster == D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF
+            || conservative_supported(device) != Some(false);
+        let (raster, cr, fs) = sanitize_rasterizer_for(g, conservative_ok);
+        let blend = host_blend(&g.blend, &g.targets);
+        let mut blendable = [true; 8];
+        for (i, supported) in blendable.iter_mut().enumerate().take((g.targets.NumRenderTargets as usize).min(8)) {
+            let fmt = g.targets.RTFormats[i];
+            let index = if blend.IndependentBlendEnable.as_bool() { i } else { 0 };
+            if fmt == DXGI_FORMAT_UNKNOWN || !blend.RenderTarget[index].BlendEnable.as_bool() { continue; }
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: fmt, ..Default::default() };
+            if unsafe { device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, (&raw mut support).cast(), size_of_val(&support) as u32) }.is_ok() {
+                *supported = support.Support1.0 & D3D12_FORMAT_SUPPORT1_BLENDABLE.0 != 0;
+            }
+        }
+        let (blend, mask) = clear_unsupported_blend(blend, &g.targets, &blendable);
+        if cr || fs || mask != 0 {
+            static LOGGED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            if LOGGED.fetch_add(1, Relaxed) < 24 {
+                tracing::warn!(?shaders, cr, fs, mask, "sanitized unsupported graphics PSO state");
+            }
+        }
+        Self { raster, blend, cr, fs, mask }
+    }
+
+    fn cache_key<'a>(&self, state: &'a str, mesh_depth_bounds: bool) -> Cow<'a, str> {
+        if self.cr || self.fs || self.mask != 0 || mesh_depth_bounds {
+            Cow::Owned(format!("{state} [legacy-pso cr={} fs={} blend={:02x} mesh-db={mesh_depth_bounds}]", self.cr, self.fs, self.mask))
+        } else {
+            Cow::Borrowed(state)
+        }
+    }
 }
 
 impl GraphicsState {
@@ -918,6 +1107,22 @@ pub(crate) fn promoted_slots(
 }
 
 impl Stage {
+    fn mesh_batch_safe(&self) -> bool {
+        let t = self.translated();
+        !t.stores && !t.stores_images && self.root_uavs.is_empty()
+            && !self.plan.memory && !self.plan.structures
+            && !self.heap_structures && !self.walks_listed
+            // Legacy batched replay captures ordinary root values and table
+            // lists only. New promoted/inline bindings use a different contract;
+            // route these stages through immediate dispatch until replay supports it.
+            && self.plan.inline.is_none() && !self.plan.needs_inline_v2
+            && (self.promoted_cbvs.is_empty() || crate::mesh_emu::promoted_cbvs_enabled())
+            && self.promoted_srvs.is_empty()
+            && self.promoted_table_srvs.is_empty() && self.promoted_bundle.is_none()
+            && self.promoted_samplers.is_empty()
+            && self.promoted_table_uavs.is_empty() && self.promoted_uav_bundle.is_none()
+    }
+
     pub(crate) fn promoted_slots(&self) -> Option<&[u8]> {
         self.plan.promoted_slots.get()?.as_deref()
     }
@@ -935,6 +1140,126 @@ impl Stage {
         .expect("host pipelines are made from translated shaders")
     }
 }
+
+pub(crate) struct FastMeshPipeline {
+    pub(crate) cs_pso: ID3D12PipelineState,
+    pub(crate) cs_root: ID3D12RootSignature,
+    pub(crate) cs_ib_param: u32,
+    pub(crate) gfx_pso: ID3D12PipelineState,
+    pub(crate) gfx_root: ID3D12RootSignature,
+    pub(crate) gfx_stages: Vec<Stage>,
+    pub(crate) gfx_srv_param: u32,
+    pub(crate) gfx_base_param: u32,
+    pub(crate) gfx_map_param: u32,
+    pub(crate) indexed: bool,
+    pub(crate) indices_only: bool,
+    pub(crate) used: std::sync::atomic::AtomicBool,
+}
+
+fn mesh_fast_interface_difference(a: &vi8_shader::emit::HostShader, b: &vi8_shader::emit::HostShader) -> Option<&'static str> {
+    macro_rules! field {
+        ($($name:ident),* $(,)?) => { $(if a.$name != b.$name {return Some(stringify!($name));})* };
+    }
+    field!(user_data, root_cbvs, root_srvs, root_uavs, samplers, static_samplers,
+        root_indexed_views, half_views, slot_views, constant_reads, promoted_cbvs,
+        promoted_srvs, promoted_table_srvs, promoted_bundle, promoted_samplers,
+        promoted_table_uavs, raw_uav_shift_base, packed_shifts);
+    None
+}
+
+fn mesh_fast_interface_matches(a: &vi8_shader::emit::HostShader, b: &vi8_shader::emit::HostShader) -> bool {
+    mesh_fast_interface_difference(a,b).is_none()
+}
+
+// Indexed and corner producers encode a different first vertex and a
+// different cull sentinel. A successful indexed VS must never be paired
+// with a failed-indexed-producer fallback from the corner ABI. Retry the
+// whole coherent pair for an explicit opt-in, not either half alone.
+fn select_fast_mesh_pair<T>(minimal_only:bool, mut build:impl FnMut(bool)->Option<T>) -> Option<(bool,T)> {
+    for indexed in [true,false] {
+        if !indexed && minimal_only {break;}
+        if let Some(pair)=build(indexed){return Some((indexed,pair));}
+    }
+    None
+}
+
+#[test]
+fn fast_mesh_pair_fallback_never_mixes_index_bias_or_cull_sentinel() {
+    let mut attempts=Vec::new();
+    let got=select_fast_mesh_pair(false,|indexed|{
+        attempts.push(indexed);
+        // A valid indexed VS and invalid indexed CS is not a usable
+        // pair. Corner can succeed only with both corner shaders.
+        (!indexed).then_some((false,false))
+    });
+    assert_eq!(attempts,[true,false]);
+    assert_eq!(got,Some((false,(false,false))));
+    attempts.clear();
+    let got=select_fast_mesh_pair(true,|indexed|{
+        attempts.push(indexed);
+        (!indexed).then_some((false,false))
+    });
+    assert_eq!(got,None);
+    assert_eq!(attempts,[true]);
+    attempts.clear();
+    assert_eq!(select_fast_mesh_pair(false,|indexed|{
+        attempts.push(indexed);Some((indexed,indexed))
+    }),Some((true,(true,true))));
+    assert_eq!(attempts,[true]);
+}
+
+#[derive(Clone,Copy)]
+enum FastMeshReject { Ineligible, Vertex, VertexInterface, Index, IndexInterface, Layout, Validation, Guard, Native, Count }
+
+fn fast_mesh_reject(phase:FastMeshReject, hash:&str, indexed:Option<bool>, detail:&str) {
+    use std::sync::atomic::{AtomicU64,Ordering};
+    static COUNTS:[AtomicU64;FastMeshReject::Count as usize]=[const{AtomicU64::new(0)};FastMeshReject::Count as usize];
+    let n=COUNTS[phase as usize].fetch_add(1,Ordering::Relaxed);
+    // Bounded even for thousands of title pipelines; one example per
+    // rejection category, plus power-of-two aggregate counts.
+    if n==0 || (n+1).is_power_of_two() {
+        let reason=match phase{
+            FastMeshReject::Ineligible=>"title eligibility",FastMeshReject::Vertex=>"vertex translation",
+            FastMeshReject::VertexInterface=>"vertex interface",FastMeshReject::Index=>"index translation",
+            FastMeshReject::IndexInterface=>"index interface",FastMeshReject::Layout=>"index layout",
+            FastMeshReject::Validation=>"DXIL validation",FastMeshReject::Guard=>"position guard",
+            FastMeshReject::Native=>"native pipeline or root",FastMeshReject::Count=>"unknown",
+        };
+        tracing::info!(shader=hash,?indexed,reason,detail,count=n+1,"mesh fast candidate refused");
+    }
+}
+
+/// Compute + unpack-VS pipeline state for a mesh shader emulated on GPUs
+/// without hardware mesh shaders (`LARP_MESH_EMULATION=1`).
+pub(crate) struct FusedMeshPipeline {
+    pub(crate) cs_pso: ID3D12PipelineState,
+    pub(crate) cs_root: ID3D12RootSignature,
+    pub(crate) cs_ib_param: u32,
+}
+
+pub(crate) struct EmulatedMeshPipeline {
+    pub(crate) emu_id: u32,
+    pub(crate) pruned_outputs: bool,
+    pub(crate) batch_safe: bool,
+    pub(crate) fast_indirect_safe: bool,
+    pub(crate) info: vi8_shader::emit::MeshEmu,
+    pub(crate) cs_pso: ID3D12PipelineState,
+    pub(crate) cs_root: ID3D12RootSignature,
+    pub(crate) cs_stage: Stage,
+    /// Root parameter index of `u0, space 3` (raw UAV output buffer) on `cs_root`.
+    pub(crate) cs_uav_param: u32,
+    /// Root parameter index of `b0, space 3` (1 uint32 `base_group` constant) on `cs_root`.
+    pub(crate) cs_base_param: Option<u32>,
+    /// Root parameter index of `t0, space 3` (raw SRV `slot_map`) on `cs_root`.
+    pub(crate) cs_map_param: Option<u32>,
+    /// Root parameter index of `t0, space 3` (raw SRV output buffer) on `HostPipeline::root`.
+    pub(crate) gfx_srv_param: u32,
+    pub(crate) fast: Option<FastMeshPipeline>,
+    pub(crate) indexed_pso: Option<ID3D12PipelineState>,
+    pub(crate) indexed_guard: Option<(u32, u32)>,
+    pub(crate) fused_direct: Option<FusedMeshPipeline>,
+}
+
 
 /// Allocated once per host PSO only when tracing is enabled. First use is
 /// scoped to State::bind, independent of any prebind during creation.
@@ -1069,6 +1394,68 @@ impl FirstBind {
     }
 }
 
+/// First-bind completion is per native PSO, not per title pipeline.
+/// In Mesh emulation one title pipeline owns several distinct compute,
+/// graphics and optional fast/fused/indexed PSOs. The queue holds this
+/// same set as immediate binding after the title pipeline can be released.
+pub(crate) struct FirstBindSet {
+    primary_key:usize,
+    primary:FirstBind,
+    others:Box<[(usize,FirstBind)]>,
+}
+impl FirstBindSet {
+    pub(crate) fn new(primary_key:usize,keys:impl IntoIterator<Item=usize>)->Self {
+        let mut others=Vec::new();
+        for key in keys {
+            if key!=primary_key && !others.iter().any(|(k,_)|*k==key) {
+                others.push((key,FirstBind::default()));
+            }
+        }
+        Self{primary_key,primary:FirstBind::default(),others:others.into_boxed_slice()}
+    }
+    fn exact(&self,key:usize)->Option<&FirstBind> {
+        if key==self.primary_key {Some(&self.primary)}
+        else {self.others.iter().find(|(k,_)|*k==key).map(|(_,f)|f)}
+    }
+    pub(crate) fn run<R>(&self,key:usize,bind:impl FnOnce()->R)->R {
+        if let Some(token)=self.exact(key) {token.run(key,bind)}
+        else {
+            // A late-created sibling is not in the immutable set. Its
+            // identity/lifetime isn't proved here; take the stripe instead
+            // of reusing the primary's completion or caching a recycled key.
+            FirstBind::default().run(key,bind)
+        }
+    }
+}
+
+#[test]
+fn first_bind_set_keeps_distinct_psos_and_deduplicates_aliases() {
+    let set=Arc::new(FirstBindSet::new(0x1000,[0x2000,0x1000,0x2000,0x3000]));
+    assert_eq!(set.others.len(),2);
+    let first=set.exact(0x1000).unwrap();
+    let alt=set.exact(0x2000).unwrap();
+    first.run_if(||true,0x1000,||());
+    assert!(first.done());
+    assert!(!alt.done());
+    let queued=set.clone();
+    std::thread::spawn(move||queued.exact(0x2000).unwrap().run_if(||true,0x2000,||())).join().unwrap();
+    assert!(alt.done());
+    assert!(!set.exact(0x3000).unwrap().done());
+    assert!(set.exact(0x4000).is_none());
+}
+
+/// Native formats actually declared in the built graphics PSO. Inactive
+/// slots stay unknown (0); the last element is its depth-stencil format.
+fn graphics_om_formats(g:&GraphicsState)->[u32;9] {
+    let mut formats=[0u32;9];
+    let count=(g.targets.NumRenderTargets as usize).min(8);
+    for (dst,fmt) in formats[..count].iter_mut().zip(g.targets.RTFormats.iter()) {
+        *dst=fmt.0 as u32;
+    }
+    formats[8]=g.depth_format.0 as u32;
+    formats
+}
+
 /// Device objects and binding locations produced by the root/PSO builder.
 pub(crate) struct BuiltPipeline {
     pub(crate) bind_trace: Option<Box<BindTrace>>,
@@ -1101,6 +1488,7 @@ pub(crate) struct BuiltPipeline {
     /// compute): what the quad sample mask is compared with
     /// (`crate::draw::State::quad_class`).
     pub(crate) samples: u32,
+    pub(crate) om_formats:[u32;9],
     pub(crate) sample_mask: u32,
     /// A quad mask variant (`super::quad_pipeline`) of a title pipeline with
     /// no pixel stage, which it was given (`super::quad_mask_stage`).
@@ -1110,6 +1498,7 @@ pub(crate) struct BuiltPipeline {
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
     /// Precomputed `(root_param, dword_index)` for `USER_GROUP_BASE` on compute pipelines.
     pub(crate) group_base: Option<(u32, u32)>,
+    pub(crate) mesh_emu: Option<EmulatedMeshPipeline>,
 }
 
 /// Runtime metadata belongs to the finished pipeline. The same translation
@@ -1121,8 +1510,8 @@ pub(crate) struct HostPipeline {
     pub(crate) indirect: crate::indirect::PipelineFlags,
     /// The raw reflection form of one of Beer RR's five programs.
     pub(crate) raw: Option<Box<super::rr_raw::RawSibling>>,
-    /// Whether any thread has finished binding the PSO yet ([`FirstBind`]).
-    pub(crate) first_bind: FirstBind,
+    /// Per-native-PSO completion, jointly retained by deferred Mesh draws.
+    pub(crate) first_bind: Arc<FirstBindSet>,
     pub(crate) static_data_params: u64,
     pub(crate) rtas_params: u64,
     /// Parallel to built.stages, empty unless sharing or content replay needs it.
@@ -1503,6 +1892,454 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<BuiltPipeline
     None
 }
 
+/// Every retained promotion must be an exact CBV root register that the
+/// split native CS/GFX root builder and the deferred replay both understand.
+/// Other promotions stay on the verified lean route.
+fn mesh_cbv_promotion_ok(t:&vi8_shader::emit::HostShader,enabled:bool)->bool {
+    if !t.has_promotions() {return true;}
+    enabled && !t.promoted_cbvs.is_empty()
+        && t.promoted_srvs.is_empty() && t.promoted_table_srvs.is_empty()
+        && t.promoted_bundle==0 && t.promoted_samplers.is_empty()
+        && t.promoted_table_uavs.is_empty() && t.raw_uav_shift_base==0
+        && t.promoted_cbvs.iter().enumerate().all(|(i,&(reg,_,_))| {
+            reg>=vi8_shader::emit::PROMOTED_CBV_BASE
+                && t.root_cbvs.iter().filter(|&&r|r==reg).count()==1
+                && !t.promoted_cbvs[..i].iter().any(|&(r,_,_)|r==reg)
+        })
+}
+
+fn mesh_stage_root(
+    t: &vi8_shader::emit::HostShader,
+    visibility: D3D12_SHADER_VISIBILITY,
+    params: &mut Vec<D3D12_ROOT_PARAMETER1>,
+    ranges: &mut Vec<Box<D3D12_DESCRIPTOR_RANGE1>>,
+    samplers: &mut Vec<D3D12_STATIC_SAMPLER_DESC>,
+    user_data: &mut Option<(u32, u32)>,
+    root_cbvs: &mut Vec<(u8, u32)>,
+    promoted_cbvs:&mut Vec<(u8,u32,u32)>,
+    root_srvs: &mut Vec<(u8, u32)>,
+    root_uavs: &mut Vec<(u8, u32)>,
+    aniso_point_mip_ok: bool,
+) {
+    let dwords = t.user_data_dwords();
+    if dwords > 0 {
+        *user_data = Some((params.len() as u32, dwords));
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: USER_DATA_SPACE,
+                    Num32BitValues: dwords,
+                },
+            },
+            ShaderVisibility: visibility,
+        });
+    }
+    for (slots, kind, out) in [
+        (&t.root_cbvs, D3D12_ROOT_PARAMETER_TYPE_CBV, root_cbvs),
+        (&t.root_srvs, D3D12_ROOT_PARAMETER_TYPE_SRV, root_srvs),
+        (&t.root_uavs, D3D12_ROOT_PARAMETER_TYPE_UAV, root_uavs),
+    ] {
+        for &slot in slots {
+            let uav = kind == D3D12_ROOT_PARAMETER_TYPE_UAV;
+            let tabled = if uav {
+                !(slot == vi8_shader::emit::SLOT_FAULTS
+                    || slot == vi8_shader::emit::sites::SLOT_RT_COUNTS
+                    || crate::rt::is_positions_slot(slot))
+            } else {
+                kind == D3D12_ROOT_PARAMETER_TYPE_SRV && slot == vi8_shader::emit::SLOT_TABLES
+            };
+            if tabled {
+                ranges.push(Box::new(D3D12_DESCRIPTOR_RANGE1 {
+                    RangeType: if uav {
+                        D3D12_DESCRIPTOR_RANGE_TYPE_UAV
+                    } else {
+                        D3D12_DESCRIPTOR_RANGE_TYPE_SRV
+                    },
+                    NumDescriptors: 1,
+                    BaseShaderRegister: u32::from(slot),
+                    RegisterSpace: ROOT_CBV_SPACE,
+                    Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                        | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE,
+                    OffsetInDescriptorsFromTableStart: 0,
+                }));
+                let range: *const D3D12_DESCRIPTOR_RANGE1 = &**ranges.last().expect("just appended");
+                out.push((slot, params.len() as u32));
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 {
+                            NumDescriptorRanges: 1,
+                            pDescriptorRanges: range,
+                        },
+                    },
+                    ShaderVisibility: visibility,
+                });
+                continue;
+            }
+            let param=params.len() as u32;
+            if kind==D3D12_ROOT_PARAMETER_TYPE_CBV
+                && let Some(&(_,table_slot,entry))=t.promoted_cbvs.iter().find(|&&(reg,_,_)|reg==slot)
+            {
+                promoted_cbvs.push((table_slot,entry,param));
+            } else {
+                out.push((slot,param));
+            }
+            params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: kind,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: u32::from(slot),
+                        RegisterSpace: ROOT_CBV_SPACE,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                    },
+                },
+                ShaderVisibility: visibility,
+            });
+        }
+    }
+    for (n, s) in t.static_samplers.iter().enumerate() {
+        samplers.push(D3D12_STATIC_SAMPLER_DESC {
+            Filter: D3D12_FILTER(sanitize_sampler_filter(s.filter, aniso_point_mip_ok) as i32),
+            AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
+            AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
+            AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
+            MipLODBias: s.mip_lod_bias,
+            MaxAnisotropy: s.max_anisotropy,
+            ComparisonFunc: D3D12_COMPARISON_FUNC(s.comparison as i32),
+            BorderColor: D3D12_STATIC_BORDER_COLOR(s.border as i32),
+            MinLOD: s.min_lod,
+            MaxLOD: s.max_lod,
+            ShaderRegister: n as u32,
+            RegisterSpace: SAMPLER_SPACE,
+            ShaderVisibility: visibility,
+        });
+    }
+}
+
+fn mesh_compute_extras(params: &mut Vec<D3D12_ROOT_PARAMETER1>, emu: &vi8_shader::emit::MeshEmu) -> (u32, Option<u32>, Option<u32>) {
+    let cs_uav_param = params.len() as u32;
+    params.push(D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                ShaderRegister: 0,
+                RegisterSpace: vi8_shader::emit::MESH_EMU_SPACE,
+                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    });
+    let (cs_base_param, cs_map_param) = if emu.reads_group_id {
+        let bp = params.len() as u32;
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS {
+                    ShaderRegister: 0,
+                    RegisterSpace: vi8_shader::emit::MESH_EMU_SPACE,
+                    Num32BitValues: 1,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        });
+        let mp = params.len() as u32;
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                    ShaderRegister: 0,
+                    RegisterSpace: vi8_shader::emit::MESH_EMU_SPACE,
+                    Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        });
+        (Some(bp), Some(mp))
+    } else {
+        (None, None)
+    };
+    (cs_uav_param, cs_base_param, cs_map_param)
+}
+
+pub(super) fn warm_mesh_compute(shader: &vi8_shader::emit::HostShader) -> Result<(), String> {
+    let host = crate::host::host().ok_or("no runtime D3D12 device")?;
+    warm_mesh_compute_on(&host.device, shader, !host.is_amd() || amd_aniso_point_mip_supported(&host.device))
+}
+
+fn warm_mesh_compute_on(device: &ID3D12Device, shader: &vi8_shader::emit::HostShader, aniso_point_mip_ok: bool) -> Result<(), String> {
+    let emu = shader.mesh_emu.as_ref().ok_or("not an emulated mesh shader")?;
+    let mut params = Vec::new();
+    let mut ranges = Vec::new();
+    let mut samplers = Vec::new();
+    mesh_stage_root(
+        shader, D3D12_SHADER_VISIBILITY_ALL, &mut params, &mut ranges, &mut samplers,
+        &mut None, &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), &mut Vec::new(), aniso_point_mip_ok,
+    );
+    mesh_compute_extras(&mut params, emu);
+    let (root, blob) = root_signature(device, &params, &samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED).map_err(|e| e.to_string())?;
+    let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+        pRootSignature: unsafe { std::mem::transmute_copy(&root) },
+        CS: D3D12_SHADER_BYTECODE { pShaderBytecode: shader.dxil.as_ptr().cast(), BytecodeLength: shader.dxil.len() },
+        ..Default::default()
+    };
+    let name = super::blobs::name("mesh-emu-cs", &blob, &[&shader.dxil], "");
+    super::blobs::pipeline(&name, "mesh-emu-cs", |cached| unsafe {
+        device.CreateComputePipelineState(&*with_cached(&desc, cached.cached, |d, c| d.CachedPSO = c))
+    }).map(drop).map_err(|e| e.to_string())
+}
+
+fn mesh_replacement_retry(code: windows::core::HRESULT) -> bool {
+    use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
+    code == E_FAIL || code == E_INVALIDARG
+}
+
+#[test]
+#[ignore = "requires DXC-generated DXIL and Windows D3D12 WARP"]
+fn native_mesh_prepare_reproduces_stage_mismatch_on_warp() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory4};
+    let device = unsafe {
+        let mut debug: Option<ID3D12Debug> = None;
+        if D3D12GetDebugInterface(&mut debug).is_ok() {
+            if let Some(debug) = debug { debug.EnableDebugLayer(); }
+        }
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>().expect("DXGI factory");
+        let warp: IDXGIAdapter = factory.EnumWarpAdapter().expect("WARP adapter");
+        let mut device: Option<ID3D12Device> = None;
+        D3D12CreateDevice(&warp, D3D_FEATURE_LEVEL_12_0, &mut device).expect("WARP device");
+        device.expect("WARP device")
+    };
+    let old = unsafe { vi8_shader::emit::host::Host::with_creator(device.clone(), vi8_shader::emit::host::create_pipeline) };
+    let fixture = std::path::PathBuf::from(std::env::var_os("LARP_MESH_PREPARE_FIXTURE").expect("fixture path"));
+    for reads_group_id in [false, true] {
+        let path = fixture.join(if reads_group_id { "mesh-group.dxil" } else { "mesh-basic.dxil" });
+        let mut shader = vi8_shader::emit::host::stub_ps();
+        shader.stage = vi8_shader::HwStage::Ms;
+        shader.dxil = std::fs::read(path).expect("DXC compute fixture");
+        shader.mesh_emu = Some(vi8_shader::emit::MeshEmu {
+            threads: 32, max_vertices: 3, max_primitives: 1,
+            vertex_dwords: 4, prim_dwords: 0, reads_group_id,
+            vertex_outputs: Vec::new(), prim_outputs: Vec::new(),
+        });
+        let stub_ps = vi8_shader::emit::host::stub_ps();
+        let failure = old.mesh_pipeline(&shader, &stub_ps).err().expect("old path must reject compute DXIL as mesh");
+        eprintln!("OLD_PATH_REPRODUCED group={reads_group_id}: {failure}");
+        if let Ok(queue) = device.cast::<ID3D12InfoQueue>() {
+            unsafe { queue.ClearStoredMessages(); }
+        }
+        warm_mesh_compute_on(&device, &shader, true).expect("fixed native compute PSO must succeed");
+        if let Ok(queue) = device.cast::<ID3D12InfoQueue>() {
+            unsafe {
+                for i in 0..queue.GetNumStoredMessages() {
+                    let mut len = 0usize;
+                    queue.GetMessage(i, None, &mut len).expect("debug message size");
+                    let mut buffer = vec![0u64; len.div_ceil(8)];
+                    let ptr = buffer.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                    queue.GetMessage(i, Some(ptr), &mut len).expect("debug message");
+                    let severity = (*ptr).Severity;
+                    assert!(severity != D3D12_MESSAGE_SEVERITY_ERROR && severity != D3D12_MESSAGE_SEVERITY_CORRUPTION, "fixed PSO generated D3D12 error");
+                }
+            }
+        }
+        unsafe { device.GetDeviceRemovedReason() }.expect("device must remain healthy");
+        eprintln!("FIXED_PATH_PASSED group={reads_group_id}");
+    }
+}
+
+#[test]
+fn mesh_promoted_cbv_root_mapping_is_exact_and_opt_in() {
+    let mut shader=vi8_shader::emit::host::stub_ps();
+    let reg=vi8_shader::emit::PROMOTED_CBV_BASE;
+    shader.root_cbvs=vec![1,reg,reg+1];
+    shader.promoted_cbvs=vec![(reg,3,17),(reg+1,5,23)];
+    assert!(!mesh_cbv_promotion_ok(&shader,false));
+    assert!(mesh_cbv_promotion_ok(&shader,true));
+    for visibility in [D3D12_SHADER_VISIBILITY_ALL,D3D12_SHADER_VISIBILITY_PIXEL] {
+        let mut params=Vec::new();let mut ranges=Vec::new();let mut samplers=Vec::new();
+        let mut ud=None;let mut cbvs=Vec::new();let mut promoted=Vec::new();
+        mesh_stage_root(&shader,visibility,&mut params,&mut ranges,&mut samplers,&mut ud,
+            &mut cbvs,&mut promoted,&mut Vec::new(),&mut Vec::new(),true);
+        assert_eq!(cbvs.len(),1);
+        assert_eq!(promoted.len(),2);
+        for (i,&(slot,entry,param)) in promoted.iter().enumerate() {
+            assert_eq!((slot,entry),[(3,17),(5,23)][i]);
+            assert_eq!(params[param as usize].ParameterType,D3D12_ROOT_PARAMETER_TYPE_CBV);
+            assert_eq!(params[param as usize].ShaderVisibility,visibility);
+            let d=unsafe{params[param as usize].Anonymous.Descriptor};
+            assert_eq!(d.ShaderRegister,u32::from(reg)+i as u32);
+            assert_eq!(d.RegisterSpace,ROOT_CBV_SPACE);
+        }
+    }
+    shader.promoted_cbvs.push((reg,2,9));
+    assert!(!mesh_cbv_promotion_ok(&shader,true));
+    shader.promoted_cbvs.pop();
+    shader.root_cbvs.pop();
+    assert!(!mesh_cbv_promotion_ok(&shader,true));
+    shader.root_cbvs.push(reg+1);
+    shader.promoted_srvs.push((0,1,2,16));
+    assert!(!mesh_cbv_promotion_ok(&shader,true));
+}
+
+#[test]
+fn warp_mesh_promoted_cbv_root_replays_exact_values() {
+    let thread=std::thread::current();
+    if crate::descriptor::stage::run_isolated(thread.name().unwrap()){return;}
+    use windows::Win32::Graphics::Direct3D::{D3D_FEATURE_LEVEL_12_0,Fxc::D3DCompile};
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1,IDXGIAdapter,IDXGIFactory4};
+    use windows::core::s;
+    unsafe {
+        let mut debug:Option<ID3D12Debug>=None;
+        if D3D12GetDebugInterface(&mut debug).is_ok(){if let Some(d)=debug{d.EnableDebugLayer();}}
+        let adapter:IDXGIAdapter=CreateDXGIFactory1::<IDXGIFactory4>().unwrap().EnumWarpAdapter().unwrap();
+        let mut device:Option<ID3D12Device>=None;
+        D3D12CreateDevice(&adapter,D3D_FEATURE_LEVEL_12_0,&mut device).unwrap();
+        let device=device.unwrap();
+        let mut shader=vi8_shader::emit::host::stub_ps();
+        shader.user_data.clear();shader.static_samplers.clear();shader.root_srvs.clear();shader.root_uavs.clear();
+        let reg=vi8_shader::emit::PROMOTED_CBV_BASE;
+        shader.root_cbvs=vec![reg,reg+1];
+        shader.promoted_cbvs=vec![(reg,3,17),(reg+1,5,23)];
+        let mut params=Vec::new();let mut ranges=Vec::new();let mut samplers=Vec::new();
+        let mut promoted=Vec::new();
+        mesh_stage_root(&shader,D3D12_SHADER_VISIBILITY_ALL,&mut params,&mut ranges,&mut samplers,
+            &mut None,&mut Vec::new(),&mut promoted,&mut Vec::new(),&mut Vec::new(),true);
+        assert_eq!(promoted,[(3,17,0),(5,23,1)]);
+        let emu=vi8_shader::emit::MeshEmu{
+            threads:1,max_vertices:3,max_primitives:1,vertex_dwords:4,prim_dwords:0,
+            reads_group_id:false,vertex_outputs:Vec::new(),prim_outputs:Vec::new(),
+        };
+        let (output,_,_)=mesh_compute_extras(&mut params,&emu);
+        let (root,_)=root_signature(&device,&params,&samplers,D3D12_ROOT_SIGNATURE_FLAG_NONE).unwrap();
+        let source=format!(
+            "cbuffer A: register(b{}, space{}) {{ uint a; }} cbuffer B: register(b{}, space{}) {{ uint b; }} RWByteAddressBuffer Out: register(u0, space{}); [numthreads(1,1,1)] void main() {{ Out.Store(0,a+3*b); }}",
+            reg,ROOT_CBV_SPACE,reg+1,ROOT_CBV_SPACE,vi8_shader::emit::MESH_EMU_SPACE);
+        let mut code=None;let mut errors=None;
+        let result=D3DCompile(source.as_ptr().cast(),source.len(),s!("mesh-promoted-cbv"),
+            None,None,s!("main"),s!("cs_5_1"),0,0,&mut code,Some(&mut errors));
+        if let Err(e)=result {
+            let error=errors.as_ref().map(|b|std::slice::from_raw_parts(b.GetBufferPointer().cast::<u8>(),b.GetBufferSize())).unwrap_or_default();
+            panic!("{e}: {}",String::from_utf8_lossy(error));
+        }
+        let code=code.unwrap();
+        let desc=D3D12_COMPUTE_PIPELINE_STATE_DESC{
+            pRootSignature:std::mem::ManuallyDrop::new(Some(root.clone())),
+            CS:D3D12_SHADER_BYTECODE{pShaderBytecode:code.GetBufferPointer(),BytecodeLength:code.GetBufferSize()},
+            ..Default::default()
+        };
+        let pso:ID3D12PipelineState=device.CreateComputePipelineState(&desc).unwrap();
+        let make=|heap_type,state,flags|{
+            let heap=D3D12_HEAP_PROPERTIES{Type:heap_type,CreationNodeMask:1,VisibleNodeMask:1,..Default::default()};
+            let desc=D3D12_RESOURCE_DESC{Dimension:D3D12_RESOURCE_DIMENSION_BUFFER,Width:4096,Height:1,
+                DepthOrArraySize:1,MipLevels:1,SampleDesc:DXGI_SAMPLE_DESC{Count:1,Quality:0},
+                Layout:D3D12_TEXTURE_LAYOUT_ROW_MAJOR,Flags:flags,..Default::default()};
+            let mut resource:Option<ID3D12Resource>=None;
+            device.CreateCommittedResource(&heap,D3D12_HEAP_FLAG_NONE,&desc,state,None,&mut resource).unwrap();
+            resource.unwrap()
+        };
+        let mut uploads=Vec::new();
+        for value in [2u32,5,11,19] {
+            let upload=make(D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ,D3D12_RESOURCE_FLAG_NONE);
+            let mut ptr=std::ptr::null_mut();
+            upload.Map(0,None,Some(&mut ptr)).unwrap();
+            *ptr.cast::<u32>()=value;upload.Unmap(0,None);
+            uploads.push(upload);
+        }
+        let card=make(D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        let back=make(D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_FLAG_NONE);
+        let alloc:ID3D12CommandAllocator=device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+        let list:ID3D12GraphicsCommandList=device.CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,&alloc,None).unwrap();
+        let queue:ID3D12CommandQueue=device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC{
+            Type:D3D12_COMMAND_LIST_TYPE_DIRECT,..Default::default()}).unwrap();
+        list.SetComputeRootSignature(&root);list.SetPipelineState(&pso);
+        for (i,(a,b)) in [(0usize,1usize),(2,3),(1,0),(0,3)].into_iter().enumerate(){
+            list.SetComputeRootConstantBufferView(promoted[0].2,uploads[a].GetGPUVirtualAddress());
+            list.SetComputeRootConstantBufferView(promoted[1].2,uploads[b].GetGPUVirtualAddress());
+            list.SetComputeRootUnorderedAccessView(output,card.GetGPUVirtualAddress()+i as u64*256);
+            list.Dispatch(1,1,1);
+        }
+        list.ResourceBarrier(&[crate::host::transition(&card,D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+        list.CopyBufferRegion(&back,0,&card,0,1024);
+        list.Close().unwrap();let cmd:ID3D12CommandList=list.cast().unwrap();
+        queue.ExecuteCommandLists(&[Some(cmd)]);
+        let fence:ID3D12Fence=device.CreateFence(0,D3D12_FENCE_FLAG_NONE).unwrap();
+        queue.Signal(&fence,1).unwrap();
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(30);
+        while fence.GetCompletedValue()<1 {
+            device.GetDeviceRemovedReason().unwrap();assert!(std::time::Instant::now()<deadline);
+            std::thread::yield_now();
+        }
+        device.GetDeviceRemovedReason().unwrap();
+        let mut ptr=std::ptr::null_mut();back.Map(0,None,Some(&mut ptr)).unwrap();
+        for (i,expected) in [17u32,68,11,59].into_iter().enumerate(){
+            assert_eq!(*ptr.cast::<u32>().add(i*64),expected);
+        }
+        back.Unmap(0,None);
+        if let Ok(info)=device.cast::<ID3D12InfoQueue>() {
+            for i in 0..info.GetNumStoredMessages(){
+                let mut size=0;if info.GetMessage(i,None,&mut size).is_err()||size==0{continue;}
+                let mut storage=vec![0u64;size.div_ceil(8)];
+                let m=storage.as_mut_ptr().cast::<D3D12_MESSAGE>();
+                info.GetMessage(i,Some(m),&mut size).unwrap();
+                assert!((*m).Severity.0>D3D12_MESSAGE_SEVERITY_ERROR.0,
+                    "{}",String::from_utf8_lossy(std::slice::from_raw_parts((*m).pDescription,(*m).DescriptionByteLength)));
+            }
+        }
+    }
+}
+
+#[test]
+fn mesh_compute_root_extras_match_group_id_layout() {
+    for reads_group_id in [false, true] {
+        let emu = vi8_shader::emit::MeshEmu {
+            threads: 32, max_vertices: 3, max_primitives: 1,
+            vertex_dwords: 4, prim_dwords: 0, reads_group_id,
+            vertex_outputs: Vec::new(), prim_outputs: Vec::new(),
+        };
+        let mut params = Vec::new();
+        let (uav, base, map) = mesh_compute_extras(&mut params, &emu);
+        assert_eq!(uav, 0);
+        assert_eq!(params[0].ParameterType, D3D12_ROOT_PARAMETER_TYPE_UAV);
+        if reads_group_id {
+            assert_eq!((base, map), (Some(1), Some(2)));
+            assert_eq!(params[1].ParameterType, D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS);
+            assert_eq!(params[2].ParameterType, D3D12_ROOT_PARAMETER_TYPE_SRV);
+            assert_eq!(params.len(), 3);
+        } else {
+            assert_eq!((base, map), (None, None));
+            assert_eq!(params.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn mesh_replacement_retry_does_not_retry_abort_or_device_removed() {
+    use windows::Win32::Foundation::{E_ABORT, E_FAIL, E_INVALIDARG, E_OUTOFMEMORY};
+    assert!(mesh_replacement_retry(E_FAIL));
+    assert!(mesh_replacement_retry(E_INVALIDARG));
+    assert!(!mesh_replacement_retry(E_ABORT));
+    assert!(!mesh_replacement_retry(E_OUTOFMEMORY));
+    assert!(!mesh_replacement_retry(windows::core::HRESULT(0x887A0005u32 as i32)));
+}
+
+// #2396: a broad set from one RTX 4070, not a list of proven bad shaders.
+// Only parse it when an NVIDIA user opts in. No work on the draw path.
+const MATERIAL_PROFILE: &str = include_str!("nvidia_materials.txt");
+static MATERIAL_HASHES: LazyLock<HashSet<&str>> = LazyLock::new(|| {
+    MATERIAL_PROFILE
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .flat_map(str::split_ascii_whitespace)
+        .collect()
+});
+
+fn material_guard(shaders: &[Arc<Shader>], nvidia: bool, enabled: bool) -> bool {
+    nvidia && enabled && shaders.iter().any(|s| {
+        s.stage != "compute" && MATERIAL_HASHES.contains(s.hash.as_str())
+    })
+}
+
 impl HostPipeline {
     /// A host pipeline for vertex and pixel shaders with the graphics
     /// state `g`, or for one compute shader. With `quad`, the quad mask
@@ -1527,7 +2364,14 @@ impl HostPipeline {
             }
         }
         // Either reason keeps the whole pipeline on unpromoted, uninlined stages.
-        let guarded = reason.is_some();
+        static MATERIALS: LazyLock<bool> =
+            LazyLock::new(|| std::env::var("LARP_NVIDIA_MATERIAL_FLICKER").as_deref() == Ok("1"));
+        let material = material_guard(shaders, *MATERIALS && crate::vendor::nvidia(), *MATERIALS);
+        if material {
+            static FIRST: std::sync::Once = std::sync::Once::new();
+            FIRST.call_once(|| tracing::info!(?shaders, "NVIDIA material flicker guard active"));
+        }
+        let guarded = reason.is_some() || material;
         let lean = if guarded { LeanStages::All } else { LeanStages::None };
         let build = || BuiltPipeline::build(shaders, g, quad, false, lean);
         let inline_only = !guarded && matches!(shaders, [cs] if cs.stage == "compute"
@@ -1565,8 +2409,21 @@ impl HostPipeline {
             [stage] if built.compute => super::rr_raw::RawSibling::of(stage, &built.root),
             _ => None,
         };
+        let primary=built.pso.as_raw() as usize;
+        let mut alternates=[0usize;5];
+        let mut count=0;
+        if let Some(e)=&built.mesh_emu {
+            alternates[count]=e.cs_pso.as_raw() as usize;count+=1;
+            if let Some(p)=&e.indexed_pso {alternates[count]=p.as_raw() as usize;count+=1;}
+            if let Some(f)=&e.fused_direct {alternates[count]=f.cs_pso.as_raw() as usize;count+=1;}
+            if let Some(f)=&e.fast {
+                alternates[count]=f.cs_pso.as_raw() as usize;count+=1;
+                alternates[count]=f.gfx_pso.as_raw() as usize;count+=1;
+            }
+        }
+        let first_bind=Arc::new(FirstBindSet::new(primary,alternates[..count].iter().copied()));
         Some(HostPipeline {
-            built, indirect, raw, first_bind: FirstBind::default(), static_data_params, rtas_params, view_uses, share_inputs,
+            built, indirect, raw, first_bind, static_data_params, rtas_params, view_uses, share_inputs,
         })
     }
 }
@@ -1648,7 +2505,7 @@ impl HostPipeline {
         }
         // The variant's pixel stage where the pipeline has none.
         let quad_stage = match (quad, find("pixel"), mesh.or(find("vertex"))) {
-            (true, None, Some(first)) => Some(super::quad_mask_stage(first)?),
+            (true, None, Some(first)) => Some(super::quad_mask_stage(first, fallback)?),
             _ => None,
         };
         // Each stage, and whether it runs its program's quad mask variant.
@@ -1665,11 +2522,13 @@ impl HostPipeline {
             stages.extend(quad_stage.as_ref().map(|ps| (ps, D3D12_SHADER_VISIBILITY_PIXEL, false)));
             stages
         };
-        if mesh.is_some() && !host()?.mesh_shaders() {
-            return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
+        if mesh.is_some() && !host()?.mesh_shaders()
+            && !vi8_shader::emit::mesh_emulation()
+        {
+            return refuse("the host GPU has no mesh shaders (or no shader model 6.6), and no mesh emulation is active", shaders);
         }
         fn translation(s: &Shader, quad: bool, fallback: bool, lean: bool) -> Option<&Translated> {
-            if lean {
+            if lean && !s.lean_keeps_replacement(quad, fallback) {
                 s.unpromoted_translated(quad)
             } else if quad {
                 s.quad_translated()
@@ -1682,20 +2541,25 @@ impl HostPipeline {
         let mut can_fallback = false;
         for (i, &(s, _, masked)) in stages.iter().enumerate() {
             let selected = translation(s, masked, fallback, lean.of(i))?;
-            can_fallback |= lean.can_fallback(fallback, i, masked, selected.replaced);
+            can_fallback |= lean.can_fallback(fallback, i, masked, selected.replaced)
+                || (!fallback
+                    && !masked
+                    && lean.of(i)
+                    && selected.replaced
+                    && s.lean_keeps_replacement(masked, fallback));
         }
         let mut dxils: Vec<Option<Arc<[u8]>>> = stages
             .iter()
             .enumerate()
             .map(|(i, &(s, _, quad))| s.dxil_bytes_for(quad, fallback, lean.of(i)))
             .collect();
-        if dxils.iter().any(Option::is_none) {
+        if dxils.iter().any(|bytes| bytes.as_deref().is_none_or(|code| code.is_empty())) {
             tracing::warn!(?shaders, "host pipeline: shader DXIL unavailable");
             return None;
         }
         if let Some(ms) = mesh.filter(|_| dxils.len() == 2) {
             let original = translation(ms, false, fallback, lean.of(0))?;
-            if !original.replaced && !ms.container.is_empty() {
+            if original.host.mesh_emu.is_none() && !original.replaced && !ms.container.is_empty() {
                 let linked = vi8_shader::emit::link_mesh(
                     &ms.container, dxils[0].as_deref()?, dxils[1].as_deref()?, lean.of(0),
                 );
@@ -1730,6 +2594,7 @@ impl HostPipeline {
             return refuse("graphics state not kept (plain description)", shaders);
         }
         let host = host()?;
+        let aniso_point_mip_ok = !host.is_amd() || amd_aniso_point_mip_supported(&host.device);
         let any_stage_stores = stages
             .iter()
             .enumerate()
@@ -1754,6 +2619,588 @@ impl HostPipeline {
         };
         let mut shared_sys_srvs: Vec<(u8, u32)> = Vec::new();
 
+        // Emulated mesh pipeline path: split into a compute pipeline (MS -> CS_6_6
+        // writing packed vertices/primitives to `u0, space 3`) and a plain graphics
+        // pipeline (generated unpack VS_6_6 reading `t0, space 3` + optional title PS).
+        if let Some(ms_shader) = mesh
+            && let Some(ms_translated) = translation(ms_shader, false, fallback, lean.of(0))
+            && let Some(emu_meta) = ms_translated.host.mesh_emu.clone()
+        {
+            let Some(g) = g else {
+                return refuse("graphics state not kept (emulated mesh)", shaders);
+            };
+            let mut retained_mesh_cbvs=false;
+            let promoted_ok=stages.iter().enumerate().all(|(i,&(shader,_,q))| {
+                let Some(t)=translation(shader,q,fallback,lean.of(i)) else{return false;};
+                if !t.host.has_promotions() {return true;}
+                let plan=t.plan();
+                let supported=mesh_cbv_promotion_ok(&t.host,crate::mesh_emu::promoted_cbvs_enabled())
+                    && !t.replaced && !t.stores && !t.stores_images && !t.stores_by_address
+                    && plan.inline.is_none() && !plan.needs_inline_v2;
+                retained_mesh_cbvs|=supported;
+                supported
+            });
+            if !promoted_ok {
+                if lean != LeanStages::All {
+                    return Self::build(shaders, Some(g), quad, fallback, LeanStages::All);
+                }
+                return refuse("emulated mesh stage still has promoted bindings", shaders);
+            }
+            let sample_mask = if quad { u32::MAX } else { g.sample_mask };
+            let state = if quad { format!("{} quad mask", g.describe()) } else { g.describe().to_owned() };
+            let graphics_compat = CompatibleGraphics::new(&host.device, g, shaders);
+            let mesh_depth_bounds = g.depth_bounds && host.depth_bounds();
+            let blob_state = graphics_compat.cache_key(&state, mesh_depth_bounds);
+            let make_emu_gfx = |root: &ID3D12RootSignature, desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, kind: &str, name: &str| {
+                if mesh_depth_bounds {
+                    graphics_depth_bounds_pipeline(&host.device, root, desc, g.depth1(), name)
+                } else {
+                    super::blobs::pipeline(name, kind, |cached| unsafe {
+                        host.device.CreateGraphicsPipelineState(&*with_cached(desc, cached.cached, |d, c| d.CachedPSO = c))
+                    })
+                }
+            };
+
+            // Helper to append one stage's root parameters and static samplers.
+            let push_stage = |shader: &Arc<Shader>,
+                              i: usize,
+                              visibility: D3D12_SHADER_VISIBILITY,
+                              stage_quad: bool,
+                              params: &mut Vec<D3D12_ROOT_PARAMETER1>,
+                              ranges: &mut Vec<Box<D3D12_DESCRIPTOR_RANGE1>>,
+                              samplers: &mut Vec<D3D12_STATIC_SAMPLER_DESC>|
+             -> Option<Stage> {
+                let translated = translation(shader, stage_quad, fallback, lean.of(i))?;
+                let t = &translated.host;
+                let stage_lean = lean.of(i) && !shader.lean_keeps_replacement(stage_quad, fallback);
+                let mut stage = Stage {
+                    shader: shader.clone(),
+                    user_data: None,
+                    root_cbvs: Vec::new(),
+                    promoted_cbvs: Vec::new(),
+                    promoted_srvs: Vec::new(),
+                    promoted_table_srvs: Vec::new(),
+                    promoted_bundle: None,
+                    promoted_samplers: Vec::new(),
+                    promoted_table_uavs: Vec::new(),
+                    promoted_uav_bundle: None,
+                    root_srvs: Vec::new(),
+                    root_uavs: Vec::new(),
+                    walks_listed: !t.root_srvs.iter().any(|&s| vi8_shader::emit::sites::is_rtas_slot(s))
+                        && u64::from_str_radix(&shader.hash, 16).is_ok_and(vi8_shader::emit::sites::listed),
+                    heap_structures: !stage_lean && !fallback && crate::shader_replace::heap_structures(&shader.hash),
+                    quad: stage_quad,
+                    fallback: fallback && !stage_lean && !stage_quad && shader.translated().is_some_and(|t| t.replaced),
+                    lean: stage_lean,
+                    plan: translated.plan(),
+                };
+                mesh_stage_root(
+                    t, visibility, params, ranges, samplers,
+                    &mut stage.user_data, &mut stage.root_cbvs, &mut stage.promoted_cbvs, &mut stage.root_srvs, &mut stage.root_uavs, aniso_point_mip_ok,
+                );
+                Some(stage)
+            };
+
+            // 1. Compute root signature & PSO for the emulated mesh CS (`cs_6_6`).
+            let mut cs_params = Vec::new();
+            let mut cs_ranges = Vec::new();
+            let mut cs_samplers = Vec::new();
+            let cs_stage = push_stage(
+                ms_shader,
+                0,
+                D3D12_SHADER_VISIBILITY_ALL,
+                false,
+                &mut cs_params,
+                &mut cs_ranges,
+                &mut cs_samplers,
+            )?;
+            let (cs_uav_param, cs_base_param, cs_map_param) = mesh_compute_extras(&mut cs_params, &emu_meta);
+            let (cs_root, cs_root_blob) = match root_signature(&host.device, &cs_params, &cs_samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "mesh emulation: CS root signature refused");
+                    if retained_mesh_cbvs && lean!=LeanStages::All && mesh_replacement_retry(e.code()) {
+                        return Self::build(shaders,Some(g),quad,fallback,LeanStages::All);
+                    }
+                    if can_fallback && mesh_replacement_retry(e.code()) {
+                        return Self::build(shaders, Some(g), quad, true, lean);
+                    }
+                    return None;
+                }
+            };
+            // Translated::store_dxil moves the code out of host.dxil. Keep the
+            // selected stage bytes alive through PSO creation, even after shedding.
+            let ms_dxil = dxils.first()?.as_deref()?;
+            let ps_dxil = if stages.len() > 1 {
+                Some(dxils.get(1)?.as_deref()?)
+            } else {
+                None
+            };
+            let create_cs = |dxil: &[u8]| {
+                let cs_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: unsafe { std::mem::transmute_copy(&cs_root) },
+                    CS: D3D12_SHADER_BYTECODE { pShaderBytecode: dxil.as_ptr().cast(), BytecodeLength: dxil.len() },
+                    ..Default::default()
+                };
+                let cs_name = super::blobs::name("mesh-emu-cs", &cs_root_blob, &[dxil], "");
+                super::blobs::pipeline(&cs_name, "mesh-emu-cs", |cached| unsafe {
+                    host.device.CreateComputePipelineState(&*with_cached(&cs_desc, cached.cached, |d, c| d.CachedPSO = c))
+                })
+            };
+            let pruned = (|| {
+                if !std::env::var_os("LARP_MESH_PRUNE_OUTPUTS").is_some_and(|v| v == "1")
+                    || ms_translated.replaced || quad_stage.is_some()
+                {
+                    return None;
+                }
+                let mut cs = crate::shader_cache::mesh_output_pruned_shader(&ms_shader.container, &emu_meta, ps_dxil).ok()?;
+                if !mesh_fast_interface_matches(&ms_translated.host, &cs)
+                    || cs.mesh_emu.as_ref() != Some(&emu_meta)
+                {
+                    return None;
+                }
+                let mut validator = vi8_shader::emit::validator::Validator::load(vi8_shader::emit::validator::Validator::default_path().as_deref()).ok()?;
+                validator.validate(&mut cs.dxil).ok()?;
+                let pso = create_cs(&cs.dxil).ok()?;
+                tracing::info!(?shaders, depth_only = ps_dxil.is_none(), "mesh output pruning enabled for pipeline");
+                Some(pso)
+            })();
+            let pruned_outputs = pruned.is_some();
+            let cs_pso = match pruned.map(Ok).unwrap_or_else(|| create_cs(ms_dxil)) {
+                Ok(pso) => pso,
+                Err(e) => {
+                    if e.code() != windows::Win32::Foundation::E_ABORT {
+                        tracing::warn!(error = %e, ?shaders, "mesh emulation: CS PSO refused");
+                        host.log_messages();
+                        if retained_mesh_cbvs && lean!=LeanStages::All && mesh_replacement_retry(e.code()) {
+                            return Self::build(shaders,Some(g),quad,fallback,LeanStages::All);
+                        }
+                        if can_fallback && mesh_replacement_retry(e.code()) {
+                            return Self::build(shaders, Some(g), quad, true, lean);
+                        }
+                    }
+                    return None;
+                }
+            };
+            crate::host::name(&cs_pso, || format!("mesh-emu-cs {shaders:?}"));
+
+            let unpack_vs = match vi8_shader::emit::unpack_vertex_shader(&emu_meta, ps_dxil) {
+                Ok(vs) => vs,
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "mesh emulation: unpack vertex shader failed");
+                    return None;
+                }
+            };
+
+            if std::env::var_os("LARP_MESH_EMU_VALIDATE_VS").is_some_and(|v| v == "1") {
+                use vi8_shader::emit::validator::Validator;
+                use std::sync::{Mutex, OnceLock, atomic::{AtomicUsize, Ordering}};
+                static VALIDATOR: OnceLock<Mutex<Result<Validator, String>>> = OnceLock::new();
+                static PASSED: AtomicUsize = AtomicUsize::new(0);
+                static FAILED: AtomicUsize = AtomicUsize::new(0);
+                let mut validator = VALIDATOR.get_or_init(|| {
+                    let v = Validator::load(Validator::default_path().as_deref());
+                    if let Err(e) = &v {
+                        tracing::warn!(error = %e, "mesh emulation: DXIL validator unavailable");
+                    }
+                    Mutex::new(v)
+                }).lock().unwrap_or_else(|e| e.into_inner());
+                if let Ok(v) = &mut *validator {
+                    let mut copy = unpack_vs.clone();
+                    match v.validate(&mut copy) {
+                        Ok(()) => {
+                            let n = PASSED.fetch_add(1, Ordering::Relaxed) + 1;
+                            if n == 1 || n % 1000 == 0 {
+                                tracing::info!(passed = n, failed = FAILED.load(Ordering::Relaxed),
+                                    "mesh emulation: unpack VS DXIL validation");
+                            }
+                        }
+                        Err(e) => {
+                            let n = FAILED.fetch_add(1, Ordering::Relaxed) + 1;
+                            tracing::warn!(error = %e, failed = n, ?shaders,
+                                "mesh emulation: unpack VS DXIL validation failed");
+                        }
+                    }
+                }
+            }
+
+            // 3. Graphics root signature & PSO (unpack VS + optional title PS).
+            let mut gfx_params = Vec::new();
+            let mut gfx_ranges = Vec::new();
+            let mut gfx_samplers = Vec::new();
+            let mut gfx_bound = Vec::new();
+            for (i, &(shader, visibility, sq)) in stages.iter().enumerate().skip(1) {
+                gfx_bound.push(push_stage(
+                    shader,
+                    i,
+                    visibility,
+                    sq,
+                    &mut gfx_params,
+                    &mut gfx_ranges,
+                    &mut gfx_samplers,
+                )?);
+            }
+            let gfx_srv_param = gfx_params.len() as u32;
+            gfx_params.push(D3D12_ROOT_PARAMETER1 {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+                Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                    Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                        ShaderRegister: 0,
+                        RegisterSpace: vi8_shader::emit::MESH_EMU_SPACE,
+                        Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                    },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+            });
+            let (gfx_root, gfx_root_blob) = match root_signature(&host.device, &gfx_params, &gfx_samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "mesh emulation: GFX root signature refused");
+                    if retained_mesh_cbvs && lean!=LeanStages::All && mesh_replacement_retry(e.code()) {
+                        return Self::build(shaders,Some(g),quad,fallback,LeanStages::All);
+                    }
+                    if can_fallback && mesh_replacement_retry(e.code()) {
+                        return Self::build(shaders, Some(g), quad, true, lean);
+                    }
+                    return None;
+                }
+            };
+            let vs_code = D3D12_SHADER_BYTECODE {
+                pShaderBytecode: unpack_vs.as_ptr().cast(),
+                BytecodeLength: unpack_vs.len(),
+            };
+            let ps_code = D3D12_SHADER_BYTECODE {
+                pShaderBytecode: ps_dxil.map_or(std::ptr::null(), |d| d.as_ptr().cast()),
+                BytecodeLength: ps_dxil.map_or(0, |d| d.len()),
+            };
+            let mut gfx_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+                // SAFETY: borrowed pointer never released by desc.
+                pRootSignature: unsafe { std::mem::transmute_copy(&gfx_root) },
+                VS: vs_code,
+                PS: ps_code,
+                ..Default::default()
+            };
+            gfx_desc.BlendState = graphics_compat.blend;
+            gfx_desc.SampleMask = sample_mask;
+            gfx_desc.RasterizerState = graphics_compat.raster;
+            gfx_desc.DepthStencilState = g.depth;
+            gfx_desc.IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
+            gfx_desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            gfx_desc.NumRenderTargets = g.targets.NumRenderTargets;
+            gfx_desc.RTVFormats = g.targets.RTFormats;
+            gfx_desc.DSVFormat = g.depth_format;
+            gfx_desc.SampleDesc = g.samples;
+            let gfx_name = super::blobs::name(
+                "mesh-emu-gfx",
+                &gfx_root_blob,
+                &[&unpack_vs, ps_dxil.unwrap_or(&[])],
+                &blob_state,
+            );
+            let gfx_pso = match make_emu_gfx(&gfx_root, &gfx_desc, "mesh-emu-gfx", &gfx_name) {
+                Ok(pso) => pso,
+                Err(e) => {
+                    if e.code() != windows::Win32::Foundation::E_ABORT {
+                        tracing::warn!(error = %e, ?shaders, "mesh emulation: GFX PSO refused");
+                        host.log_messages();
+                        if retained_mesh_cbvs && lean!=LeanStages::All && mesh_replacement_retry(e.code()) {
+                            return Self::build(shaders,Some(g),quad,fallback,LeanStages::All);
+                        }
+                        if can_fallback && mesh_replacement_retry(e.code()) {
+                            return Self::build(shaders, Some(g), quad, true, lean);
+                        }
+                    }
+                    return None;
+                }
+            };
+            let packed = (|| {
+                if !std::env::var_os("LARP_MESH_PRUNE_OUTPUTS").is_some_and(|v| v == "2")
+                    || stages.len() != 1 || ps_dxil.is_some() || g.targets.NumRenderTargets != 0
+                    || ms_translated.replaced || quad_stage.is_some() || crate::mesh_emu::fast_enabled()
+                { return None; }
+                let mut cs = crate::shader_cache::mesh_depth_packed_shader(&ms_shader.container, &emu_meta).ok()?;
+                if !mesh_fast_interface_matches(&ms_translated.host, &cs) { return None; }
+                let layout = cs.mesh_emu.take()?;
+                if layout.group_bytes() >= emu_meta.group_bytes() || layout.reads_group_id != emu_meta.reads_group_id { return None; }
+                let mut vs = vi8_shader::emit::unpack_vertex_shader(&layout, None).ok()?;
+                let mut validator = vi8_shader::emit::validator::Validator::load(vi8_shader::emit::validator::Validator::default_path().as_deref()).ok()?;
+                validator.validate(&mut cs.dxil).ok()?;
+                validator.validate(&mut vs).ok()?;
+                let packed_cs = create_cs(&cs.dxil).ok()?;
+                gfx_desc.VS = D3D12_SHADER_BYTECODE { pShaderBytecode: vs.as_ptr().cast(), BytecodeLength: vs.len() };
+                let name = super::blobs::name("mesh-emu-depth-packed-gfx", &gfx_root_blob, &[&vs], &blob_state);
+                let result = make_emu_gfx(&gfx_root, &gfx_desc, "mesh-emu-depth-packed-gfx", &name);
+                gfx_desc.VS = vs_code;
+                let packed_gfx = result.ok()?;
+                tracing::info!(?shaders, original_group_bytes = emu_meta.group_bytes(), packed_group_bytes = layout.group_bytes(), "mesh depth packing enabled for pipeline");
+                Some((packed_cs, packed_gfx, layout, vs, true))
+            })();
+            let (cs_pso, gfx_pso, emu_meta, unpack_vs, pruned_outputs) =
+                packed.unwrap_or((cs_pso, gfx_pso, emu_meta, unpack_vs, pruned_outputs));
+            let vs_code = D3D12_SHADER_BYTECODE { pShaderBytecode: unpack_vs.as_ptr().cast(), BytecodeLength: unpack_vs.len() };
+            gfx_desc.VS = vs_code;
+            crate::host::name(&cs_pso, || format!("mesh-emu-cs {shaders:?}"));
+            crate::host::name(&gfx_pso, || format!("mesh-emu-gfx {shaders:?}"));
+            let guard_positions = vi8_shader::emit::mesh_position_guard_enabled();
+            let indexed_guard = if guard_positions { emu_meta.position_guard_layout() } else { None };
+            let indexed_pso = (|| -> Option<ID3D12PipelineState> {
+                if !crate::mesh_emu::indexed_unpack_enabled() || quad_stage.is_some() || (guard_positions && indexed_guard.is_none()) {
+                    return None;
+                }
+                let mut vs = vi8_shader::emit::unpack_vertex_shader_indexed(&emu_meta, ps_dxil).ok()?;
+                let mut validator = vi8_shader::emit::validator::Validator::load(
+                    vi8_shader::emit::validator::Validator::default_path().as_deref()).ok()?;
+                validator.validate(&mut vs).ok()?;
+                gfx_desc.VS = D3D12_SHADER_BYTECODE {
+                    pShaderBytecode: vs.as_ptr().cast(),
+                    BytecodeLength: vs.len(),
+                };
+                let name = super::blobs::name("mesh-emu-indexed-gfx", &gfx_root_blob, &[&vs, ps_dxil.unwrap_or(&[])], &blob_state);
+                let pso = make_emu_gfx(&gfx_root, &gfx_desc, "mesh-emu-indexed-gfx", &name);
+                gfx_desc.VS = vs_code;
+                let pso = pso.ok()?;
+                tracing::info!(shader = %ms_shader.hash, "mesh indexed unpack accepted");
+                Some(pso)
+            })();
+            let fused_direct = (|| -> Option<FusedMeshPipeline> {
+                if !crate::mesh_emu::fused_index_enabled() || indexed_pso.is_none()
+                    || guard_positions || host.is_amd() || pruned_outputs || crate::mesh_emu::fast_enabled()
+                    || ms_translated.replaced || ms_translated.stores || ms_translated.stores_by_address
+                    || ms_translated.stores_images || !ms_translated.host.root_uavs.is_empty()
+                {
+                    return None;
+                }
+                let mut cs = crate::shader_cache::mesh_fused_index_shader(&ms_shader.container, &emu_meta).ok()?;
+                if !mesh_fast_interface_matches(&ms_translated.host, &cs) { return None; }
+                let mut validator = vi8_shader::emit::validator::Validator::load(
+                    vi8_shader::emit::validator::Validator::default_path().as_deref()).ok()?;
+                validator.validate(&mut cs.dxil).ok()?;
+                let cs_ib_param = cs_params.len() as u32;
+                cs_params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_UAV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: 1,
+                            RegisterSpace: vi8_shader::emit::MESH_EMU_SPACE,
+                            Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                        },
+                    },
+                    ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+                });
+                let root = root_signature(&host.device, &cs_params, &cs_samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED);
+                cs_params.pop();
+                let (cs_root, cs_blob) = root.ok()?;
+                let cs_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                    pRootSignature: unsafe { std::mem::transmute_copy(&cs_root) },
+                    CS: D3D12_SHADER_BYTECODE {
+                        pShaderBytecode: cs.dxil.as_ptr().cast(),
+                        BytecodeLength: cs.dxil.len(),
+                    },
+                    ..Default::default()
+                };
+                let name = super::blobs::name("mesh-fused-index-cs", &cs_blob, &[&cs.dxil], "");
+                let cs_pso = super::blobs::pipeline(&name, "mesh-fused-index-cs", |cached| unsafe {
+                    host.device.CreateComputePipelineState(&*with_cached(&cs_desc, cached.cached, |d, c| d.CachedPSO = c))
+                }).ok()?;
+                tracing::info!(shader = %ms_shader.hash, "mesh fused direct index accepted");
+                Some(FusedMeshPipeline { cs_pso, cs_root, cs_ib_param })
+            })();
+            let fast = (|| -> Option<FastMeshPipeline> {
+                if !crate::mesh_emu::fast_enabled() {return None;}
+                if ms_translated.replaced || ms_translated.stores
+                    || ms_translated.stores_by_address || ms_translated.stores_images
+                    || !ms_translated.host.root_uavs.is_empty()
+                    || quad_stage.is_some()
+                {
+                    fast_mesh_reject(FastMeshReject::Ineligible,&ms_shader.hash,None,
+                        "replacement, writes, root UAV, or quad stage");
+                    return None;
+                }
+                use vi8_shader::emit::{self, validator::Validator};
+                let mut validator = match Validator::load(Validator::default_path().as_deref()) {
+                    Ok(v)=>v,
+                    Err(_)=>{fast_mesh_reject(FastMeshReject::Validation,&ms_shader.hash,None,"validator unavailable");return None;}
+                };
+                let (indexed,(vs,cs))=select_fast_mesh_pair(crate::mesh_emu::fast_requires_minimal(), |indexed| {
+                    let mut vs=match crate::shader_cache::mesh_vertex_shader(&ms_shader.container,&emu_meta,ps_dxil,indexed) {
+                        Ok(v)=>v,
+                        Err(e)=>{fast_mesh_reject(FastMeshReject::Vertex,&ms_shader.hash,Some(indexed),&e);return None;}
+                    };
+                    if let Some(field)=mesh_fast_interface_difference(&ms_translated.host,&vs) {
+                        fast_mesh_reject(FastMeshReject::VertexInterface,&ms_shader.hash,Some(indexed),field);
+                        return None;
+                    }
+                    let mut cs=match crate::shader_cache::mesh_indices_shader(&ms_shader.container,indexed) {
+                        Ok(v)=>v,
+                        Err(e)=>{fast_mesh_reject(FastMeshReject::Index,&ms_shader.hash,Some(indexed),&e);return None;}
+                    };
+                    if let Some(field)=mesh_fast_interface_difference(&ms_translated.host,&cs) {
+                        fast_mesh_reject(FastMeshReject::IndexInterface,&ms_shader.hash,Some(indexed),field);
+                        return None;
+                    }
+                    if cs.mesh_emu.as_ref()!=Some(&emu_meta) {
+                        fast_mesh_reject(FastMeshReject::Layout,&ms_shader.hash,Some(indexed),"mesh layout");
+                        return None;
+                    }
+                    if validator.validate(&mut vs.dxil).is_err() || validator.validate(&mut cs.dxil).is_err() {
+                        fast_mesh_reject(FastMeshReject::Validation,&ms_shader.hash,Some(indexed),"shader pair");
+                        return None;
+                    }
+                    Some((vs,cs))
+                })?;
+                // The indexed producer writes biased hardware indices only;
+                // the corner producer instead writes packed primitive words.
+                let indices_only=indexed;
+                let guard_gs = if guard_positions {
+                    let mut gs=match emit::mesh_position_guard_gs(&vs.dxil,ps_dxil) {
+                        Ok(gs)=>gs,
+                        Err(_)=>{fast_mesh_reject(FastMeshReject::Guard,&ms_shader.hash,Some(indexed),"GS generation");return None;}
+                    };
+                    if validator.validate(&mut gs).is_err() {
+                        fast_mesh_reject(FastMeshReject::Guard,&ms_shader.hash,Some(indexed),"GS validation");
+                        return None;
+                    }
+                    Some(gs)
+                } else { None };
+                let built=(|| {
+                    let descriptor = |kind, register, visibility| D3D12_ROOT_PARAMETER1 {
+                        ParameterType: kind,
+                        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                                ShaderRegister: register,
+                                RegisterSpace: emit::MESH_EMU_SPACE,
+                                Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE,
+                            },
+                        },
+                        ShaderVisibility: visibility,
+                    };
+                    let cs_ib_param = cs_params.len() as u32;
+                    cs_params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_UAV, 1, D3D12_SHADER_VISIBILITY_ALL));
+                    let (cs_root, cs_blob) = root_signature(&host.device, &cs_params, &cs_samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED).ok()?;
+                    let cs_desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                        pRootSignature: unsafe { std::mem::transmute_copy(&cs_root) },
+                        CS: D3D12_SHADER_BYTECODE {
+                            pShaderBytecode: cs.dxil.as_ptr().cast(),
+                            BytecodeLength: cs.dxil.len(),
+                        },
+                        ..Default::default()
+                    };
+                    let name = super::blobs::name("mesh-fast-cs", &cs_blob, &[&cs.dxil], "");
+                    let cs_pso = super::blobs::pipeline(&name, "mesh-fast-cs", |cached| unsafe {
+                        host.device.CreateComputePipelineState(&*with_cached(&cs_desc, cached.cached, |d, c| d.CachedPSO = c))
+                    }).ok()?;
+                    let mut params = Vec::new();
+                    let mut ranges = Vec::new();
+                    let mut samplers = Vec::new();
+                    let mut bound = vec![push_stage(ms_shader, 0, D3D12_SHADER_VISIBILITY_VERTEX, false,
+                        &mut params, &mut ranges, &mut samplers)?];
+                    for (i, &(shader, visibility, sq)) in stages.iter().enumerate().skip(1) {
+                        bound.push(push_stage(shader, i, visibility, sq, &mut params, &mut ranges, &mut samplers)?);
+                    }
+                    let gfx_srv_param = params.len() as u32;
+                    params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, D3D12_SHADER_VISIBILITY_VERTEX));
+                    let gfx_base_param = params.len() as u32;
+                    params.push(D3D12_ROOT_PARAMETER1 {
+                        ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                            Constants: D3D12_ROOT_CONSTANTS {
+                                ShaderRegister: 0,
+                                RegisterSpace: emit::MESH_EMU_SPACE,
+                                Num32BitValues: 1,
+                            },
+                        },
+                        ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+                    });
+                    let gfx_map_param = params.len() as u32;
+                    params.push(descriptor(D3D12_ROOT_PARAMETER_TYPE_SRV, 1, D3D12_SHADER_VISIBILITY_VERTEX));
+                    let (gfx_root, gfx_blob) = root_signature(&host.device, &params, &samplers, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT).ok()?;
+                    let gfx_desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+                        pRootSignature: unsafe { std::mem::transmute_copy(&gfx_root) },
+                        VS: D3D12_SHADER_BYTECODE {
+                            pShaderBytecode: vs.dxil.as_ptr().cast(),
+                            BytecodeLength: vs.dxil.len(),
+                        },
+                        PS: ps_code,
+                        GS: guard_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| D3D12_SHADER_BYTECODE {
+                            pShaderBytecode: gs.as_ptr().cast(),
+                            BytecodeLength: gs.len(),
+                        }),
+                        BlendState: graphics_compat.blend,
+                        SampleMask: sample_mask,
+                        RasterizerState: graphics_compat.raster,
+                        DepthStencilState: g.depth,
+                        IBStripCutValue: D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+                        PrimitiveTopologyType: D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+                        NumRenderTargets: g.targets.NumRenderTargets,
+                        RTVFormats: g.targets.RTFormats,
+                        DSVFormat: g.depth_format,
+                        SampleDesc: g.samples,
+                        ..Default::default()
+                    };
+                    let name = super::blobs::name("mesh-fast-gfx", &gfx_blob, &[&vs.dxil, ps_dxil.unwrap_or(&[]), guard_gs.as_deref().unwrap_or(&[])], &blob_state);
+                    let gfx_pso = make_emu_gfx(&gfx_root, &gfx_desc, "mesh-fast-gfx", &name).ok()?;
+                    tracing::info!(shader = %ms_shader.hash, indexed, indices_only, guarded = guard_positions, "mesh fast pipeline accepted");
+                    Some(FastMeshPipeline {
+                        cs_pso, cs_root, cs_ib_param, gfx_pso, gfx_root,
+                        gfx_stages: bound, gfx_srv_param, gfx_base_param, gfx_map_param, indexed, indices_only,
+                        used: std::sync::atomic::AtomicBool::new(false),
+                    })
+
+                })();
+                if built.is_none() {
+                    fast_mesh_reject(FastMeshReject::Native,&ms_shader.hash,Some(indexed),
+                        if super::blobs::passed_over(){"warm-only pass over"}else{"root, CS, or GFX PSO"});
+                }
+                built
+            })();
+            let batch_safe = cs_stage.mesh_batch_safe() && gfx_bound.iter().all(Stage::mesh_batch_safe);
+            if retained_mesh_cbvs {
+                tracing::info!(?shaders, batch_safe, cs_cbvs=cs_stage.promoted_cbvs.len(),
+                    gfx_cbvs=gfx_bound.iter().map(|s|s.promoted_cbvs.len()).sum::<usize>(),
+                    "experimental mesh promoted root CBVs accepted");
+            }
+            let fast_indirect_safe = batch_safe && fast.as_ref().is_some_and(|f| f.gfx_stages.iter().all(Stage::mesh_batch_safe));
+            return Some(HostPipeline {
+                compute: false,
+                mesh: true,
+                pso_unk: gfx_pso.cast::<windows::core::IUnknown>().ok(),
+                root_unk: gfx_root.cast::<windows::core::IUnknown>().ok(),
+                pso: gfx_pso,
+                bind_trace: None,
+                root: gfx_root,
+                stages: gfx_bound,
+                name: format!("{shaders:?}").into(),
+                slots: 0,
+                inputs: Arc::from([]),
+                input_ranges: [(0, 0); 32],
+                rects: RectMode::None,
+                state,
+                samples: g.samples.Count.max(1),
+                om_formats:graphics_om_formats(g),
+                sample_mask: g.sample_mask,
+                quad_stage: quad_stage.is_some(),
+                card_name: std::sync::OnceLock::new(),
+                group_base: None,
+                mesh_emu: Some(EmulatedMeshPipeline {
+                    emu_id: crate::mesh_emu::alloc_emu_id(),
+                    pruned_outputs,
+                    batch_safe,
+                    fast_indirect_safe,
+                    info: emu_meta,
+                    cs_pso,
+                    cs_root,
+                    cs_stage,
+                    cs_uav_param,
+                    cs_base_param,
+                    cs_map_param,
+                    gfx_srv_param,
+                    fast,
+                    indexed_pso,
+                    indexed_guard,
+                    fused_direct,
+                }),
+            });
+        }
+
         // The root signature the translated shaders' bindings define.
         let mut params: Vec<D3D12_ROOT_PARAMETER1> = Vec::new();
         // The ranges table parameters point at, alive until the root
@@ -1767,6 +3214,7 @@ impl HostPipeline {
             let stage_lean = lean.of(i);
             let translated = translation(shader, quad, fallback, stage_lean)?;
             let t = &translated.host;
+            let stage_lean = stage_lean && !shader.lean_keeps_replacement(quad, fallback);
             let stage_fallback =
                 fallback && !quad && !stage_lean && shader.translated().is_some_and(|t| t.replaced);
             let mut stage = Stage {
@@ -2136,7 +3584,7 @@ impl HostPipeline {
             places.extend(super::samplers::places(&host.device, &own_samplers));
             for (n, s) in own_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
-                    Filter: D3D12_FILTER(s.filter as i32),
+                    Filter: D3D12_FILTER(sanitize_sampler_filter(s.filter, aniso_point_mip_ok) as i32),
                     AddressU: D3D12_TEXTURE_ADDRESS_MODE(s.address[0] as i32),
                     AddressV: D3D12_TEXTURE_ADDRESS_MODE(s.address[1] as i32),
                     AddressW: D3D12_TEXTURE_ADDRESS_MODE(s.address[2] as i32),
@@ -2227,19 +3675,23 @@ impl HostPipeline {
         };
         // The driver may reject the layout only when it sees the shader.
         // Keep the same retry order for compute, mesh and graphics PSOs.
-        let rejected = |kind: &str, error: windows::core::Error| {
+        // The title shader tuple alone is not a PSO identity: many fixed
+        // states and promotion plans can share that tuple. Keep the actual
+        // cache key and final plan on each existing rejection line, with
+        // no extra work on successful calls.
+        let rejected = |kind: &str, blob: &str, error: windows::core::Error| {
             if super::blobs::passed_over() {
                 return None;
             }
             host.log_messages();
             if can_fallback {
-                tracing::warn!(%error, ?shaders, kind, "host pipeline: retrying without shader replacements");
+                tracing::warn!(%error, ?shaders, kind, blob, root_dwords, quad, ?lean, fallback, "host pipeline: retrying without shader replacements");
                 Self::build(shaders, g, quad, true, LeanStages::None)
             } else if retry_lean(can_reduce, &error) {
-                tracing::warn!(%error, ?shaders, kind, root_dwords, quad, "host pipeline: retrying without promotions");
+                tracing::warn!(%error, ?shaders, kind, blob, root_dwords, quad, ?lean, fallback, "host pipeline: retrying without promotions");
                 Self::build(shaders, g, quad, fallback, LeanStages::All)
             } else {
-                tracing::warn!(%error, ?shaders, kind, "host pipeline: refused");
+                tracing::warn!(%error, ?shaders, kind, blob, root_dwords, quad, ?lean, fallback, "host pipeline: refused");
                 None
             }
         };
@@ -2284,7 +3736,7 @@ impl HostPipeline {
             );
             let pso = match made {
                 Ok(pso) => pso,
-                Err(e) => return rejected("compute", e),
+                Err(e) => return rejected("compute", &name, e),
             };
             tracing::trace!(?shaders, "host pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
@@ -2312,10 +3764,12 @@ impl HostPipeline {
                 rects: RectMode::None,
                 state: String::new(),
                 samples: 1,
+                om_formats:[0;9],
                 sample_mask: u32::MAX,
                 quad_stage: false,
                 card_name: std::sync::OnceLock::new(),
                 group_base,
+                mesh_emu: None,
             });
         }
         let Some(g) = g else {
@@ -2344,20 +3798,22 @@ impl HostPipeline {
         } else {
             Cow::Borrowed(g.describe())
         };
+        let compatible = CompatibleGraphics::new(&host.device, g, shaders);
+        let blob_state = compatible.cache_key(&state, false);
         if mesh.is_some() {
             // "triangles": the stream names its topology (`mesh_pipeline`).
             let name = super::blobs::name(
                 "mesh triangles",
                 &root_blob,
                 &[code_bytes(&code(0)), code_bytes(&code(1))],
-                &state,
+                &blob_state,
             );
             // Before the host compiles it: a crash in the driver's compiler
             // leaves this line without the "made" line after it.
             tracing::trace!(?shaders, "host pipeline: creating");
-            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, sample_mask, depth_bounds, &name) {
+            let pso = match mesh_pipeline(&host.device, &root, code(0), code(1), g, &compatible, sample_mask, depth_bounds, &name) {
                 Ok(pso) => pso,
-                Err(e) => return rejected("mesh", e),
+                Err(e) => return rejected("mesh", &name, e),
             };
             tracing::trace!(?shaders, "host mesh pipeline: made");
             crate::host::name(&pso, || format!("{shaders:?}"));
@@ -2379,10 +3835,12 @@ impl HostPipeline {
                 rects: RectMode::None,
                 state: String::new(),
                 samples: g.samples.Count.max(1),
+                om_formats:graphics_om_formats(g),
                 sample_mask: g.sample_mask,
                 quad_stage: quad_stage.is_some(),
                 card_name: std::sync::OnceLock::new(),
                 group_base: None,
+                mesh_emu: None,
             });
         }
 
@@ -2401,20 +3859,38 @@ impl HostPipeline {
         } else if zero_gs_rect {
             tracing::debug!(?shaders, "host pipeline: zero-GS TOPO(19) rectangle expansion active");
         }
+        let mut bary_gs = None;
+        if let Some(ps) = dxils.get(1).and_then(Option::as_deref)
+            && vi8_shader::emit::reads_emulated_barycentrics(ps)
+        {
+            if rect_gs.is_some() || !(g.topology == D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE || g.topology.0 == QUADS) {
+                tracing::warn!(?shaders, "emulated barycentrics require a triangle pipeline");
+                return None;
+            }
+            let vs = dxils[0].as_deref()?;
+            match vi8_shader::emit::barycentric_gs(vs, ps) {
+                Ok(gs) => bary_gs = Some(gs),
+                Err(e) => {
+                    tracing::warn!(error = %e, ?shaders, "barycentric geometry stage refused");
+                    return None;
+                }
+            }
+        }
+        let stage_gs = rect_gs.as_ref().or(bary_gs.as_ref());
         let mut desc = D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             // SAFETY: a borrowed pointer the description never releases.
             pRootSignature: unsafe { std::mem::transmute_copy(&root) },
             VS: code(0),
             PS: code(1),
-            GS: rect_gs.as_ref().map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
+            GS: stage_gs.map_or(D3D12_SHADER_BYTECODE::default(), |gs| {
                 D3D12_SHADER_BYTECODE {
                     pShaderBytecode: gs.as_ptr().cast(),
                     BytecodeLength: gs.len(),
                 }
             }),
-            BlendState: host_blend(&g.blend, &g.targets),
+            BlendState: compatible.blend,
             SampleMask: sample_mask,
-            RasterizerState: g.rasterizer,
+            RasterizerState: compatible.raster,
             DepthStencilState: g.depth,
             InputLayout: if zero_gs_rect {
                 D3D12_INPUT_LAYOUT_DESC::default()
@@ -2437,27 +3913,13 @@ impl HostPipeline {
             SampleDesc: g.samples,
             ..Default::default()
         };
-        // A pipeline with the geometry stage or zero-GS rectangle expansion
-        // has a name of its own on disk; the others keep theirs.
-        let name = |gs: Option<&Vec<u8>>| match gs {
-            Some(gs) => super::blobs::name(
-                "graphics rectangles",
-                &root_blob,
-                &[code_bytes(&code(0)), code_bytes(&code(1)), &gs[..]],
-                &state,
-            ),
-            None if zero_gs_rect => super::blobs::name(
-                "graphics rectangles zero-gs",
-                &root_blob,
-                &[code_bytes(&code(0)), code_bytes(&code(1))],
-                &state,
-            ),
-            None => super::blobs::name(
-                "graphics",
-                &root_blob,
-                &[code_bytes(&code(0)), code_bytes(&code(1))],
-                &state,
-            ),
+        // The cached description includes the actual generated geometry stage,
+        // including barycentric emulation. Retain ordinary and rectangle keys.
+        let name = |rect: Option<&Vec<u8>>| {
+            graphics_blob_name(
+                &root_blob, code_bytes(&code(0)), code_bytes(&code(1)),
+                rect.map(Vec::as_slice), bary_gs.as_deref(), zero_gs_rect, &blob_state,
+            )
         };
         let make = |desc: &D3D12_GRAPHICS_PIPELINE_STATE_DESC, name: &str| {
             if depth_bounds {
@@ -2494,7 +3956,7 @@ impl HostPipeline {
         }
         let pso = match made {
             Ok(pso) => pso,
-            Err(e) => return rejected("graphics", e),
+            Err(e) => return rejected("graphics", &blob, e),
         };
         tracing::trace!(?shaders, "host pipeline: made");
         crate::host::name(&pso, || format!("{shaders:?}"));
@@ -2532,10 +3994,12 @@ impl HostPipeline {
                 RectMode::None
             },
             samples: g.samples.Count.max(1),
+                om_formats:graphics_om_formats(g),
             sample_mask: g.sample_mask,
             quad_stage: quad_stage.is_some(),
             card_name: std::sync::OnceLock::new(),
             group_base: None,
+            mesh_emu: None,
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
                 let face = |f: &D3D12_DEPTH_STENCILOP_DESC| {
@@ -2716,6 +4180,7 @@ fn mesh_pipeline(
     ms: D3D12_SHADER_BYTECODE,
     ps: D3D12_SHADER_BYTECODE,
     g: &GraphicsState,
+    compatible: &CompatibleGraphics,
     sample_mask: u32,
     depth_bounds: bool,
     name: &str,
@@ -2740,9 +4205,9 @@ fn mesh_pipeline(
             root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
             ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
+            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, compatible.blend),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, compatible.raster),
             depth,
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -2759,9 +4224,9 @@ fn mesh_pipeline(
             root: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE, root.as_raw()),
             ms: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, ms),
             ps: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS, ps),
-            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, host_blend(&g.blend, &g.targets)),
+            blend: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND, compatible.blend),
             mask: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK, sample_mask),
-            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, g.rasterizer),
+            raster: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER, compatible.raster),
             depth: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1, g.depth1()),
             targets: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS, g.targets),
             dsv: Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT, g.depth_format),
@@ -2775,6 +4240,45 @@ fn mesh_pipeline(
     } else {
         build(Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL, g.depth))
     }
+}
+
+/// Keep cache keys tied to every bytecode stage in the resulting PSO. A
+/// generated barycentric GS used to be omitted from the on-disk key even
+/// though the D3D12 description included it. A new generator revision must
+/// not load the previous geometry-stage blob under identical VS/PS bytes.
+fn graphics_blob_name(
+    root: &[u8], vs: &[u8], ps: &[u8], rect: Option<&[u8]>, bary: Option<&[u8]>,
+    zero_gs_rect: bool, state: &str,
+) -> String {
+    debug_assert!(rect.is_none() || bary.is_none());
+    if let Some(gs) = rect {
+        super::blobs::name("graphics rectangles", root, &[vs, ps, gs], state)
+    } else if let Some(gs) = bary {
+        super::blobs::name("graphics barycentrics", root, &[vs, ps, gs], state)
+    } else if zero_gs_rect {
+        super::blobs::name("graphics rectangles zero-gs", root, &[vs, ps], state)
+    } else {
+        super::blobs::name("graphics", root, &[vs, ps], state)
+    }
+}
+
+#[test]
+fn graphics_blob_keys_include_generated_barycentric_shader_and_keep_existing_modes() {
+    let (root, vs, ps, gs, other): (&[u8], &[u8], &[u8], &[u8], &[u8]) =
+        (b"root", b"vertex", b"pixel", b"geometry", b"new geometry");
+    let state = "state";
+    let plain = graphics_blob_name(root, vs, ps, None, None, false, state);
+    let rect = graphics_blob_name(root, vs, ps, Some(gs), None, false, state);
+    let zero = graphics_blob_name(root, vs, ps, None, None, true, state);
+    let bary = graphics_blob_name(root, vs, ps, None, Some(gs), false, state);
+    assert_eq!(plain, super::blobs::name("graphics", root, &[vs, ps], state));
+    assert_eq!(rect, super::blobs::name("graphics rectangles", root, &[vs, ps, gs], state));
+    assert_eq!(zero, super::blobs::name("graphics rectangles zero-gs", root, &[vs, ps], state));
+    assert_ne!(bary, plain);
+    assert_ne!(bary, rect);
+    assert_ne!(bary, zero);
+    assert_ne!(bary, graphics_blob_name(root, vs, ps, None, Some(other), false, state));
+    assert_eq!(bary, graphics_blob_name(root, vs, ps, None, Some(gs), false, state));
 }
 
 /// The bytes of shader code (none for an absent stage).
@@ -2998,10 +4502,36 @@ fn root_signature(
 pub(super) mod tests {
     use super::*;
 
+    #[test]
+    fn material_profile_matches_the_tested_set_size_and_format() {
+        assert_eq!(MATERIAL_HASHES.len(), 948);
+        for hash in MATERIAL_HASHES.iter() {
+            assert_eq!(hash.len(), 16);
+            assert!(hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        }
+    }
+
+    #[test]
+    fn material_workaround_requires_opt_in_and_nvidia_and_matches_either_graphics_stage() {
+        let other = "0000000000000000";
+        for shaders in [
+            [guard_shader("vertex", other), guard_shader("pixel", "00ae82eaf8b736cf")],
+            [guard_shader("mesh", "099794a36fed715e"), guard_shader("pixel", other)],
+            [guard_shader("vertex", "2261729d62078bd2"), guard_shader("pixel", other)],
+        ] {
+            assert!(material_guard(&shaders, true, true));
+            assert!(!material_guard(&shaders, false, true));
+            assert!(!material_guard(&shaders, true, false));
+        }
+        assert!(!material_guard(&[guard_shader("pixel", other)], true, true));
+        assert!(!material_guard(&[guard_shader("compute", "00ae82eaf8b736cf")], true, true));
+    }
+
     fn guard_shader(stage: &'static str, hash: &str) -> Arc<Shader> {
         Arc::new(Shader {
             stage,
             hash: hash.to_owned(),
+            ambient_role: OnceLock::new(),
             cull: false,
             container: Vec::new(),
             builder_spilled: OnceLock::new(),
@@ -3050,6 +4580,7 @@ pub(super) mod tests {
                 promoted_table_uavs: vec![],
                 raw_uav_shift_base: 0,
                 packed_shifts: false,
+                mesh_emu: None,
             },
             used: vec![],
             stores,
@@ -3277,7 +4808,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn sun_tile_compute_guard_applies_across_vendors() {
+    fn sun_tile_compute_guard_applies_independently_of_adapter() {
         for hash in ["2f03a2df10503cef", "9991e29feaa26e3e"] {
             let shaders = [guard_shader("compute", hash)];
             assert!(sun_tile_lean_compute_guard(&shaders));
@@ -3287,16 +4818,75 @@ pub(super) mod tests {
     #[test]
     fn sun_tile_compute_guard_excludes_other_pipelines() {
         assert!(!sun_tile_lean_compute_guard(&[]));
-        assert!(!sun_tile_lean_compute_guard(&[
-            guard_shader("compute", "2f03a2df10503cef"),
-            guard_shader("compute", "9991e29feaa26e3e"),
-        ]));
-        let other = [guard_shader("compute", "2f03a2df10503cee")];
-        assert!(!sun_tile_lean_compute_guard(&other));
+        assert!(!sun_tile_lean_compute_guard(&[guard_shader("compute", "2f03a2df10503cee")]));
         for stage in ["vertex", "pixel", "mesh"] {
             for hash in ["2f03a2df10503cef", "9991e29feaa26e3e"] {
                 assert!(!sun_tile_lean_compute_guard(&[guard_shader(stage, hash)]));
             }
+        }
+        assert!(!sun_tile_lean_compute_guard(&[
+            guard_shader("compute", "2f03a2df10503cef"),
+            guard_shader("compute", "9991e29feaa26e3e"),
+        ]));
+    }
+
+    #[test]
+    fn polaris_preserves_legal_forced_samples_and_supported_conservative_raster() {
+        let mut g = GraphicsState::default();
+        g.depth.DepthEnable = false.into();
+        g.targets.NumRenderTargets = 1;
+        g.targets.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        g.rasterizer.ForcedSampleCount = 4;
+        g.rasterizer.ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_ON;
+        let (r, cr, fs) = sanitize_rasterizer_for(&g, true);
+        assert_eq!(r, g.rasterizer);
+        assert!(!cr && !fs);
+        let (r, cr, fs) = sanitize_rasterizer_for(&g, false);
+        assert!(cr && !fs);
+        assert_eq!(r.ForcedSampleCount, 4);
+        g.depth.DepthEnable = true.into();
+        assert!(sanitize_rasterizer_for(&g, true).2);
+        g.depth.DepthEnable = false.into();
+        g.samples.Count = 4;
+        assert!(sanitize_rasterizer_for(&g, true).2);
+        g.samples.Count = 1;
+        g.depth_format = DXGI_FORMAT_D32_FLOAT;
+        assert!(sanitize_rasterizer_for(&g, true).2);
+    }
+
+    #[test]
+    fn polaris_blend_fallback_preserves_other_targets_and_cache_identity() {
+        let mut g = GraphicsState::default();
+        g.targets.NumRenderTargets = 3;
+        g.blend.RenderTarget[0].BlendEnable = true.into();
+        g.blend.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+        let mut supported = [true; 8];
+        supported[1] = false;
+        let (blend, mask) = clear_unsupported_blend(g.blend, &g.targets, &supported);
+        assert_eq!(mask, 2);
+        assert!(blend.IndependentBlendEnable.as_bool());
+        assert_eq!(blend.RenderTarget[0], g.blend.RenderTarget[0]);
+        assert!(!blend.RenderTarget[1].BlendEnable.as_bool());
+        assert_eq!(blend.RenderTarget[2], g.blend.RenderTarget[0]);
+        let mut c = CompatibleGraphics { raster: g.rasterizer, blend, cr: false, fs: false, mask };
+        let a = c.cache_key("original", false).into_owned();
+        c.mask = 4;
+        assert_ne!(a, c.cache_key("original", false));
+        c.mask = 0;
+        assert!(matches!(c.cache_key("original", false), Cow::Borrowed("original")));
+        assert_ne!("original", c.cache_key("original", true));
+        g.blend.IndependentBlendEnable = true.into();
+        assert_eq!(clear_unsupported_blend(g.blend, &g.targets, &supported), (g.blend, 0));
+    }
+
+    #[test]
+    fn polaris_sampler_only_changes_anisotropic_point_mip() {
+        for reduction in [0, 0x80, 0x100, 0x180] {
+            let f = 0x54 | reduction;
+            assert_eq!(sanitize_sampler_filter(f, true), f);
+            assert_eq!(sanitize_sampler_filter(f, false), f | 1);
+            assert_eq!(sanitize_sampler_filter(0x55 | reduction, false), 0x55 | reduction);
+            assert_eq!(sanitize_sampler_filter(0x14 | reduction, false), 0x14 | reduction);
         }
     }
 

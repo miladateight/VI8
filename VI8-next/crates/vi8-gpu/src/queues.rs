@@ -87,19 +87,26 @@ pub(crate) const COMPUTE: usize = 1;
 /// and sanitized compute barriers) so compute work can overlap graphics on GPU.
 /// Disabled when `LARP_ONE_QUEUE=1`.
 pub(crate) fn async_compute() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        // Default ON in VODKA (benchmarked +14.2% city 1% lows, faster load); opt out via `LARP_ASYNC_COMPUTE=0`/`off`.
-        let on = !one()
-            && match std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref().map(str::trim) {
-                Some("0" | "off" | "false" | "no" | "OFF" | "FALSE" | "NO") => false,
-                _ => true,
-            };
-        if on {
-            tracing::info!("host queues: true async compute queue enabled (LARP_ASYNC_COMPUTE=1)");
-        }
-        on
-    })
+    if crate::barriers::legacy::enabled() || one() { return false; }
+    *ASYNC.get_or_init(|| select_async(true))
+}
+
+static ASYNC: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+pub(crate) fn prefer_direct_compute() {
+    if !crate::barriers::legacy::enabled() && !one() {
+        ASYNC.get_or_init(|| select_async(false));
+    }
+}
+
+fn select_async(default: bool) -> bool {
+    let on = match std::env::var("LARP_ASYNC_COMPUTE").unwrap_or_default().trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => false,
+        "1" | "on" | "true" | "yes" => true,
+        _ => default,
+    };
+    tracing::info!(enabled = on, default, "host queues: async compute");
+    on
 }
 
 /// Whether a host list's type tells the host queue it runs on: not where the title's compute

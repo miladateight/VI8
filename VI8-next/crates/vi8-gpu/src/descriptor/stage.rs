@@ -1126,10 +1126,6 @@ pub(crate) struct Kept {
 }
 
 impl Drop for Kept {
-    /// Overwrites the staged descriptor with a matching null view before
-    /// `Staged::drop` returns the slot to `heap.free` and retires its
-    /// resource, so a returned staging slot never retains a dangling
-    /// descriptor to a destroyed host resource.
     fn drop(&mut self) {
         if let Some(resource) = &self.staged.resource
             && let Some(heap) = heap()
@@ -3132,6 +3128,7 @@ fn claim_idle(e: &Entry, now: u64) -> Option<std::sync::MutexGuard<'_, Option<Ar
 /// the sets of threads that make views no more. Called before a submission
 /// starts, by the thread that submits.
 pub(crate) fn sweep() {
+    let _cpu = crate::benchmark::cpu_zone(crate::benchmark::CpuPhase::DescriptorSweep);
     static SWEPT: AtomicU64 = AtomicU64::new(0);
     static STRIPED: OnceLock<bool> = OnceLock::new();
     let striped = *STRIPED
@@ -4726,7 +4723,7 @@ pub(super) mod tests {
                 if super::super::ended_count() != old_count
                     && let Ok(views) = super::super::VIEWS.try_lock()
                 {
-                    break views.list[idx as usize].1 != generation;
+                    break views.list.get(idx).is_none_or(|(_, current)| current != generation);
                 }
                 if std::time::Instant::now() >= deadline {
                     break false;

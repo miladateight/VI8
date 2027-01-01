@@ -1019,6 +1019,10 @@ impl LightingCheck {
             Self::Pending if settled => match status() {
                 Lighting::Pending => {}
                 Lighting::Healthy => *self = Self::Done,
+                Lighting::Fallback => {
+                    tracing::info!("lighting: intentionally using the non-DXR fallback; no hardware ray tracing build expected");
+                    *self = Self::Done;
+                }
                 Lighting::Warning(headline) => {
                     let detail = "Rooms may look blue or white. You can keep playing.";
                     tracing::warn!("{headline}. {detail}");
@@ -1059,6 +1063,10 @@ fn lighting_check_waits_for_play_and_never_repeats() {
     let mut healthy = LightingCheck::default();
     assert!(!healthy.step(now, true, || Lighting::Healthy, unexpected));
     assert!(!healthy.step(now, true, || panic!("already checked"), unexpected));
+
+    let mut fallback = LightingCheck::default();
+    assert!(!fallback.step(now, true, || Lighting::Fallback, unexpected));
+    assert!(!fallback.step(now, true, || panic!("fallback already checked"), unexpected));
 }
 
 fn run() {

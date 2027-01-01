@@ -47,7 +47,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
-    AtomicU64, AtomicUsize,
+    AtomicBool, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{AcqRel, Acquire, Relaxed, Release},
 };
 use std::sync::mpsc::{Sender, channel};
@@ -154,8 +154,23 @@ fn vkd3d_host() -> Option<&'static str> {
 /// Appends the title's creations the list on disk lacks
 /// (`super::created::save`), and says so.
 pub(crate) fn save_created() {
+    save_created_impl(false);
+}
+
+/// The exit path exposes lock wait and the two metadata I/O stages without
+/// changing the background periodic save or its ownership/atomicity.
+pub(super) fn save_created_on_exit() {
+    save_created_impl(true);
+}
+
+fn save_created_impl(exiting:bool) {
     static CREATED_SAVE_LOCK: Mutex<()> = Mutex::new(());
+    let wait=Instant::now();
+    if exiting {tracing::info!("pipeline cache exit: waiting for metadata save lock");}
     let _guard = CREATED_SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if exiting {tracing::info!(wait_ms=wait.elapsed().as_millis() as u64,"pipeline cache exit: metadata lock acquired");}
+    let created=Instant::now();
+    if exiting {tracing::info!("pipeline cache exit: saving creation list");}
     match super::created::save() {
         Some(Ok((new, listed))) if new > 0 => {
             tracing::debug!(new, listed, "pipeline creations: listed for the next start")
@@ -163,11 +178,15 @@ pub(crate) fn save_created() {
         Some(Err(e)) => tracing::warn!(error = %e, "pipeline creations: the list for the next start is not saved"),
         _ => {}
     }
+    if exiting {tracing::info!(elapsed_ms=created.elapsed().as_millis() as u64,"pipeline cache exit: creation list finished");}
+    let manifest=Instant::now();
+    if exiting {tracing::info!("pipeline cache exit: saving warm manifest");}
     match super::manifest::flush() {
         Some(Ok(entries)) => tracing::debug!(entries, "pipeline warm manifest: saved for the next start"),
         Some(Err(e)) => tracing::warn!(error = %e, "pipeline warm manifest: not saved"),
         None => {}
     }
+    if exiting {tracing::info!(elapsed_ms=manifest.elapsed().as_millis() as u64,"pipeline cache exit: warm manifest finished");}
 }
 
 /// The option of vkd3d-proton's `VKD3D_CONFIG` that has it keep compiled
@@ -246,6 +265,26 @@ pub(crate) fn label(text: String) {
     LABEL.with(|l| *l.borrow_mut() = text);
 }
 
+/// Blobs whose loading faulted in the AMD compiler this run
+/// (`make::compiler_guard`): their pipelines are made without them.
+static FORGOTTEN: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+/// Drops the cached blob `name`: out of the index, and never read again this
+/// run, so the pipeline is made from its shaders and its entry replaced.
+pub(super) fn forget_faulted(name: &str) {
+    invalidate_indexed(name);
+    FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(name.to_owned());
+}
+
+fn forgotten(name: &str) -> bool {
+    FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|set| set.contains(name))
+}
+
+/// A guarded driver call never returns to drop its diagnostic entry.
+pub(super) fn remove_calls(thread: u32) {
+    CALLS.lock().unwrap_or_else(|e| e.into_inner()).retain(|call| call.0 != thread);
+}
+
 /// The pipeline this thread is making ([`label`]).
 pub(super) fn label_now() -> String {
     LABEL.with(|l| l.borrow().clone())
@@ -254,9 +293,17 @@ pub(super) fn label_now() -> String {
 /// A creation of this thread, listed in [`CALLS`] until dropped.
 struct Call(u32, u64, #[allow(dead_code)] vi8_tracy::Zone);
 
+fn trace_native() -> bool {
+    static TRACE: OnceLock<bool> = OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os("LARP_TRACE_AMD_PIPELINES").is_some_and(|v| v == "1"))
+}
+
 fn call(what: &'static str, name: &str) -> Call {
     let (thread, since) = (crate::host::thread_id(), crate::host::now_us());
     let label = LABEL.with(|l| l.borrow().clone());
+    if trace_native() {
+        eprintln!("NATIVE_PSO_BEGIN {thread}:{since} {what} {name} {label}");
+    }
     let zone = vi8_tracy::Zone::at(match what {
         "load" => vi8_tracy::location!("pipeline: load"),
         _ => vi8_tracy::location!("pipeline: create"),
@@ -271,6 +318,9 @@ fn call(what: &'static str, name: &str) -> Call {
 
 impl Drop for Call {
     fn drop(&mut self) {
+        if trace_native() {
+            eprintln!("NATIVE_PSO_END {}:{}", self.0, self.1);
+        }
         CALLS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -528,6 +578,196 @@ fn pass_over_if_on_disk(kind: &str, name: &str) -> bool {
     false
 }
 
+/// Optional native AMD workaround for cache stubs that appear to spend
+/// substantial time recompiling. Size and elapsed time are heuristic, not
+/// proof of a stale driver entry. Do not bypass a large or queued blob.
+const AMD_STUB_MAX_BYTES: usize = 4096;
+const AMD_STUB_SLOW_MS: u128 = 400;
+const AMD_STUB_TRIP_STREAK: u32 = 6;
+const AMD_DXCCACHE_COLD_BYTES: u64 = 1 << 20;
+
+struct AmdStubGuard {
+    bypass: AtomicBool,
+    slow_streak: AtomicU32,
+    fresh: RwLock<HashMap<String, blake3::Hash>>,
+    read_only: AtomicBool,
+}
+
+impl AmdStubGuard {
+    fn new() -> Self {
+        Self {
+            bypass: AtomicBool::new(false),
+            slow_streak: AtomicU32::new(0),
+            fresh: RwLock::new(HashMap::new()),
+            read_only: AtomicBool::new(false),
+        }
+    }
+
+    fn set_read_only(&self, read_only: bool) {
+        self.read_only.store(read_only, Release);
+    }
+
+    fn active(&self) -> bool {
+        self.bypass.load(Acquire) && !self.read_only.load(Acquire)
+    }
+
+    fn init_from_cache_bytes(&self, parc_bytes: u64) -> bool {
+        if !self.read_only.load(Acquire) && parc_bytes < AMD_DXCCACHE_COLD_BYTES {
+            self.bypass.store(true, Release);
+            return true;
+        }
+        false
+    }
+
+    fn should_bypass(&self, name: &str, blob: &[u8]) -> bool {
+        self.active() && !blob.is_empty() && blob.len() <= AMD_STUB_MAX_BYTES
+            && self.fresh.read().unwrap_or_else(|e| e.into_inner())
+                .get(name).is_none_or(|digest| *digest != blake3::hash(blob))
+    }
+
+    /// Only called after writing and renaming the exact refreshed payload.
+    fn mark_fresh(&self, name: &str, blob: &[u8]) {
+        if self.active() && !blob.is_empty() && blob.len() <= AMD_STUB_MAX_BYTES {
+            self.fresh.write().unwrap_or_else(|e| e.into_inner())
+                .insert(name.to_owned(), blake3::hash(blob));
+        }
+    }
+
+    fn slow_streak(&self) -> u32 {
+        self.slow_streak.load(Acquire)
+    }
+
+    /// Only successful loads of consecutive slow, small disk blobs count.
+    /// Intervening large or faster loads reset the evidence. No GPU error
+    /// is swallowed by this policy.
+    fn observe_disk_load(&self, blob_len: usize, elapsed_ms: u128) -> bool {
+        if self.read_only.load(Acquire) || self.active() { return false; }
+        if blob_len == 0 || blob_len > AMD_STUB_MAX_BYTES || elapsed_ms < AMD_STUB_SLOW_MS {
+            self.slow_streak.store(0, Release);
+            return false;
+        }
+        let streak = self.slow_streak.fetch_add(1, AcqRel) + 1;
+        streak >= AMD_STUB_TRIP_STREAK && !self.bypass.swap(true, AcqRel)
+    }
+}
+
+/// Probe only existing cache directories. Require at least one and require
+/// all the existing candidates to be writable; the actual driver's chosen
+/// directory is not known. Never create a driver cache directory or edit
+/// its entries. The uniquely created file is closed before removal.
+fn amd_dxccache_writable(dirs: &[PathBuf]) -> bool {
+    let mut found = false;
+    for dir in dirs {
+        if !dir.is_dir() { continue; }
+        let probe = dir.join(format!(".larp_write_probe_{}_{}", std::process::id(),
+            TMP_SEQ.fetch_add(1, Relaxed)));
+        let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&probe) else {
+            return false;
+        };
+        drop(file);
+        if std::fs::remove_file(&probe).is_err() { return false; }
+        found = true;
+    }
+    found
+}
+
+fn amd_dxccache_parc_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name();
+            let s = name.to_str()?;
+            if !s.ends_with(".parc") && !s.ends_with(".PARC") {
+                return None;
+            }
+            let meta = e.metadata().ok()?;
+            meta.is_file().then_some(meta.len())
+        })
+        .sum()
+}
+
+fn amd_stub_auto_refresh_for(wine: bool, amd: bool, env: Option<&str>) -> bool {
+    !wine && amd && env.is_some_and(|v|
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"))
+}
+
+fn amd_dxccache_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let local_path = Path::new(&local);
+        dirs.push(local_path.join("AMD").join("DxcCache"));
+        if let Some(appdata) = local_path.parent() {
+            dirs.push(appdata.join("LocalLow").join("AMD").join("DxcCache"));
+        }
+    } else if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let appdata = Path::new(&profile).join("AppData");
+        dirs.push(appdata.join("Local").join("AMD").join("DxcCache"));
+        dirs.push(appdata.join("LocalLow").join("AMD").join("DxcCache"));
+    }
+    dirs
+}
+
+fn amd_stub_guard() -> Option<&'static AmdStubGuard> {
+    static REQUESTED: OnceLock<bool> = OnceLock::new();
+    if !*REQUESTED.get_or_init(|| amd_stub_auto_refresh_for(false, true,
+        std::env::var("LARP_AMD_STUB_AUTO_REFRESH").ok().as_deref()))
+        || !crate::vendor::selected() || !crate::vendor::amd() || crate::vendor::runs_under_wine()
+    { return None; }
+    static GUARD: OnceLock<AmdStubGuard> = OnceLock::new();
+    Some(GUARD.get_or_init(|| {
+        let guard = AmdStubGuard::new();
+        let dirs = amd_dxccache_dirs();
+        let bytes = dirs.iter().map(|d| amd_dxccache_parc_bytes(d)).fold(0u64, u64::saturating_add);
+        let writable = amd_dxccache_writable(&dirs);
+        if !writable {
+            guard.set_read_only(true);
+            tracing::warn!(parc_bytes=bytes, "pipeline blobs: AMD DxcCache missing or not positively writable; opt-in refresh disabled");
+        } else if guard.init_from_cache_bytes(bytes) {
+            tracing::warn!(parc_bytes=bytes, "pipeline blobs: AMD DxcCache cold; opt-in small disk stub refresh active");
+        } else {
+            tracing::info!(parc_bytes=bytes, "pipeline blobs: AMD DxcCache opt-in slow small stub detection active");
+        }
+        guard
+    }))
+}
+
+/// A warm manifest may skip an existing blob without loading it. During
+/// the explicit refresh, check only small files and keep large entries on
+/// the normal fast index path. A queued entry still wins in on_disk/read.
+fn amd_disk_stub_needs_refresh(guard: &AmdStubGuard, name: &str, path: &Path) -> bool {
+    if !guard.active() { return false; }
+    let Ok(meta) = std::fs::metadata(path) else { return false; };
+    if !meta.is_file() || meta.len() <= HEADER as u64 || meta.len() > (HEADER + AMD_STUB_MAX_BYTES) as u64 {
+        return false;
+    }
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else { return false; };
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    if file.take((HEADER + AMD_STUB_MAX_BYTES + 1) as u64).read_to_end(&mut bytes).is_err() { return false; }
+    if bytes.len() > HEADER + AMD_STUB_MAX_BYTES { return false; }
+    validated_payload(&bytes).is_some_and(|payload| guard.should_bypass(name, payload))
+}
+
+fn observe_amd_stub_load(blob_len: usize, elapsed: Duration) {
+    if let Some(g) = amd_stub_guard()
+        && g.observe_disk_load(blob_len, elapsed.as_millis())
+    {
+        let streak = g.slow_streak();
+        tracing::warn!(
+            blob_len,
+            elapsed_ms = elapsed.as_millis() as u64,
+            streak,
+            "pipeline blobs: possible stale AMD DxcCache stubs ({} consecutive slow small loads >= {} ms); \
+             opt-in refresh of eligible small disk blobs with CachedPSO=NULL",
+            AMD_STUB_TRIP_STREAK,
+            AMD_STUB_SLOW_MS,
+        );
+    }
+}
+
 /// Whether the entry named `name` is queued for the writer or on disk at
 /// its full header's length (a damaged one is found when it is read).
 pub(crate) fn on_disk(name: &str) -> bool {
@@ -535,6 +775,9 @@ pub(crate) fn on_disk(name: &str) -> bool {
         return true;
     }
     let Some(dir) = entries() else { return false };
+    if amd_stub_guard().is_some_and(|g| g.active() && amd_disk_stub_needs_refresh(g, name, &path_of(dir, name))) {
+        return false;
+    }
     if let Some(key) = parse_hex(name) {
         return disk_index(dir).contains(&key);
     }
@@ -769,18 +1012,26 @@ pub(super) fn pipeline(
     }
     let kind = KINDS.iter().position(|&k| k == kind).unwrap_or(KINDS.len() - 1);
     let began = Instant::now();
-    let (found, replace) = match read(name) {
+    let cached = if super::make::compiler_guard::active() && forgotten(name) { Found::Absent } else { read(name) };
+    let (found, replace) = match cached {
+        Found::Blob(blob, BlobSource::Disk) if amd_stub_guard().is_some_and(|g| g.should_bypass(name, &blob)) => {
+            ("opt-in AMD small disk stub refresh".to_owned(), true)
+        }
         Found::Blob(blob, source) => {
             let created = Instant::now();
             let made = {
                 let _call = call("load", name);
-                create(Attempt { name, cached: Some(&blob) })
+                super::make::compiler_guard::driver_load(name, || create(Attempt { name, cached: Some(&blob) }))
             };
             match made {
                 Ok(pso) => {
-                    COUNTS.with_blob[kind].add(created.elapsed());
+                    let load_elapsed = created.elapsed();
+                    COUNTS.with_blob[kind].add(load_elapsed);
                     COUNTS.blob_bytes[kind].fetch_add(blob.len() as u64, Relaxed);
                     source.accepted(&LOADED, &DISK_LOADED);
+                    if matches!(source, BlobSource::Disk) {
+                        observe_amd_stub_load(blob.len(), load_elapsed);
+                    }
                     crate::host::trail(|| {
                         format!(
                             "pipeline blobs: created {} from its blob in {:.1} ms",
@@ -790,6 +1041,7 @@ pub(super) fn pipeline(
                     });
                     return Ok(pso);
                 }
+                Err(e) if fatal_cached_pipeline_error(e.code()) => return Err(e),
                 Err(e) => {
                     invalidate_indexed(name);
                     let first = {
@@ -826,7 +1078,7 @@ pub(super) fn pipeline(
     let created = Instant::now();
     let pso = {
         let _call = call("make", name);
-        create(Attempt { name, cached: None })?
+        super::make::compiler_guard::driver_call(|| create(Attempt { name, cached: None }))?
     };
     COUNTS.without[kind].add(created.elapsed());
     MADE.fetch_add(1, Relaxed);
@@ -1197,6 +1449,9 @@ fn write(dir: &Path, index: &DiskIndex, name: &str, blob: &[u8], replace: bool) 
             }
             COUNTS.written.fetch_add(1, Relaxed);
             COUNTS.written_bytes.fetch_add((HEADER + blob.len()) as u64, Relaxed);
+            // The old file was actually replaced, not merely queued. A
+            // failed rename or queue rejection must not certify it fresh.
+            if let Some(g) = amd_stub_guard() { g.mark_fresh(name, blob); }
         }
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);
@@ -1294,14 +1549,18 @@ pub(super) fn report_cache_reuse(checkpoint: &'static str) {
 
 /// Checkpoint a short startup even if the next sweep or normal exit
 /// never happens. The progress thread never waits for disk I/O.
-pub(super) fn startup_drained() {
-    // Even an unchanged, fully warm manifest needs a post-drain checkpoint.
-    let checkpoint = super::manifest::mode() != super::manifest::Mode::Off
-        && crate::cache_gc::startup_drained();
-    if checkpoint || metadata_pending() {
+pub(super) fn checkpoint(checkpoint: &'static str) {
+    if metadata_pending() {
         request_save();
     }
-    report_cache_reuse("startup");
+    report_cache_reuse(checkpoint);
+}
+
+pub(super) fn startup_drained() {
+    if super::manifest::mode() != super::manifest::Mode::Off && crate::cache_gc::startup_drained() {
+        request_save();
+    }
+    checkpoint("startup");
 }
 
 pub(super) fn gc_idle() -> bool {
@@ -1327,7 +1586,11 @@ fn request_save() {
 /// At the end (`end_title`): waits up to 2 s for the
 /// writer's queue to be written, then says the counts.
 pub(crate) fn end() {
+    let began=Instant::now();
+    tracing::info!(pending=COUNTS.queue.load(Acquire),"pipeline cache exit: writer drain started");
     flush(Duration::from_secs(2));
+    tracing::info!(pending=COUNTS.queue.load(Acquire),elapsed_ms=began.elapsed().as_millis() as u64,
+        "pipeline cache exit: writer drain returned");
     say("the end");
 }
 
@@ -1399,6 +1662,15 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_faulted_blob_is_not_read_again_this_run() {
+        let name = "00000000000000000000000000000000faulted";
+        assert!(!super::forgotten(name));
+        super::forget_faulted(name);
+        assert!(super::forgotten(name));
+        assert!(!super::forgotten("another"));
+    }
+
     use super::*;
 
     #[test]
@@ -1490,6 +1762,16 @@ mod tests {
         drop(held);
         let note = stall_snapshot(&calls);
         assert!(note.contains("key-3") && !note.contains("key-4") && note.ends_with("2 more"));
+    }
+
+    #[test]
+    fn stalled_driver_snapshot_tells_an_empty_registry_and_each_call() {
+        let calls = Mutex::new(Vec::new());
+        assert_eq!(stall_snapshot(&calls), "pipelines: no creation running");
+        calls.lock().unwrap().push((7, "load", "abc graphics".to_owned(), 0));
+        let note = stall_snapshot(&calls);
+        assert!(note.starts_with("pipelines: load of abc graphics running for "), "{note}");
+        assert!(note.ends_with(" ms on thread 7") && !note.contains("more"), "{note}");
     }
 
     #[test]
@@ -1736,4 +2018,96 @@ mod tests {
         assert_eq!(gate.queued(), 0);
         assert!(peak.load(Relaxed) <= 8 * 1024, "never more queued than the cap");
     }
+
+    #[test]
+    fn amd_stub_guard_is_opt_in_and_only_refreshes_exact_small_disk_payloads() {
+        assert!(!amd_stub_auto_refresh_for(false, true, None));
+        assert!(amd_stub_auto_refresh_for(false, true, Some("1")));
+        assert!(amd_stub_auto_refresh_for(false, true, Some(" TRUE ")));
+        assert!(!amd_stub_auto_refresh_for(false, true, Some("off")));
+        assert!(!amd_stub_auto_refresh_for(true, true, Some("1")));
+        assert!(!amd_stub_auto_refresh_for(false, false, Some("1")));
+        let cold = AmdStubGuard::new();
+        assert!(cold.init_from_cache_bytes(13760));
+        let old = [1u8;958];let new = [2u8;958];
+        assert!(cold.should_bypass("a",&old));
+        assert!(!cold.should_bypass("a",&[0u8;4097]));
+        assert!(!cold.should_bypass("a",&[]));
+        // Queue admission alone does not call mark_fresh; only successful
+        // write/rename does. Freshness is of bytes, not a name alone.
+        cold.mark_fresh("a",&new);
+        assert!(!cold.should_bypass("a",&new));
+        assert!(cold.should_bypass("a",&old));
+        assert!(cold.should_bypass("b",&new));
+        let warm=AmdStubGuard::new();
+        assert!(!warm.init_from_cache_bytes(2<<30));
+        for _ in 0..5 { assert!(!warm.observe_disk_load(958,450)); }
+        assert!(!warm.observe_disk_load(958,399));
+        assert_eq!(warm.slow_streak(),0);
+        for _ in 0..5 { assert!(!warm.observe_disk_load(958,450)); }
+        assert!(!warm.observe_disk_load(64<<10,2000));
+        assert_eq!(warm.slow_streak(),0);
+        for _ in 0..5 { assert!(!warm.observe_disk_load(958,450)); }
+        assert!(warm.observe_disk_load(958,450));
+        assert!(warm.should_bypass("a",&old));
+        assert!(!warm.observe_disk_load(958,450));
+    }
+
+    #[test]
+    fn amd_stub_guard_unwritable_disables_cold_and_slow_refresh() {
+        let cold=AmdStubGuard::new();cold.set_read_only(true);
+        assert!(!cold.init_from_cache_bytes(0));
+        for _ in 0..20 {assert!(!cold.observe_disk_load(958,4000));}
+        assert!(!cold.should_bypass("a",&[0u8;958]));
+        let warm=AmdStubGuard::new();assert!(warm.init_from_cache_bytes(0));
+        warm.set_read_only(true);
+        assert!(!warm.should_bypass("a",&[0u8;958]));
+    }
+
+    #[test]
+    fn amd_disk_refresh_checks_real_header_size_and_digest() {
+        let root=std::env::temp_dir().join(format!("larp-stub-read-{}-{}",std::process::id(),TMP_SEQ.fetch_add(1,Relaxed)));
+        std::fs::create_dir(&root).unwrap();
+        let path=root.join("blob");
+        let guard=AmdStubGuard::new();assert!(guard.init_from_cache_bytes(0));
+        let write_blob=|data:&[u8]| {
+            let mut bytes=header(data).to_vec();bytes.extend(data);std::fs::write(&path,bytes).unwrap();
+        };
+        let old=[1u8;958];let new=[2u8;958];
+        write_blob(&old);assert!(amd_disk_stub_needs_refresh(&guard,"a",&path));
+        guard.mark_fresh("a",&new);
+        assert!(amd_disk_stub_needs_refresh(&guard,"a",&path));
+        write_blob(&new);assert!(!amd_disk_stub_needs_refresh(&guard,"a",&path));
+        write_blob(&[1u8;4097]);assert!(!amd_disk_stub_needs_refresh(&guard,"a",&path));
+        std::fs::write(&path,[0u8;990]).unwrap();assert!(!amd_disk_stub_needs_refresh(&guard,"a",&path));
+        std::fs::remove_file(&path).unwrap();assert!(!amd_disk_stub_needs_refresh(&guard,"a",&path));
+        std::fs::remove_dir(&root).unwrap();
+    }
+
+    #[test]
+    fn amd_dxccache_writable_probes_only_existing_dirs_and_cleans_up() {
+        let root = std::env::temp_dir().join(format!("larp-dxc-probe-{}-{}", std::process::id(), TMP_SEQ.fetch_add(1,Relaxed)));
+        let missing = root.join("Local").join("AMD").join("DxcCache");
+        assert!(!amd_dxccache_writable(&[]));
+        assert!(!amd_dxccache_writable(std::slice::from_ref(&missing)));
+
+        let dir = root.join("LocalLow").join("AMD").join("DxcCache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let parc = dir.join("existing.parc");
+        std::fs::write(&parc, b"parc-bytes").unwrap();
+        assert!(amd_dxccache_writable(&[missing, dir.clone()]));
+        assert_eq!(std::fs::read(&parc).unwrap(), b"parc-bytes");
+        let probes: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".larp_write_probe_"))
+            .collect();
+        assert!(probes.is_empty(), "{probes:?}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+fn fatal_cached_pipeline_error(code: windows::core::HRESULT) -> bool {
+    matches!(code.0 as u32, 0x887A0005 | 0x887A0006 | 0x887A0007 | 0x887A0020 | 0x8007000E | 0x80004004)
 }

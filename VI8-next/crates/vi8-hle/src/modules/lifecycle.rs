@@ -73,7 +73,7 @@ pub extern "system" fn CreateWindowExW(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
-    let (x, y, width, height) = fit(ex_style, style, parent, x, y, width, height);
+    let (x, y, width, height) = fit(parent, x, y, width, height, style, ex_style, !menu.is_null());
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExW(
@@ -99,7 +99,7 @@ pub extern "system" fn CreateWindowExA(
     instance: HINSTANCE,
     param: *const c_void,
 ) -> HWND {
-    let (x, y, width, height) = fit(ex_style, style, parent, x, y, width, height);
+    let (x, y, width, height) = fit(parent, x, y, width, height, style, ex_style, !menu.is_null());
     // SAFETY: the title's own arguments, forwarded (the size fitted).
     let hwnd = unsafe {
         wm::CreateWindowExA(
@@ -114,16 +114,10 @@ pub extern "system" fn CreateWindowExA(
 /// the title: 3840x2160 on a Series X), which can exceed the host's screen.
 /// A top-level window larger than the work area is shrunk to fit, keeping
 /// its proportions, and centred; what it shows is scaled to it (the swap
-/// chain stretches). The main window reopens on the display it was last
-/// used on instead (`vi8_gpu::windowplace`), if that is attached.
+/// chain stretches).
 fn fit(
-    ex_style: u32,
-    style: u32,
-    parent: HWND,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
+    parent: HWND, x: i32, y: i32, width: i32, height: i32,
+    style: u32, ex_style: u32, has_menu: bool,
 ) -> (i32, i32, i32, i32) {
     if let Some(place) = vi8_gpu::windowplace::restore(ex_style, style, parent, width, height) {
         return place;
@@ -132,13 +126,24 @@ fn fit(
     // SAFETY: `area` receives the primary monitor's work area.
     let known =
         unsafe { wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0) };
-    let room = (area.right - area.left, area.bottom - area.top);
-    let fitted = vi8_gpu::windowplace::fit_into(room, width, height);
-    if !parent.is_null() || known == 0 || fitted == (width, height) {
+    if !parent.is_null() || known == 0 || width <= 0 || height <= 0 || style & wm::WS_CHILD != 0 {
         return (x, y, width, height);
     }
-    tracing::debug!(width, height, to = ?fitted, "title window: fitted to the screen");
-    let (w, h) = fitted;
+    // The title supplies client dimensions. Counting borders as part of the
+    // image changes its aspect ratio and forces XeSS FG off the copy path.
+    let mut frame = RECT::default();
+    // SAFETY: frame is writable and describes an empty client rectangle.
+    if unsafe { wm::AdjustWindowRectEx(&mut frame, style, i32::from(has_menu), ex_style) } == 0 {
+        return (x, y, width, height);
+    }
+    let (dw, dh) = (frame.right - frame.left, frame.bottom - frame.top);
+    let client = RECT { right: area.right - dw, bottom: area.bottom - dh, ..area };
+    let (cw, ch) = vi8_gpu::windowplace::fit_into((client.right-client.left,client.bottom-client.top), width, height);
+    let (w, h) = (cw.saturating_add(dw), ch.saturating_add(dh));
+    if (cw, ch) == (width, height) {
+        return (x, y, w, h);
+    }
+    tracing::debug!(width, height, cw, ch, "title window: fitted to the screen");
     let left = area.left + (area.right - area.left - w) / 2;
     let top = area.top + (area.bottom - area.top - h) / 2;
     (left, top, w, h)
@@ -221,12 +226,31 @@ pub(crate) fn window_gone() {
     end_title("window gone", Box::new(|| {}));
 }
 
+/// A diagnostic boundary only: preserve the original synchronous order
+/// and return value, with a begin marker even if the operation stalls.
+pub(super) fn shutdown_step<T>(phase:&'static str,work:impl FnOnce()->T)->T {
+    let began=std::time::Instant::now();
+    tracing::info!(phase,"title shutdown: begin");
+    let result=work();
+    tracing::info!(phase,elapsed_ms=began.elapsed().as_millis() as u64,"title shutdown: end");
+    result
+}
+
 /// Stop accepting async saves and drain pending commits while the save
 /// workers are still running. Flush window placement after the game saves.
 /// Call only when the title is ending.
 pub fn drain_saves() {
-    super::xgamesave::shutdown();
-    vi8_gpu::windowplace::flush();
+    shutdown_step("game saves",super::xgamesave::shutdown);
+    shutdown_step("window placement",vi8_gpu::windowplace::flush);
+}
+
+#[test]
+fn shutdown_trace_preserves_order_single_call_and_result() {
+    let calls=std::cell::Cell::new(0);
+    let result=shutdown_step("one",||{calls.set(calls.get()+1);7});
+    assert_eq!(result,7);assert_eq!(calls.get(),1);
+    shutdown_step("two",||{assert_eq!(calls.get(),1);calls.set(2)});
+    assert_eq!(calls.get(),2);
 }
 
 /// Suspends the title as the console does when it ends it, runs `then`
@@ -327,17 +351,17 @@ pub fn wait_for_previous() {
 
 fn end() {
     // Release stiff DualSense triggers and stop pad rumble before ending.
-    super::gameinput::shutdown();
+    shutdown_step("game input",super::gameinput::shutdown);
     // Compiled host pipelines kept for the next run.
-    vi8_gpu::pipeline::save_pipeline_cache();
-    vi8_gpu::dlss::nr::clean_exit(0);
+    shutdown_step("pipeline cache",vi8_gpu::pipeline::save_pipeline_cache);
+    shutdown_step("DLSS cleanup",||vi8_gpu::dlss::nr::clean_exit(0));
     let switch = std::env::var_os("LARP_CLEAN_EXIT");
     let wine = vi8_gpu::runs_under_wine();
     // Even without generated frames, Streamline may own the swap chain.
     let streamline = vi8_gpu::streamline::active();
     let frame_generation = vi8_gpu::dlssfg::running().is_some() || vi8_gpu::dlssfg::xess_presents();
     let clean = clean_exit(switch.as_deref(), wine, streamline || frame_generation)
-        && prepare_clean_exit();
+        && shutdown_step("clean exit preparation",prepare_clean_exit);
     tracing::info!(
         wine, streamline, frame_generation, switch = ?switch,
         "title: calling {}",

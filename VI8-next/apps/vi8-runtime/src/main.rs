@@ -273,6 +273,9 @@ enum Command {
         diff: Option<PathBuf>,
         #[arg(long, requires = "diff")]
         require_equal: bool,
+        /// Verify an explicitly built developer runtime with no embedded corpus.
+        #[arg(long, conflicts_with_all = ["diff", "require_equal"])]
+        source_only: bool,
     },
     /// Pre-warm the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`)
     /// using the exact same host device limits and cache key as `vodka run`.
@@ -331,7 +334,10 @@ enum Command {
     /// required, or 3 if no NVIDIA driver settings are available.
     // VILauncher reports the hyphenated spelling (#668).
     #[command(visible_alias = "nv-profile")]
-    Nvprofile,
+    Nvprofile {
+        #[arg(long, value_parser = ["1024", "2048"])]
+        shader_heap_mib: Option<String>,
+    },
 }
 
 impl Command {
@@ -492,7 +498,7 @@ fn main() -> Result<()> {
             });
             shader_manifest::run(paths, out, check, jobs, validation_cache)
         }
-        Command::ShaderKey { diff, require_equal } => shader_manifest::key(diff, require_equal),
+        Command::ShaderKey { diff, require_equal, source_only } => shader_manifest::key(diff, require_equal, source_only),
         Command::PrepareShaders {
             paths,
             console,
@@ -530,8 +536,8 @@ fn main() -> Result<()> {
             run::run(&exe, unimplemented, strict, execute, console, stream_budget, card_budget, &title_args)
         }
         Command::Config => show_config(),
-        Command::Nvprofile => {
-            let status = vi8_hle::nvprofile::command();
+        Command::Nvprofile { shader_heap_mib } => {
+            let status = vi8_hle::nvprofile::command(shader_heap_mib.as_deref());
             vi8_core::logging::flush();
             std::process::exit(status)
         }
@@ -659,12 +665,21 @@ mod tests {
     fn nvprofile_answers_to_nv_profile_too() {
         for name in ["nvprofile", "nv-profile"] {
             let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
-            assert!(matches!(cli.command, Command::Nvprofile), "{name}");
+            assert!(matches!(cli.command, Command::Nvprofile { shader_heap_mib: None }), "{name}");
             let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
             assert!(help.to_string().contains("VODKA"), "{help}");
         }
         assert!(Cli::try_parse_from(["vodka", "nv_profile"]).is_err());
+    }
+
+    #[test]
+    fn nvprofile_accepts_exact_heap_mib_values() {
+        for mib in ["1024", "2048"] {
+            let cli = Cli::try_parse_from(["vodka", "nvprofile", "--shader-heap-mib", mib]).unwrap();
+            assert!(matches!(cli.command, Command::Nvprofile { shader_heap_mib: Some(value) } if value == mib));
+        }
+        assert!(Cli::try_parse_from(["vodka", "nvprofile", "--shader-heap-mib", "4096"]).is_err());
     }
 
     #[test]

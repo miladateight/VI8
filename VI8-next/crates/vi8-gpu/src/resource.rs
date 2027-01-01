@@ -5,6 +5,9 @@
 //! buffers a host copy when a draw reads them (`shadow`).
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+mod published;
+use published::Published;
+
 use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -442,6 +445,7 @@ pub(crate) struct Twin {
     /// through: no colour format shares a family with a depth-stencil
     /// format, but the host copies between a buffer and one plane.
     pub(crate) through: Option<windows::Win32::Graphics::Direct3D12::ID3D12Resource>,
+    pub(crate) through_rows: Box<[windows::Win32::Graphics::Direct3D12::D3D12_PLACED_SUBRESOURCE_FOOTPRINT]>,
     /// For a depth texture with a stencil plane: the twin of its depth
     /// plane, 16 bits a texel for the console's 16-bit depth-stencil
     /// formats and a 32-bit float otherwise. No host colour format holds
@@ -641,11 +645,13 @@ fn twin_texture(
     // The buffer a stencil plane and its twin are copied through: as big
     // as the plane's mips and slices laid out for a copy (they follow the
     // depth plane's in the texture's subresources).
+    let mut through_rows = Vec::new();
     let through = if stencil {
         // SAFETY: a live texture.
         let of = unsafe { depth.GetDesc() };
         let planes = u32::from(of.MipLevels) * u32::from(of.DepthOrArraySize);
         let mut bytes = 0;
+        through_rows.resize(planes as usize, D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default());
         // SAFETY: a plain query; the out pointer is ours.
         unsafe {
             host.device.GetCopyableFootprints(
@@ -653,7 +659,7 @@ fn twin_texture(
                 planes,
                 planes,
                 0,
-                None,
+                Some(through_rows.as_mut_ptr()),
                 None,
                 None,
                 Some(&mut bytes),
@@ -671,6 +677,7 @@ fn twin_texture(
     Some(std::sync::Arc::new(Twin {
         colour: std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS)),
         through,
+        through_rows: through_rows.into_boxed_slice(),
         plane: OnceLock::new(),
         plane_desc: plane_format.map(|format| ResourceDesc { format, ..d }),
         #[cfg(feature = "diagnostics")]
@@ -884,12 +891,36 @@ pub(crate) struct PlacedFootprint {
 }
 
 impl PlacedFootprint {
+    /// Geometry supplied by the title; its footprint's pitch is validated separately.
+    pub(crate) fn copy_extent(&self)->(u32,[u32;3]) {
+        (self.format,[self.width,self.height,self.depth])
+    }
+
+    /// The title footprint describes a nonempty set of complete rows.
+    /// Reject zero extents, a row smaller than the texels, and overflow
+    /// before any upload allocation, GPU command or deferred CPU access.
+    fn row_geometry(&self)->Option<(u64,u64,u64)> {
+        if self.width==0 || self.height==0 || self.depth==0 {return None;}
+        let (element,block)=element(self.format)?;
+        let lines=u64::from(self.height).div_ceil(block).checked_mul(u64::from(self.depth))?;
+        let row=u64::from(self.width).div_ceil(block).checked_mul(element)?;
+        let pitch=u64::from(self.row_pitch);
+        if row==0 || pitch<row {return None;}
+        Some((row,lines,pitch))
+    }
+
     /// The bytes it spans in a buffer: every row pitched but the last.
     pub(crate) fn bytes(&self) -> Option<u64> {
-        let (element, block) = element(self.format)?;
-        let lines = u64::from(self.height).div_ceil(block) * u64::from(self.depth);
-        let last = u64::from(self.width).div_ceil(block) * element;
-        Some(u64::from(self.row_pitch) * lines.saturating_sub(1) + last)
+        let (row,lines,pitch)=self.row_geometry()?;
+        pitch.checked_mul(lines.checked_sub(1)?)?.checked_add(row)
+    }
+
+    /// A native placed upload keeps this row pitch. The title buffer's
+    /// own offset may be unaligned (the upload path selects aligned
+    /// staging or an aligned card copy), but the native row pitch may not.
+    pub(crate) fn native_upload_bytes(&self)->Option<u64> {
+        if !self.row_pitch.is_multiple_of(256) {return None;}
+        self.bytes()
     }
 
     /// For a read back through a host buffer: this footprint at offset 0
@@ -897,18 +928,37 @@ impl PlacedFootprint {
     /// bytes), then the bytes that buffer needs, the bytes of a row, the
     /// rows, and the title's own pitch.
     pub(crate) fn host_rows(&self) -> Option<(PlacedFootprint, [u64; 4])> {
-        let (element, block) = element(self.format)?;
-        let lines = (u64::from(self.height).div_ceil(block) * u64::from(self.depth)).max(1);
-        let row = u64::from(self.width).div_ceil(block) * element;
-        let pitch = row.max(1).next_multiple_of(256);
-        let host = PlacedFootprint {
-            offset: 0,
-            row_pitch: u32::try_from(pitch).ok()?,
-            ..*self
-        };
-        Some((host, [pitch * lines, row, lines, u64::from(self.row_pitch)]))
+        let (row,lines,title_pitch)=self.row_geometry()?;
+        // Both the title span and the re-pitched host allocation must fit.
+        let _title_span=self.bytes()?;
+        let pitch=row.checked_next_multiple_of(256)?;
+        let host=PlacedFootprint{offset:0,row_pitch:u32::try_from(pitch).ok()?,..*self};
+        Some((host,[pitch.checked_mul(lines)?,row,lines,title_pitch]))
     }
 }
+
+#[test]
+fn placed_footprint_geometry_rejects_zero_short_pitch_and_overflow() {
+    let valid=PlacedFootprint{offset:3,format:28,width:16,height:8,depth:1,row_pitch:256};
+    assert_eq!(valid.bytes(),Some(1856));
+    assert_eq!(valid.native_upload_bytes(),Some(1856));
+    assert_eq!(valid.host_rows().unwrap().1,[2048,64,8,256]);
+    let title_tight=PlacedFootprint{row_pitch:64,..valid};
+    assert_eq!(title_tight.bytes(),Some(512));
+    assert_eq!(title_tight.native_upload_bytes(),None);
+    assert_eq!(title_tight.host_rows().unwrap().1,[2048,64,8,64]);
+    let bc=PlacedFootprint{format:71,width:5,height:5,depth:2,row_pitch:256,..valid};
+    assert_eq!(bc.bytes(),Some(784));
+    assert_eq!(bc.host_rows().unwrap().1,[1024,16,4,256]);
+    for invalid in [
+        PlacedFootprint{width:0,..valid},PlacedFootprint{height:0,..valid},
+        PlacedFootprint{depth:0,..valid},PlacedFootprint{row_pitch:63,..valid},
+        PlacedFootprint{format:0,..valid},
+        PlacedFootprint{width:1,height:u32::MAX,depth:u32::MAX,row_pitch:u32::MAX,..valid},
+        PlacedFootprint{format:2,width:u32::MAX,..valid},
+    ] {assert_eq!(invalid.bytes(),None);assert_eq!(invalid.host_rows(),None);}
+}
+
 const _: () = assert!(size_of::<PlacedFootprint>() == 32);
 
 const NO_FOOTPRINT: PlacedFootprint = PlacedFootprint {
@@ -1323,6 +1373,19 @@ struct Resource {
     host: Hosted,
 }
 
+/// Immutable native geometry used to validate title copies without a
+/// driver GetDesc or format-plane query on each recording.
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+pub(crate) struct NativeCopyGeometry {
+    pub(crate) width:u64,
+    pub(crate) height:u32,
+    pub(crate) depth_or_array:u32,
+    pub(crate) dimension:i32,
+    pub(crate) format:u32,
+    pub(crate) samples:u32,
+    pub(crate) sample_quality:u32,
+}
+
 /// A title texture's host copy and the state it is in. The title's barriers
 /// name console states (looser than the host's), so we transition from this
 /// one. Lists that use the texture hold it until they are reset: the title
@@ -1333,6 +1396,8 @@ pub(crate) struct HostTexture {
     pub(crate) texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     // Only committed read-only title textures may receive a priority hint.
     idle_ok: bool,
+    // Positive constructor provenance: not an alias heap or layer-owned texture.
+    committed_title: bool,
     drawn: std::sync::atomic::AtomicU64,
     noted: AtomicBool,
     low: AtomicBool,
@@ -1345,6 +1410,7 @@ pub(crate) struct HostTexture {
     layouts: std::sync::Mutex<Layouts>,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
+    copy_geometry: NativeCopyGeometry,
     /// The bytes the host gives it.
     bytes: u64,
     /// The host texture's resource flags, as made (a description never
@@ -1392,30 +1458,116 @@ struct Layouts {
 }
 
 impl Layouts {
-    fn state(&mut self, shape: [u32; 3], sub: [u32; 6], layout: u32) {
-        let [mips, slices, planes] = shape;
+    fn new(layout: u32) -> Self {
+        Self { all: layout, each: Vec::new() }
+    }
+
+    fn ranges(&self) -> smallvec::SmallVec<[([u32; 6], u32); 4]> {
+        if self.each.is_empty() {
+            smallvec::smallvec![(crate::barriers::WHOLE, self.all)]
+        } else {
+            self.each.iter().enumerate().map(|(i, &layout)| ([i as u32, 0, 0, 0, 0, 0], layout)).collect()
+        }
+    }
+
+    fn bracket_ranges(&self, shape: [u32; 3]) -> smallvec::SmallVec<[([u32; 6], u32); 4]> {
+        let [mips, slices, planes] = shape.map(|n| n as usize);
+        if self.each.is_empty() || mips == 0 || slices == 0 || planes == 0
+            || mips.checked_mul(slices).and_then(|n| n.checked_mul(planes)) != Some(self.each.len())
+        {
+            return self.ranges();
+        }
+        let mut ranges = smallvec::SmallVec::new();
+        let mut at = 0usize;
+        while at < self.each.len() {
+            let layout = self.each[at];
+            let mip = at % mips;
+            let slice = (at / mips) % slices;
+            let plane = at / (mips * slices);
+            let mut count = 1usize;
+            let mut rows = 1usize;
+            if layout != crate::barriers::LAYOUT_UNDEFINED {
+                while count < mips - mip && self.each[at + count] == layout {
+                    count += 1;
+                }
+                if mip == 0 && count == mips {
+                    while slice + rows < slices
+                        && self.each[at + rows * mips..at + (rows + 1) * mips].iter().all(|&l| l == layout)
+                    {
+                        rows += 1;
+                    }
+                }
+            }
+            let sub = if count == 1 && rows == 1 {
+                [at as u32, 0, 0, 0, 0, 0]
+            } else {
+                [mip as u32, count as u32, slice as u32, rows as u32, plane as u32, 1]
+            };
+            ranges.push((sub, layout));
+            at += count * rows;
+        }
+        ranges
+    }
+
+    fn stated(&mut self, shape: [u32; 3], sub: [u32; 6], layout: u32) {
         if sub[1] == 0 && sub[0] == u32::MAX {
             self.all = layout;
             self.each.clear();
             return;
         }
-        if self.each.is_empty() {
-            if self.all == layout {
-                return;
-            }
-            self.each = vec![self.all; (mips * slices * planes) as usize];
+        let [mips, slices, planes] = shape;
+        let Some(total) = (mips as usize)
+            .checked_mul(slices as usize)
+            .and_then(|n| n.checked_mul(planes as usize))
+        else {
+            return;
+        };
+        if total == 0 {
+            return;
         }
         if sub[1] == 0 {
-            if let Some(l) = self.each.get_mut(sub[0] as usize) {
+            let index = sub[0] as usize;
+            if index >= total {
+                return;
+            }
+            if self.each.is_empty() {
+                if self.all == layout {
+                    return;
+                }
+                self.each = vec![self.all; total];
+            }
+            if let Some(l) = self.each.get_mut(index) {
                 *l = layout;
             }
         } else {
-            // MAX counts extend to the edge, even at a nonzero start
-            // (MrEikka, jaxe 7f9a303 via ByBogdy).
-            for plane in sub[4]..sub[4].saturating_add(sub[5]).min(planes) {
-                for slice in sub[2]..sub[2].saturating_add(sub[3]).min(slices) {
-                    for mip in sub[0]..sub[0].saturating_add(sub[1]).min(mips) {
-                        self.each[(mip + slice * mips + plane * mips * slices) as usize] = layout;
+            // Enhanced-barrier counts can be `u32::MAX` (all remaining), so clamp
+            // with saturating addition before comparing against shape bounds.
+            let p_end = sub[4].saturating_add(sub[5]).min(planes);
+            let s_end = sub[2].saturating_add(sub[3]).min(slices);
+            let m_end = sub[0].saturating_add(sub[1]).min(mips);
+            if sub[4] >= p_end || sub[2] >= s_end || sub[0] >= m_end {
+                return;
+            }
+            if sub[4] == 0 && p_end == planes && sub[2] == 0 && s_end == slices && sub[0] == 0 && m_end == mips {
+                self.all = layout;
+                self.each.clear();
+                return;
+            }
+            if self.each.is_empty() {
+                if self.all == layout {
+                    return;
+                }
+                self.each = vec![self.all; total];
+            }
+            let mips_len = mips as usize;
+            let plane_stride = mips_len * (slices as usize);
+            for plane in sub[4]..p_end {
+                for slice in sub[2]..s_end {
+                    let row = (slice as usize) * mips_len + (plane as usize) * plane_stride;
+                    for mip in sub[0]..m_end {
+                        if let Some(l) = self.each.get_mut(row + (mip as usize)) {
+                            *l = layout;
+                        }
                     }
                 }
             }
@@ -1428,7 +1580,7 @@ impl Layouts {
 }
 
 #[cfg(test)]
-mod layout_tests {
+mod upstream_layout_range_tests {
     use super::Layouts;
     use crate::barriers::{WHOLE, subresource_in_range};
 
@@ -1456,7 +1608,7 @@ mod layout_tests {
                 all: 3,
                 each: Vec::new(),
             };
-            layouts.state(shape, sub, 7);
+            layouts.stated(shape, sub, 7);
             for i in 0..24 {
                 let changed = layouts.each.get(i as usize).copied().unwrap_or(layouts.all) == 7;
                 assert_eq!(
@@ -1478,12 +1630,12 @@ mod layout_tests {
             each: Vec::new(),
         };
         let shape = [4, 3, 2];
-        layouts.state(shape, [7, 0, 0, 0, 0, 0], 1);
+        layouts.stated(shape, [7, 0, 0, 0, 0, 0], 1);
         assert_eq!(layouts.each[7], 1);
-        layouts.state(shape, WHOLE, 2);
+        layouts.stated(shape, WHOLE, 2);
         assert!(layouts.each.is_empty());
         assert_eq!(layouts.all, 2);
-        layouts.state(shape, [0, 4, 0, 3, 0, 2], 3);
+        layouts.stated(shape, [0, 4, 0, 3, 0, 2], 3);
         assert!(layouts.each.is_empty());
         assert_eq!(layouts.all, 3);
     }
@@ -2267,8 +2419,11 @@ impl HostTexture {
         HOST_TEXTURES[0].fetch_add(1, Relaxed);
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
-            layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
+            layouts: std::sync::Mutex::new(Layouts::new(layout)),
             shape: shape_of(&texture, &desc),
+            copy_geometry: NativeCopyGeometry{width:desc.Width,height:desc.Height,
+                depth_or_array:u32::from(desc.DepthOrArraySize),dimension:desc.Dimension.0,
+                format:desc.Format.0 as u32,samples:desc.SampleDesc.Count,sample_quality:desc.SampleDesc.Quality},
             texture,
             bytes,
             flags: desc.Flags.0 as u32,
@@ -2279,11 +2434,26 @@ impl HostTexture {
             casts: Box::default(),
             cast_viewed: std::sync::atomic::AtomicBool::new(false),
             idle_ok: idle::eligible(committed, desc.Flags.0 as u32, rest),
+            committed_title: committed && rest.is_none(),
             drawn: std::sync::atomic::AtomicU64::new(0),
             noted: AtomicBool::new(false),
             low: AtomicBool::new(false),
             rest,
         }
+    }
+
+    /// Only an exclusive, positively committed title texture can use the
+    /// local native-list explicit COPY_DEST proof. Depth/stencil twins and
+    /// simultaneous-access resources take different ownership routes.
+    pub(crate) fn committed_exclusive_title(&self)->bool {
+        use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+        self.committed_title && self.rest.is_none() && !self.filled && self.flags &
+            (D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0 as u32 | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS.0 as u32)==0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_committed_for_test(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout:u32)->Self {
+        Self::new(texture,layout,true,None)
     }
 
     /// A texture of the layer's own that rests in legacy state `rest`
@@ -2313,20 +2483,18 @@ impl HostTexture {
     /// The layout each of its subresources has after the lists submitted
     /// so far ([`HostTexture::layouts`]), as barrier ranges: the whole
     /// texture, or each subresource by its index.
-    pub(crate) fn layouts(&self) -> Vec<([u32; 6], u32)> {
-        let layouts = self.layouts.lock().unwrap_or_else(|e| e.into_inner());
-        if layouts.each.is_empty() {
-            vec![(crate::barriers::WHOLE, layouts.all)]
-        } else {
-            layouts.each.iter().enumerate().map(|(i, &layout)| ([i as u32, 0, 0, 0, 0, 0], layout)).collect()
-        }
+    pub(crate) fn layouts(&self) -> smallvec::SmallVec<[([u32; 6], u32); 4]> {
+        self.layouts.lock().unwrap_or_else(|e| e.into_inner()).ranges()
+    }
+
+    pub(crate) fn bracket_layouts(&self) -> smallvec::SmallVec<[([u32; 6], u32); 4]> {
+        self.layouts.lock().unwrap_or_else(|e| e.into_inner()).bracket_ranges(self.shape)
     }
 
     /// A barrier of the title's in a list now submitted leaves the
     /// subresources `sub` (a barrier's range) in host layout `layout`.
     pub(crate) fn stated(&self, sub: [u32; 6], layout: u32) {
-        let mut layouts = self.layouts.lock().unwrap_or_else(|e| e.into_inner());
-        layouts.state(self.shape, sub, layout);
+        self.layouts.lock().unwrap_or_else(|e| e.into_inner()).stated(self.shape, sub, layout);
     }
 
     /// The layout of flattened subresource `subresource` after the lists
@@ -2349,6 +2517,9 @@ impl HostTexture {
     pub(crate) fn shape(&self) -> [u32; 3] {
         self.shape
     }
+
+    pub(crate) fn copy_geometry(&self)->NativeCopyGeometry {self.copy_geometry}
+
 
     #[cfg(test)]
     pub(crate) fn new_for_test(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
@@ -2435,7 +2606,7 @@ impl Drop for HostTexture {
 
 /// The mips, array slices (one for a volume) and planes of host texture
 /// `texture`, of description `desc`.
-fn shape_of(
+pub(crate) fn shape_of(
     texture: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
     desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
 ) -> [u32; 3] {
@@ -2683,8 +2854,9 @@ fn host_texture(
         }
         return Some((texture, Box::default(), false));
     };
-    let device = host.device10()?;
-    let mut casts = crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title);
+    let legacy = crate::barriers::legacy::enabled();
+    let device = if legacy { None } else { Some(host.device10()?) };
+    let mut casts = if legacy { Vec::new() } else { crate::formatviews::casts_for(d.format, d.flags, d.sample_count, title) };
     if !casts.is_empty() && crate::formatviews::casting().is_none() {
         crate::formatviews::add(crate::formatviews::N::NoCap, 1);
         casts.clear();
@@ -2731,7 +2903,7 @@ fn host_texture(
                     // SAFETY: as the committed creation below, in a live heap at
                     // an offset of its layout's.
                     unsafe {
-                        device.CreatePlacedResource2(
+                        if let Some(device) = device { device.CreatePlacedResource2(
                             pool_heap,
                             *offset,
                             &desc1,
@@ -2739,7 +2911,7 @@ fn host_texture(
                             clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
                             (!formats.is_empty()).then_some(formats.as_slice()),
                             &mut texture,
-                        )
+                        ) } else { host.device.CreatePlacedResource(pool_heap, *offset, &plain, crate::barriers::legacy::state(state, d.flags), clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()), &mut texture) }
                     }
                 }
                 crate::poolheap::Where::Tiled(..) => {
@@ -2749,7 +2921,7 @@ fn host_texture(
                     // in 64 KiB tiles; its tiles are mapped before any list
                     // that uses it runs (`crate::poolheap::map`).
                     unsafe {
-                        device.CreateReservedResource2(
+                        device.expect("tiled alias requires enhanced barriers").CreateReservedResource2(
                             &reserved,
                             D3D12_BARRIER_LAYOUT(state as i32),
                             clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
@@ -2789,16 +2961,19 @@ fn host_texture(
         // same (format, then color or depth and stencil), the formats as
         // many as given; the out pointer is ours.
         let made = unsafe {
-            device.CreateCommittedResource3(
-                &heap,
-                heap_flags.get(),
-                &desc1,
-                D3D12_BARRIER_LAYOUT(state as i32),
-                clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
-                None::<&ID3D12ProtectedResourceSession>,
-                (!formats.is_empty()).then_some(formats.as_slice()),
-                &mut texture,
-            )
+            if let Some(device) = device {
+                device.CreateCommittedResource3(
+                    &heap, heap_flags.get(), &desc1, D3D12_BARRIER_LAYOUT(state as i32),
+                    clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()),
+                    None::<&ID3D12ProtectedResourceSession>,
+                    (!formats.is_empty()).then_some(formats.as_slice()), &mut texture,
+                )
+            } else {
+                host.device.CreateCommittedResource(
+                    &heap, heap_flags.get(), &plain, crate::barriers::legacy::state(state, d.flags),
+                    clear_value.as_ref().map(|v| std::ptr::from_ref(v).cast()), &mut texture,
+                )
+            }
         };
         made.map(|()| texture)
     };
@@ -3067,7 +3242,11 @@ impl Drop for Resource {
             _ => None,
         };
         crate::poolheap::gone(std::ptr::from_ref::<Resource>(self) as usize, address, target);
-        crate::texture::forget(std::ptr::from_ref::<Resource>(self) as usize);
+        let written_at = (self.host.host_written.load(std::sync::atomic::Ordering::Relaxed)
+            && self.desc.dimension != BUFFER
+            && !matches!(self.backing, Backing::Handle(_)))
+            .then(|| self.data() as u64);
+        crate::texture::forget(std::ptr::from_ref::<Resource>(self) as usize, written_at);
         crate::descriptor::forget(std::ptr::from_ref::<Resource>(self) as usize);
         crate::hairtables::forget(std::ptr::from_ref::<Resource>(self) as usize);
         crate::copyback::buffers::forget(std::ptr::from_ref::<Resource>(self) as usize);
@@ -4179,6 +4358,120 @@ static RESOURCE_FUNCTIONS: Table<32> = {
 };
 
 #[cfg(test)]
+mod layout_tests {
+    use super::Layouts;
+
+    #[test]
+    fn stated_saturates_overflowing_subresource_ranges() {
+        let shape = [4, 3, 2];
+        let mut layouts = Layouts::new(10);
+
+        // Non-zero first mip/slice/plane paired with u32::MAX count must saturate, not overflow/wrap.
+        layouts.stated(shape, [1, u32::MAX, 0, 1, 0, 1], 20);
+        let ranges = layouts.ranges();
+        assert_eq!(ranges.len(), 24);
+        assert_eq!(ranges[0].1, 10);
+        assert_eq!(ranges[1].1, 20);
+        assert_eq!(ranges[2].1, 20);
+        assert_eq!(ranges[3].1, 20);
+        assert!(ranges[4..].iter().all(|&(_, l)| l == 10));
+
+        layouts.stated(shape, [0, 1, 1, u32::MAX, 0, 1], 30);
+        let ranges = layouts.ranges();
+        assert_eq!(ranges[0].1, 10);
+        assert_eq!(ranges[4].1, 30);
+        assert_eq!(ranges[8].1, 30);
+        assert_eq!(ranges[12].1, 10);
+
+        layouts.stated(shape, [0, 1, 0, 1, 1, u32::MAX], 40);
+        let ranges = layouts.ranges();
+        assert_eq!(ranges[12].1, 40);
+        assert_eq!(ranges[16].1, 10);
+    }
+
+    #[test]
+    fn stated_collapses_full_ranges_and_whole_barrier() {
+        let shape = [3, 2, 2];
+        let mut layouts = Layouts::new(1);
+        assert!(!layouts.ranges().spilled());
+
+        layouts.stated(shape, [0, 3, 0, 2, 0, 2], 7);
+        assert_eq!(layouts.ranges().as_slice(), &[(crate::barriers::WHOLE, 7)]);
+
+        // Split one subresource, then collapse via saturating full-range and WHOLE.
+        layouts.stated(shape, [2, 0, 0, 0, 0, 0], 8);
+        assert_eq!(layouts.ranges().len(), 12);
+        assert!(layouts.ranges().spilled());
+
+        layouts.stated(shape, [0, u32::MAX, 0, u32::MAX, 0, u32::MAX], 5);
+        assert_eq!(layouts.ranges().as_slice(), &[(crate::barriers::WHOLE, 5)]);
+
+        layouts.stated(shape, [1, 0, 0, 0, 0, 0], 6);
+        assert_eq!(layouts.ranges().len(), 12);
+        layouts.stated(shape, crate::barriers::WHOLE, 9);
+        assert_eq!(layouts.ranges().as_slice(), &[(crate::barriers::WHOLE, 9)]);
+    }
+
+    #[test]
+    fn bracket_ranges_preserve_every_subresource_and_reduce_barriers() {
+        let shape = [9, 6, 2];
+        let [mips, slices, planes] = shape;
+        for seed in 0..128u32 {
+            let count = (mips * slices * planes) as usize;
+            let mut layouts = Layouts::new(1);
+            for i in 0..count as u32 {
+                let layout = if (i + seed) % 19 == 0 { crate::barriers::LAYOUT_UNDEFINED }
+                    else { ((i / (1 + seed % 19)) + seed) % 3 };
+                layouts.stated(shape, [i, 0, 0, 0, 0, 0], layout);
+            }
+            let expected = if layouts.each.is_empty() { vec![layouts.all; count] } else { layouts.each.clone() };
+            let mut actual = Vec::new();
+            for (sub, layout) in layouts.bracket_ranges(shape) {
+                if sub == crate::barriers::WHOLE {
+                    actual.extend((0..count as u32).map(|i| (i, layout)));
+                } else if sub[1] == 0 {
+                    actual.push((sub[0], layout));
+                } else {
+                    assert_ne!(layout, crate::barriers::LAYOUT_UNDEFINED);
+                    for p in sub[4]..sub[4]+sub[5] {
+                        for s in sub[2]..sub[2]+sub[3] {
+                            for m in sub[0]..sub[0]+sub[1] {
+                                actual.push((m + s*mips + p*mips*slices, layout));
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(actual, expected.into_iter().enumerate().map(|(i,l)| (i as u32,l)).collect::<Vec<_>>());
+        }
+        let mut layouts = Layouts::new(1);
+        layouts.stated(shape, [0, 0, 0, 0, 0, 0], 8);
+        assert_eq!(layouts.ranges().len(), 108);
+        assert_eq!(layouts.bracket_ranges(shape).len(), 4);
+        assert_eq!(layouts.bracket_ranges([1, 1, 1]), layouts.ranges());
+    }
+
+    #[test]
+    fn stated_ignores_empty_out_of_range_and_overflowing_shapes() {
+        let shape = [4, 2, 1];
+        let mut layouts = Layouts::new(1);
+
+        layouts.stated(shape, [99, 0, 0, 0, 0, 0], 2);
+        layouts.stated(shape, [4, 1, 0, 1, 0, 1], 2);
+        layouts.stated(shape, [0, 1, 2, 1, 0, 1], 2);
+        layouts.stated(shape, [0, 1, 0, 1, 1, 1], 2);
+        assert_eq!(layouts.ranges().as_slice(), &[(crate::barriers::WHOLE, 1)]);
+
+        let mut degenerate = Layouts::new(3);
+        degenerate.stated([0, 1, 1], [0, 1, 0, 1, 0, 1], 4);
+        assert_eq!(degenerate.ranges().as_slice(), &[(crate::barriers::WHOLE, 3)]);
+
+        degenerate.stated([u32::MAX, u32::MAX, u32::MAX], [0, 1, 0, 1, 0, 1], 4);
+        assert_eq!(degenerate.ranges().as_slice(), &[(crate::barriers::WHOLE, 3)]);
+    }
+}
+
+#[cfg(test)]
 pub(crate) mod placed_unmap_tests {
     use super::*;
 
@@ -4201,6 +4494,27 @@ pub(crate) mod placed_unmap_tests {
         let r = new_address_resource(at, desc, 0, std::ptr::null());
         assert_eq!(register_resource(r, &RESOURCE_IIDS[0], &mut out), S_OK);
         Held(out)
+    }
+
+    #[test]
+    fn compat_om_target_pin_survives_title_release_and_rejects_stale_address() {
+        if crate::descriptor::stage::run_isolated(
+            "resource::placed_unmap_tests::compat_om_target_pin_survives_title_release_and_rejects_stale_address",
+        ){return;}
+        let memory=Box::new([0u8;256]);
+        let owner=anchor(memory.as_ptr() as u64);
+        let id=owner.get();
+        let mut pins=Vec::new();
+        assert!(crate::draw::retain_om_texture(&mut pins,id));
+        assert!(crate::draw::retain_om_texture(&mut pins,id));
+        assert!(crate::draw::retain_om_texture(&mut pins,std::ptr::null()));
+        assert_eq!(pins.len(),1);
+        drop(owner);
+        assert!(held_texture(id as usize).is_some());
+        pins.clear();
+        assert!(held_texture(id as usize).is_none());
+        assert!(!crate::draw::retain_om_texture(&mut pins,id));
+        assert!(pins.is_empty());
     }
 
     #[test]
@@ -4230,6 +4544,7 @@ pub(crate) mod placed_unmap_tests {
         ) {
             return;
         }
+        crate::host::isolated_resource_test_host();
         let memory = Box::new([0u8; 256]);
         let at = memory.as_ptr() as u64;
         let first = anchor(at);

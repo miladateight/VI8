@@ -224,6 +224,7 @@ pub(crate) fn behind<'a>(
     moved: &mut Vec<usize>,
     tail: &mut Option<SubmissionTail<'a>>,
 ) {
+    let _cpu = crate::benchmark::cpu_zone(crate::benchmark::CpuPhase::Copyback);
     let Some(&last) = runs.last() else { return };
     // The textures read through a buffer that the runs' lists wrote.
     let kept = buffers::written(runs);
@@ -240,6 +241,14 @@ pub(crate) fn behind<'a>(
         readbacks::not_recorded(&buffer_copies);
         return;
     };
+    // In the Legacy barrier model only a dedicated tail has the known
+    // post-close COMMON state for the source buffers. Never record a
+    // readback on a still-open title list or a shared maintenance prelude.
+    if crate::barriers::legacy::enabled() && !buffer_copies.is_empty()
+        && !matches!(tail, SubmissionTail::CopyBack(..))
+    {
+        crate::host::fail(format_args!("legacy readback requires a dedicated post-close tail"));
+    }
     let frame = crate::frame::current();
     // Every host texture copied, once.
     let mut sources: Vec<&Arc<HostTexture>> = Vec::new();

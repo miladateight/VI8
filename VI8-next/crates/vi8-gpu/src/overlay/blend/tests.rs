@@ -14,6 +14,10 @@ fn overlay_shaders_compile_for_the_present_pass() {
 // scissor, texture addressing, transfer function and hardware blend factors.
 #[test]
 fn translucent_ink_over_blue_preserves_eight_bit_coverage() -> windows::core::Result<()> {
+    // Isolate the WARP device from other tests that initialize or remove devices.
+    if crate::descriptor::stage::run_isolated("overlay::blend::tests::translucent_ink_over_blue_preserves_eight_bit_coverage") {
+        return Ok(());
+    }
     // SAFETY: all command resources live through the blocking fence wait.
     unsafe {
         let Ok(adapter) = CreateDXGIFactory1::<IDXGIFactory4>().and_then(|f| f.EnumWarpAdapter::<IDXGIAdapter>()) else {
@@ -36,7 +40,7 @@ fn translucent_ink_over_blue_preserves_eight_bit_coverage() -> windows::core::Re
         let make = |format, width, height| -> windows::core::Result<ID3D12Resource> {
             let mut texture = None;
             device.CreateCommittedResource(
-                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() },
                 D3D12_HEAP_FLAG_NONE,
                 &D3D12_RESOURCE_DESC {
                     Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D, Width: width, Height: height,
@@ -71,7 +75,7 @@ fn translucent_ink_over_blue_preserves_eight_bit_coverage() -> windows::core::Re
             device.GetCopyableFootprints(&back.GetDesc(), 0, 1, 0, Some(&mut footprint), None, None, Some(&mut bytes));
             let mut readback: Option<ID3D12Resource> = None;
             device.CreateCommittedResource(
-                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() },
                 D3D12_HEAP_FLAG_NONE,
                 &D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..crate::poolheap::buffer_desc(bytes) },
                 D3D12_RESOURCE_STATE_COPY_DEST, None, &mut readback,

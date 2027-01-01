@@ -58,6 +58,7 @@ unsafe extern "C" {
     fn larp_d3d12ma_bytes(heaps: *mut c_void, all: *mut u64, taken: *mut u64);
     fn larp_d3d12ma_blocks(heaps: *mut c_void, count: *mut u64, bytes: *mut u64, pools: *mut [u64; 2]);
     // LarpCity PR #5691: heap compaction.
+    fn larp_d3d12ma_is_placed(texture: *mut c_void) -> i32;
     fn larp_d3d12ma_where(heaps: *mut c_void, texture: *mut c_void, heap: *mut u64, taken: *mut u64, size: *mut u64);
     fn larp_d3d12ma_sparse(heaps: *mut c_void, most: u64, sparse: *mut u64, cap: u64, count: *mut u64, free: *mut u64);
     fn larp_d3d12ma_relocate(
@@ -243,6 +244,13 @@ pub(crate) fn bytes() -> Option<[u64; 2]> {
     // SAFETY: the allocator is live for the run; the out pointers are ours.
     unsafe { larp_d3d12ma_bytes(allocator.raw, &mut heaps, &mut taken) };
     Some([heaps, taken])
+}
+
+/// True only for a live texture actually placed by our D3D12MA shim,
+/// including dedicated heaps. The private Piece retains the allocation.
+pub(crate) fn is_placed(texture: &ID3D12Resource) -> bool {
+    // SAFETY: a live object query; the shim releases the temporary Piece.
+    unsafe { larp_d3d12ma_is_placed(texture.as_raw()) != 0 }
 }
 
 /// The heap `texture` was placed in, as a number (never 0); `None` for a
@@ -580,6 +588,8 @@ mod tests {
         assert!(compaction_wanted_with(1408 << 20, 1033 << 20, BLOCK_STREAMING, true, || true));
     }
 
+
+
     #[test]
     fn explicit_block_size_takes_precedence_over_budget() {
         let small = Some(crate::cardmem::Figures { budget: 5 << 30, used: 0, system: 16 << 30 });
@@ -592,3 +602,15 @@ mod tests {
         assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
     }
 }
+
+unsafe extern "C" { fn larp_d3d12ma_trim_empty(heaps: *mut c_void) -> u64; }
+pub(crate) fn trim_empty() {
+    let Some(allocator) = ALLOCATOR.get().and_then(Option::as_ref) else { return };
+    let bytes = unsafe { larp_d3d12ma_trim_empty(allocator.raw) };
+    if bytes != 0 {
+        tracing::info!(released_mb = bytes >> 20, "texture allocator: reclaimed empty card-memory blocks");
+    }
+}
+
+
+unsafe extern "C" { fn larp_d3d12ma_destroy(heaps: *mut c_void); }

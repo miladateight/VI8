@@ -248,6 +248,14 @@ static Piece* piece_of(ID3D12Resource* texture) {
     return static_cast<Piece*>(held);
 }
 
+// Placement provenance only: no heap statistics or allocator lock.
+extern "C" int larp_d3d12ma_is_placed(ID3D12Resource* texture) {
+    Piece* piece = piece_of(texture);
+    if (!piece) return 0;
+    piece->Release();
+    return 1;
+}
+
 // The allocator and its size-segregated pools of heaps.
 static HRESULT create(ID3D12Device* device, IDXGIAdapter* adapter, UINT64 block, UINT32 flags, Heaps** heaps) {
     D3D12MA::ALLOCATOR_DESC desc = {};
@@ -665,3 +673,18 @@ extern "C" void larp_d3d12ma_blocks(Heaps* heaps, UINT64* count, UINT64* bytes, 
         ++pools;
     }
 }
+
+extern "C" UINT64 larp_d3d12ma_trim_empty(Heaps* heaps) {
+    UINT64 bytes = 0;
+    for (D3D12MA::Pool* pool : heaps->pools)
+        bytes += pool->TrimEmptyBlocks(4);
+    return bytes;
+}
+
+extern "C" void larp_d3d12ma_destroy(Heaps* heaps) {
+    for (D3D12MA::Pool* pool : heaps->pools)
+        pool->Release();
+    heaps->allocator->Release();
+    delete heaps;
+}
+

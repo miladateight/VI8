@@ -529,7 +529,7 @@ fn budget_gate_enabled() -> bool {
     })
 }
 
-fn trim_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) -> Vec<Now<H>> {
+fn detach_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) -> Vec<Now<H>> {
     let mut gone = Vec::new();
     let Ok(mut locked) = slabs.try_lock() else { return gone };
     for bin in &mut locked.bins {
@@ -561,7 +561,7 @@ pub(crate) fn sweep() {
         let gone = REUSE_SLABS.sweep(|stamp| f.over_budget() || idle(stamp));
         crate::host::release_each(gone, |h| h.size);
     } else {
-        let gone = trim_idle(&SLABS, idle);
+        let gone = detach_idle(&SLABS, idle);
         crate::host::release_each(gone, |h| h.book.capacity);
     }
 }
@@ -596,7 +596,7 @@ pub(crate) fn log_mode() {
 fn local_place(size: u64, kind: Kind) -> Option<(ID3D12Heap, u64, Placed)> {
     let kind = if bins_enabled() { kind } else { Kind::Legacy };
     let gate = budget_gate_enabled();
-    place_owned(&SLABS, size, enabled(), kind, |cap| growth_allowed(gate, cap, crate::cardmem::may_grow), |cap| make(false, cap))
+    place_owned(&SLABS, size, enabled() && shadow_slabs_enabled(), kind, |cap| growth_allowed(gate, cap, crate::cardmem::may_grow), |cap| make(false, cap))
 }
 
 fn place_owned<H: Clone>(
@@ -644,7 +644,7 @@ fn reuse_buffer(size: u64, pool: PoolKind) -> Option<(ID3D12Resource, Placed)> {
 }
 
 pub(crate) fn owned_buffer(size: u64) -> Option<(ID3D12Resource, Placed)> {
-    if !enabled() || size == 0 || size > LARGEST {
+    if !enabled() || !shadow_slabs_enabled() || size == 0 || size > LARGEST {
         return None;
     }
     if reuse_enabled() {
@@ -655,13 +655,61 @@ pub(crate) fn owned_buffer(size: u64) -> Option<(ID3D12Resource, Placed)> {
     crate::poolheap::hold(&buffer, &heap).then_some((buffer, placed))
 }
 
+// DXGI can report less than 8192 MiB on 8 GB boards after firmware reservations.
+const SHADOW_SLABS_MIN_VRAM_BYTES: u64 = 7_500u64 << 20;
+
+fn shadow_slabs_default(dedicated_bytes: u64) -> bool {
+    dedicated_bytes >= SHADOW_SLABS_MIN_VRAM_BYTES
+}
+
+fn shadow_slabs_policy(dedicated_bytes: u64, override_value: Option<&std::ffi::OsStr>) -> bool {
+    match override_value {
+        Some(value) => value.to_str().map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off")),
+        None => shadow_slabs_default(dedicated_bytes),
+    }
+}
+
+fn shadow_slabs_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let Some(host) = crate::host::host() else { return false };
+    *ON.get_or_init(|| {
+        let dedicated = host.adapter_memory();
+        let override_value = std::env::var_os("LARP_SHADOW_SLABS");
+        let on = shadow_slabs_policy(dedicated, override_value.as_deref());
+        tracing::info!(on, dedicated_mb = dedicated >> 20, explicit_override = override_value.is_some(), "perf: pool small shadow buffers (LARP_SHADOW_SLABS)");
+        on
+    })
+}
+
+#[test]
+fn shadow_slab_defaults_follow_adapter_capacity() {
+    assert!(!shadow_slabs_default(0));
+    assert!(!shadow_slabs_default(4u64 << 30));
+    assert!(!shadow_slabs_default(6u64 << 30));
+    assert!(!shadow_slabs_default(7_499u64 << 20));
+    assert!(shadow_slabs_default(7_500u64 << 20));
+    assert!(shadow_slabs_default(8_079u64 << 20));
+    assert!(shadow_slabs_default(8_170u64 << 20));
+    assert!(shadow_slabs_default(8u64 << 30));
+    assert!(shadow_slabs_default(16u64 << 30));
+}
+
+#[test]
+fn all_shadow_slab_routes_use_the_same_override_policy() {
+    use std::ffi::OsStr;
+    for gib in [0, 4, 6, 8, 16] {
+        assert_eq!(shadow_slabs_policy(gib << 30, None), gib >= 8);
+        assert!(!shadow_slabs_policy(gib << 30, Some(OsStr::new(" off "))));
+        assert!(!shadow_slabs_policy(gib << 30, Some(OsStr::new("0"))));
+        assert!(shadow_slabs_policy(gib << 30, Some(OsStr::new("1"))));
+    }
+}
+
 /// Adapted from larpcity/larp#5400. Retain the heap on the resource
 /// itself before publishing it, including when it is a staging buffer
 /// whose lifetime can extend past the shadow's.
 pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(ID3D12Resource, Placed)> {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if size == 0 || size > LARGEST || !crate::perf_flags::env_bool(&ON, "LARP_SHADOW_SLABS", "pool small shadow buffers") {
-        return None;
+    if size == 0 || size > LARGEST || !shadow_slabs_enabled() {        return None;
     }
     if !shared && enabled() && reuse_enabled() {
         return reuse_buffer(size, PoolKind::Uploaded);
@@ -677,6 +725,19 @@ pub(crate) fn shadow_buffer(size: u64, shared: bool) -> Option<(ID3D12Resource, 
     }
     crate::host::note_buffer(if shared { "shared" } else { "unordered access" }, &buffer, size);
     Some((buffer, placed))
+}
+
+fn trim_bump_idle<H>(slabs: &Mutex<Slabs<H>>, idle: impl Fn(u64) -> bool) {
+    drop(detach_idle(slabs, idle));
+}
+
+pub(crate) fn trim_idle() {
+    let shared = detach_idle(&SHARED, |_| true);
+    crate::host::release_each(shared, |h| h.book.capacity);
+    let slabs = detach_idle(&SLABS, |_| true);
+    crate::host::release_each(slabs, |h| h.book.capacity);
+    let reused = REUSE_SLABS.sweep(|_| true);
+    crate::host::release_each(reused, |h| h.size);
 }
 
 fn properties(shared: bool) -> D3D12_HEAP_PROPERTIES {
@@ -978,12 +1039,12 @@ mod tests {
         assert!(second.0[second.1 as usize..][..ALIGN as usize].iter().all(|&x| x == 0));
         assert!(allocate(&slabs, ALIGN, Kind::Uploaded, |_| false, |_| unreachable!()).is_none());
         assert!(allocate(&slabs, ALIGN + 1, Kind::Owned, |_| false, |_| unreachable!()).is_none());
-        trim_idle(&slabs, |_| true);
+        trim_bump_idle(&slabs, |_| true);
         assert_eq!(c.kept.load(Relaxed), 8 * ALIGN);
         drop(second);
-        trim_idle(&slabs, |_| false);
+        trim_bump_idle(&slabs, |_| false);
         assert_eq!(c.kept.load(Relaxed), 8 * ALIGN);
-        trim_idle(&slabs, |_| true);
+        trim_bump_idle(&slabs, |_| true);
         assert_eq!((c.live.load(Relaxed), c.kept.load(Relaxed), c.reserved.load(Relaxed)), (0, 0, 0));
         assert_eq!(Arc::strong_count(&heap), 1);
         let shared = Mutex::new(Slabs::new(counts()));
@@ -1020,7 +1081,7 @@ mod tests {
             let capacity = rx.recv().unwrap();
             assert_eq!(c.reserved.load(Relaxed), capacity);
             assert_eq!(c.kept.load(Relaxed), 0);
-            trim_idle(&slabs, |_| true);
+            trim_bump_idle(&slabs, |_| true);
             let fast = allocate(&slabs, ALIGN, Kind::Uploaded, |cap| cap == capacity, |_| Some(make())).unwrap();
             assert_eq!(c.reserved.load(Relaxed), capacity * 2);
             resume.send(()).unwrap();
@@ -1031,10 +1092,10 @@ mod tests {
         assert_eq!(released.load(Relaxed), 1);
         assert_eq!(c.reserved.load(Relaxed), 8 * ALIGN);
         drop(first);
-        trim_idle(&slabs, |_| true);
+        trim_bump_idle(&slabs, |_| true);
         assert_eq!(c.live.load(Relaxed), ALIGN);
         drop(second);
-        trim_idle(&slabs, |_| true);
+        trim_bump_idle(&slabs, |_| true);
         assert_eq!(released.load(Relaxed), 2);
         assert_eq!(c.reserved.load(Relaxed), 0);
     }
@@ -1097,14 +1158,14 @@ mod tests {
                             live.pop_front();
                         }
                         if i % 13 == 0 {
-                            trim_idle(pool, |_| true);
+                            trim_bump_idle(pool, |_| true);
                         }
                     }
                 });
             }
         });
         assert!(ranges.lock().unwrap().len() > 1000);
-        trim_idle(&slabs, |_| true);
+        trim_bump_idle(&slabs, |_| true);
         assert_eq!((c.live.load(Relaxed), c.kept.load(Relaxed), c.reserved.load(Relaxed)), (0, 0, 0));
     }
 
@@ -1198,6 +1259,19 @@ mod tests {
     fn the_largest_copy_fits_a_fresh_heap_many_times() {
         const { assert!(LARGEST <= HEAP / 16) };
         assert_eq!(fit(0, LARGEST, HEAP), Some((0, LARGEST)));
+    }
+
+    #[test]
+    fn pressure_releases_only_an_empty_owned_copy_slab() {
+        let c = counts();
+        let slabs = Mutex::new(Slabs::<u32>::new(c));
+        let placed = legacy(&slabs, 1, true, || Some(1)).unwrap();
+        trim_bump_idle(&slabs, |_| true);
+        assert_eq!(c.kept.load(Relaxed), HEAP);
+        drop(placed);
+        trim_bump_idle(&slabs, |_| true);
+        assert_eq!(c.kept.load(Relaxed), 0);
+        assert_eq!(legacy(&slabs, 1, true, || Some(2)).unwrap().0, 2);
     }
 
     #[test]

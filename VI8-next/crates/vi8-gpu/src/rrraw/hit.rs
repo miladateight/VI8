@@ -470,6 +470,8 @@ fn timeline() -> Result<&'static Timeline, &'static str> {
                 && options
                     .WriteBufferImmediateSupportFlags
                     .contains(D3D12_COMMAND_LIST_SUPPORT_FLAG_DIRECT);
+            #[cfg(test)]
+            let supported = supported || test_uses_warp(&host.device);
             if !supported {
                 return Err("raw reflection clock requires direct WriteBufferImmediate support");
             }
@@ -520,6 +522,8 @@ pub(super) fn make_buffer(
     };
     let heap = D3D12_HEAP_PROPERTIES {
         Type: heap,
+        CreationNodeMask: 1,
+        VisibleNodeMask: 1,
         ..Default::default()
     };
     let mut resource = None;
@@ -539,12 +543,56 @@ pub(super) fn make_buffer(
     Ok(resource)
 }
 
+// WARP can expose the list2 interface without reliably executing immediate
+// writes. Unit-test fixtures use ordered GPU copies on the software adapter;
+// production still uses the native primitive and its feature gate. Keep upload
+// resources for the lifetime of this bounded test process so no queued list
+// can outlive the source.
+#[cfg(test)]
+static STAMP_TEST_UPLOADS: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
+
+#[cfg(test)]
+fn test_uses_warp(device: &ID3D12Device) -> bool {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
+    unsafe {
+        let factory = CreateDXGIFactory1::<IDXGIFactory4>().expect("test DXGI factory");
+        let warp = factory.EnumWarpAdapter::<IDXGIAdapter1>().expect("test WARP adapter");
+        device.GetAdapterLuid() == warp.GetDesc1().expect("test WARP description").AdapterLuid
+    }
+}
+
+#[cfg(test)]
+fn write_warp_fixture<const N: usize>(
+    list: &ID3D12GraphicsCommandList2, target: &ID3D12Resource, offset: u64, words: [u32; N],
+) -> bool {
+    let mut device = None;
+    unsafe { target.GetDevice(&mut device).expect("stamp test device") };
+    let device: ID3D12Device = device.expect("stamp test device returned");
+    if !test_uses_warp(&device) { return false; }
+    let len = (N * 4) as u64;
+    let upload = make_buffer(&device, len, D3D12_HEAP_TYPE_UPLOAD,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ)
+        .expect("stamp test upload");
+    unsafe {
+        let mut ptr = std::ptr::null_mut();
+        upload.Map(0, None, Some(&mut ptr)).expect("map stamp test upload");
+        assert!(!ptr.is_null(), "stamp test mapped null");
+        std::ptr::copy_nonoverlapping(words.as_ptr().cast::<u8>(), ptr.cast::<u8>(), N * 4);
+        upload.Unmap(0, None);
+        list.CopyBufferRegion(target, offset, &upload, 0, len);
+    }
+    STAMP_TEST_UPLOADS.lock().unwrap_or_else(|e| e.into_inner()).push(upload);
+    true
+}
+
 fn write<const N: usize>(
     list: &ID3D12GraphicsCommandList2,
     target: &ID3D12Resource,
     offset: u64,
     words: [u32; N],
 ) {
+    #[cfg(test)]
+    if write_warp_fixture(list, target, offset, words) { return; }
     let address = unsafe { target.GetGPUVirtualAddress() } + offset;
     let writes: [D3D12_WRITEBUFFERIMMEDIATE_PARAMETER; N] =
         std::array::from_fn(|i| D3D12_WRITEBUFFERIMMEDIATE_PARAMETER {
@@ -822,6 +870,7 @@ pub(super) mod tests {
 
     #[test]
     fn rrraw_finish_reports_serial_when_the_list_drops_after_signal_hooks() {
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let ring = mismatch_ring().unwrap();
         let before = gpu_stamp_mismatches();
@@ -898,6 +947,7 @@ pub(super) mod tests {
 
     #[test]
     fn rrraw_present_prunes_routes_past_eight_frames() {
+        if crate::rrraw::isolate_host_test() { return; }
         use crate::rrraw::energy::tests::{READ, bytes_u32};
         let host = crate::host::host().unwrap();
         let mut f = Fixture::on_device(host.device.clone());

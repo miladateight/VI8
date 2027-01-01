@@ -463,7 +463,7 @@ fn trim_upload(empty: usize, since: Option<u64>, now: u64, limit: usize, newest:
 /// there is memory again ([`offer_refused`]). On a card short of its own
 /// memory a heap is released here, after unlocking the table.
 pub(crate) fn second() {
-    let headroom = crate::pipeline::avail_memory_headroom();
+    let headroom = crate::host::available_commit_headroom().zip(crate::host::available_physical_ram());
     let ram = ram_pressure(low_ram(), headroom);
     LOW_RAM.store(ram, Ordering::Relaxed);
     // The order in which memory goes back is `crate::ram`'s. Storage's cache
@@ -809,6 +809,7 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     };
     crate::made::at("heap of placed buffers", size);
     crate::hostmem::heap_of_pieces(kind.place(), size);
+    crate::residency::set_heap(device, &heap, if kind.on_card() { crate::residency::Priority::Critical } else { crate::residency::Priority::Low });
     crate::host::name(&heap, || heap_name(kind, size));
     let mut free = BTreeMap::new();
     if free_bytes > 0 {
@@ -919,7 +920,7 @@ fn release(kind: Kind, released: Option<Heap>) {
 }
 
 fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool) -> Option<u64> {
-    if f.over_budget() {
+    if f.budget != 0 && f.used > f.budget {
         Some(OVER_BUDGET_IDLE_MS)
     } else if tight && f.budget != 0 && f.used >= f.target() {
         Some(SPARE_IDLE_MS)
@@ -1826,4 +1827,32 @@ pub(crate) fn counts() -> [u64; 5] {
         heaps,
         COUNT[2].load(Ordering::Relaxed),
     ]
+}
+
+pub(crate) fn trim_idle(card_pressure: bool, commit_pressure: bool, now: u64) {
+    let card_idle = card_pressure.then(|| {
+        crate::cardmem::figures().and_then(|f| card_spare_idle_ms(f, crate::cardmem::tight_budget())).unwrap_or(SPARE_IDLE_MS)
+    });
+    let mut retired = Vec::new();
+    {
+        for kind in [Kind::Card, Kind::CardTilesFixed, Kind::Upload, Kind::ReadBack, Kind::Shared] {
+            let mut pool = pool(kind);
+            let growth = pool.growth;
+            let index = if kind.on_card() {
+                card_idle.and_then(|idle| pool.heaps.iter().position(|slot| {
+                    slot.as_ref().is_some_and(|h| trim_idle_spare(growth, h.empty(), h.empty_since, now, idle))
+                }))
+            } else if commit_pressure && growth.allowed(now) {
+                pool.heaps.iter().position(|slot| slot.as_ref().is_some_and(Heap::empty))
+            } else {
+                None
+            };
+            if let Some(i) = index {
+                retired.push((kind, pool.heaps[i].take()));
+            }
+        }
+    }
+    for (kind, heap) in retired {
+        release(kind, heap);
+    }
 }

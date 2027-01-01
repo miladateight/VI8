@@ -3593,7 +3593,13 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, reason: HoldFor) -> Hold 
             }
             None => (r.lingering.get(&handle).map(|(s, old)| (s, old)), true, None),
         };
-        let Some(new) = entry.filter(|e| e.key == new_key).map(|e| &e.hosted) else {
+        // (`find` found the entry's texture when it has one of this view's
+        // description: the trees are not walked twice for it.)
+        let new = match &texture.texture {
+            Ok((hosted, _)) => Some(hosted.clone()),
+            Err(_) => entry.filter(|e| e.key == new_key).map(|e| e.hosted.clone()),
+        };
+        let Some(new) = new else {
             let released = released && showing.is_some();
             // (Kept on the released texture; else made null.)
             if !released {
@@ -3607,7 +3613,7 @@ pub(crate) fn hold(handle: u64, key: u64, view: &View, reason: HoldFor) -> Hold 
         let same_mip_handle = |s: &Shown| s.address == address && crate::mips::is_handle(address);
         let class = match showing {
             None => SHOWED_NOTHING,
-            Some((_, old)) if Arc::ptr_eq(old, new) => SHOWED_SAME,
+            Some((_, old)) if Arc::ptr_eq(old, &new) => SHOWED_SAME,
             Some((s, _)) if !own && !same_mip_handle(s) => SHOWED_COPIED,
             Some((s, _)) if same_texture(&s.key, &s.view, &new_key, desc) => {
                 if s.address == address { SHOWED_IN_PLACE } else { SHOWED_MOVED }
@@ -8679,6 +8685,9 @@ mod arena_tests {
         ) {
             return;
         }
+        // The competing maker needs a real mapped upload buffer. CI has no
+        // eligible gameplay adapter, so install the isolated WARP test host.
+        crate::host::isolated_resource_test_host();
         let len = PLACEMENT + 1;
         for (shared, spare, allowed) in [
             (true, true, true),

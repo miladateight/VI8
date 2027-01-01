@@ -115,6 +115,7 @@ pub(crate) struct Shader {
     pub(crate) hash: String,
     /// Builds or consumes data in the title's culling chain.
     cull: bool,
+    ambient_role: OnceLock<Option<crate::ambient::Role>>,
     container: Vec<u8>,
     /// Cached [`Shader::is_builder_spilled`] result (#1700).
     builder_spilled: OnceLock<bool>,
@@ -129,6 +130,15 @@ pub(crate) struct Shader {
     quad: OnceLock<Option<Translated>>,
 }
 
+impl Shader {
+    pub(crate) fn ambient_role(&self) -> Option<crate::ambient::Role> {
+        if self.stage != "compute" {
+            return None;
+        }
+        *self.ambient_role.get_or_init(|| crate::ambient::role(&self.container))
+    }
+}
+
 impl std::fmt::Debug for Shader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}", self.stage, self.hash)
@@ -136,10 +146,27 @@ impl std::fmt::Debug for Shader {
 }
 
 /// Every container seen, by full content hash.
-static SHADERS: Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>> = Mutex::new(None);
+const SHADER_SHARDS: usize = 32;
+static SHADERS: [Mutex<Option<HashMap<[u8; 32], Arc<Shader>>>>; SHADER_SHARDS] =
+    [const { Mutex::new(None) }; SHADER_SHARDS];
+
+fn shader_shard(hash: &[u8; 32]) -> usize {
+    usize::from(hash[0]) % SHADER_SHARDS
+}
+
+#[test]
+fn shader_shards_use_all_buckets() {
+    let mut counts = [0; SHADER_SHARDS];
+    for byte in 0..=u8::MAX {
+        let mut hash = [0; 32];
+        hash[0] = byte;
+        counts[shader_shard(&hash)] += 1;
+    }
+    assert_eq!(counts, [256 / SHADER_SHARDS; SHADER_SHARDS]);
+}
 
 /// For the memory lines: containers kept and their bytes, translations
-/// kept and the bytes of their host code. None of them is ever let go.
+/// kept and the bytes of their host code.
 static KEPT: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
 // Containers are never let go; translated DXIL may be shed after warmup (shed_dxil).
 
@@ -154,6 +181,112 @@ pub(crate) fn kept() -> [u64; 4] {
         KEPT[2].load(Relaxed),
         KEPT[3].load(Relaxed),
     ]
+}
+
+pub(crate) fn take_cache_only<K: Eq + std::hash::Hash, V>(
+    map: &mut HashMap<K, Arc<V>>, limit: usize,
+) -> Vec<Arc<V>> {
+    map.extract_if(|_, value| Arc::strong_count(value) == 1)
+        .take(limit)
+        .map(|(_, value)| value)
+        .collect()
+}
+
+fn take_old_cache<K: Eq + std::hash::Hash + Ord + Clone, V>(
+    map: &mut HashMap<K, Arc<V>>, limit: usize, frame: u64, idle: u64, last: impl Fn(&V) -> u64,
+) -> Vec<Arc<V>> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut oldest = std::collections::BinaryHeap::new();
+    for (key, value) in &*map {
+        if Arc::strong_count(value) != 1 {
+            continue;
+        }
+        let used = last(value);
+        if used != 0 && frame.saturating_sub(used) < idle {
+            continue;
+        }
+        let candidate = (used, key);
+        if oldest.len() < limit {
+            oldest.push(candidate);
+        } else if oldest.peek().is_some_and(|newest| candidate < *newest) {
+            oldest.pop();
+            oldest.push(candidate);
+        }
+    }
+    let keys: Vec<K> = oldest.into_iter().map(|(_, key)| (*key).clone()).collect();
+    keys.into_iter().filter_map(|key| map.remove(&key)).collect()
+}
+
+#[test]
+fn pressure_pipeline_eviction_prefers_oldest_and_keeps_live_or_recent_entries() {
+    let active = Arc::new(0);
+    let mut map = HashMap::from([(0, active.clone()), (1, Arc::new(5)), (2, Arc::new(0)), (3, Arc::new(100)), (4, Arc::new(999))]);
+    let removed = take_old_cache(&mut map, 2, 1000, 200, |n| *n);
+    assert_eq!(removed.len(), 2);
+    assert!(!map.contains_key(&1) && !map.contains_key(&2));
+    assert!(map.contains_key(&0) && map.contains_key(&3) && map.contains_key(&4));
+}
+
+#[test]
+fn cache_reclaim_is_bounded_and_preserves_live_references() {
+    let active = Arc::new(9);
+    let mut map = HashMap::from([(0, active.clone())]);
+    for i in 1..=1024 {
+        map.insert(i, Arc::new(i));
+    }
+    let removed = take_cache_only(&mut map, 128);
+    assert_eq!(removed.len(), 128);
+    assert_eq!(map.len(), 897);
+    assert!(Arc::ptr_eq(map.get(&0).unwrap(), &active));
+    for _ in 0..16 {
+        drop(take_cache_only(&mut map, 128));
+    }
+    assert_eq!(map.len(), 1);
+    drop(active);
+    assert_eq!(take_cache_only(&mut map, 128).len(), 1);
+    assert!(map.is_empty());
+}
+
+fn trim_shaders(limit: usize) -> usize {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mut total = 0;
+    for shard in &SHADERS {
+        if total >= limit { break; }
+        let removed = {
+            let mut shaders = shard.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(map) = shaders.as_mut() else { continue };
+            let removed = take_cache_only(map, limit - total);
+            for shader in &removed {
+                KEPT[0].fetch_sub(1, Relaxed);
+                KEPT[1].fetch_sub(shader.container.len() as u64, Relaxed);
+                if let Some(Some(t)) = shader.translated.get() {
+                    KEPT[2].fetch_sub(1, Relaxed);
+                    KEPT[3].fetch_sub(t.host.dxil.len() as u64, Relaxed);
+                }
+            }
+            removed
+        };
+        total += removed.len();
+        drop(removed);
+    }
+    total
+}
+
+pub(crate) fn trim_inactive_caches(limit: usize, idle: u64) {
+    if !make::cache_trim_allowed() {
+        return;
+    }
+    let pipelines = make::trim_inactive(limit, idle);
+    let shaders = trim_shaders(limit);
+    if pipelines != 0 || shaders != 0 {
+        tracing::info!(pipelines, shaders, "memory maintenance: released cache-only pipeline and shader entries");
+    }
+}
+
+pub(crate) fn cache_counts() -> (u64, u64) {
+    make::cache_counts()
 }
 
 /// Whether translated DXIL blobs are shed once warmup finishes (default on;
@@ -188,10 +321,13 @@ pub(crate) fn shed_dxil() {
     if !shed_dxil_enabled() {
         return;
     }
-    let snapshot: Vec<Arc<Shader>> = {
-        let guard = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|m| m.values().cloned().collect()).unwrap_or_default()
-    };
+    let mut snapshot: Vec<Arc<Shader>> = Vec::new();
+    for shard in &SHADERS {
+        let guard = shard.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = guard.as_ref() {
+            snapshot.extend(map.values().cloned());
+        }
+    }
     let mut count = 0u64;
     let mut freed = 0u64;
     for s in &snapshot {
@@ -217,7 +353,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 
 /// Replay has already hashed the full container when indexing the file.
 fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) -> Arc<Shader> {
-    let mut shaders = SHADERS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut shaders = SHADERS[shader_shard(full.as_bytes())].lock().unwrap_or_else(|e| e.into_inner());
     match shaders.get_or_insert_with(HashMap::new).entry(*full.as_bytes()) {
         // On a hit the guard drops before the unused replay bytes are freed.
         Entry::Occupied(entry) => Arc::clone(entry.get()),
@@ -228,6 +364,7 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
                 stage,
                 hash: full.to_hex()[..16].to_owned(),
                 cull: crate::cullfirst::on() && crate::cullfirst::of_container(stage, &bytes),
+                ambient_role: OnceLock::new(),
                 container: bytes.into_owned(),
                 builder_spilled: OnceLock::new(),
                 translated: OnceLock::new(),
@@ -1722,10 +1859,14 @@ impl Shader {
     pub(crate) fn dxil_bytes(&self, quad: bool, fallback: bool) -> Option<Arc<[u8]>> {
         self.dxil_bytes_with(quad, fallback, &reload_dxil)
     }
+    pub(crate) fn lean_keeps_replacement(&self, quad: bool, fallback: bool) -> bool {
+        !quad && !fallback && self.translated().is_some_and(|t| t.replaced && !t.host.has_promotions() && !t.host.packed_shifts)
+    }
+
     /// Like [`Self::dxil_bytes`], also selecting the unpromoted (`lean`) translation when
     /// requested by the 64-DWORD root-signature budget guard.
     pub(crate) fn dxil_bytes_for(&self, quad: bool, fallback: bool, lean: bool) -> Option<Arc<[u8]>> {
-        if lean {
+        if lean && !self.lean_keeps_replacement(quad, fallback) {
             let t = self.unpromoted_translated(quad)?;
             return t.dxil.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(Arc::clone);
         }
@@ -2127,8 +2268,23 @@ fn depth_first(container: &[u8]) -> bool {
 /// The pixel stage of the quad mask variant of a pipeline that has none, for
 /// its first stage `first` (`vi8_shader::emit::quad_mask_ps`): it reads
 /// nothing of the title's and stores nothing.
-pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
-    let first_dxil = first.dxil_bytes(false, false)?;
+pub(crate) fn quad_mask_stage(first: &Shader, fallback: bool) -> Option<Arc<Shader>> {
+    let translated = if fallback && first.translated().is_some_and(|t| t.replaced) {
+        first.unreplaced_translated()?
+    } else {
+        first.translated()?
+    };
+    let first_dxil: Arc<[u8]> = if let Some(mesh) = translated.host.mesh_emu.as_ref() {
+        match vi8_shader::emit::unpack_vertex_shader(mesh, None) {
+            Ok(vs) => Arc::from(vs),
+            Err(error) => {
+                tracing::warn!(first = %first.hash, %error, "quad mask variant: mesh unpack vertex shader failed");
+                return None;
+            }
+        }
+    } else {
+        first.dxil_bytes(false, fallback)?
+    };
     let mut host = match vi8_shader::emit::quad_mask_ps(&first_dxil) {
         Ok(host) => host,
         Err(e) => {
@@ -2154,6 +2310,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         // (not a program's hash: nothing is found by it)
         hash: format!("{}-quad-mask", first.hash),
         cull: false,
+        ambient_role: OnceLock::new(),
         container: Vec::new(),
         builder_spilled: OnceLock::new(),
         translated,
@@ -2184,8 +2341,15 @@ fn replace(
              its replacement has them; the translation without them is used"
         );
     }
-    let replaced = select_replacement(without, stripped, || crate::shader_replace::apply(hash, stage, host).is_some())?;
-    if stage == "compute" && !without && !replaced && !stripped
+    let ambient = stage == "compute" && crate::ambient::role(container).is_some();
+    let replaced = select_replacement(without, stripped, || {
+        if ambient {
+            vi8_shader::emit::with_promote_cbvs_disabled(|| crate::shader_replace::apply(hash, stage, host).is_some())
+        } else {
+            crate::shader_replace::apply(hash, stage, host).is_some()
+        }
+    })?;
+    if stage == "compute" && !ambient && !without && !replaced && !stripped
         && let Some(s) = inline_cs::specialize(container, hash, host)
             .or_else(|| inline_v2::specialize(container, hash, host))
     {
@@ -2944,6 +3108,16 @@ pub fn wait_until_all_made() {
     make::wait_until_all_made();
 }
 
+pub fn offline_host() -> Result<windows::Win32::Graphics::Direct3D12::ID3D12Device, String> {
+    let host = crate::host::host().ok_or("no runtime D3D12 device")?;
+    crate::descriptor::host::probe_view_limit();
+    Ok(host.device.clone())
+}
+
+pub fn warm_mesh_compute(shader: &vi8_shader::emit::HostShader) -> Result<(), String> {
+    host::warm_mesh_compute(shader)
+}
+
 /// How many of `max` threads compiling host pipelines may compile at once
 /// with the available commit and physical memory (`make::effective_compile_slots`):
 /// for an offline warm of the cache, by the same line a run's bulk
@@ -3063,8 +3237,10 @@ pub(crate) fn prepare_host() {
 /// (`blobs::end`), and the title's creations the lists on disk lack
 /// (`created::save`).
 pub fn save_pipeline_cache() {
+    let began=std::time::Instant::now();
     blobs::end();
-    blobs::save_created();
+    blobs::save_created_on_exit();
+    tracing::info!(elapsed_ms=began.elapsed().as_millis() as u64,"pipeline cache exit: finished");
 }
 
 /// The diagnostics report's line of the pipeline blobs (`blobs::report`).
@@ -3138,10 +3314,6 @@ pub(crate) fn live_quads_report() {
 #[cfg(test)]
 mod shed_tests {
     use super::*;
-    // Each fixture changes the same process-wide retained blob and byte counts.
-    // Keep the store/shed/cleanup sequences from overlapping the counter assertions.
-    static DXIL_FIXTURES: Mutex<()> = Mutex::new(());
-
     // Ported from DarlingLucia 03ad2d8 (LARP_SHED_DXIL).
     fn host_shader(dxil: Vec<u8>) -> vi8_shader::emit::HostShader {
         vi8_shader::emit::HostShader {
@@ -3167,6 +3339,7 @@ mod shed_tests {
             promoted_table_uavs: Vec::new(),
             raw_uav_shift_base: 0,
             packed_shifts: false,
+            mesh_emu: None,
         }
     }
     fn translated(dxil: Vec<u8>, replaced: bool) -> Translated {
@@ -3179,14 +3352,37 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), ambient_role: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
     }
+    static DXIL_FIXTURES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {
             KEPT[2].fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             KEPT[3].fetch_sub(bytes.len() as u64, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    #[test]
+    fn lean_pipeline_retains_compatible_replacement_dxil() {
+        let _guard = DXIL_FIXTURES.lock().unwrap();
+        let s = shader("pixel", b"test", Some(translated(vec![5, 6, 7], true)), None);
+        assert!(s.lean_keeps_replacement(false, false));
+        assert!(!s.lean_keeps_replacement(true, false));
+        assert!(!s.lean_keeps_replacement(false, true));
+        assert_eq!(s.dxil_bytes_for(false, false, true).unwrap().as_ref(), &[5, 6, 7]);
+        rebalance(s.translated().unwrap());
+        let mut promoted = translated(vec![8], true);
+        promoted.host.promoted_cbvs.push((0, 0, 0));
+        let s = shader("pixel", b"test", Some(promoted), None);
+        assert!(!s.lean_keeps_replacement(false, false));
+        rebalance(s.translated().unwrap());
+        let mut packed = translated(vec![9], true);
+        packed.host.packed_shifts = true;
+        let s = shader("pixel", b"test", Some(packed), None);
+        assert!(!s.lean_keeps_replacement(false, false));
+        rebalance(s.translated().unwrap());
+    }
+
     #[test]
     fn shared_translation_keeps_one_identity_across_readers_and_shedding() {
         let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
@@ -3216,7 +3412,6 @@ mod shed_tests {
     }
     #[test]
     fn store_dxil_moves_host_dxil_into_sheddable_slot() {
-        let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
         let mut t = Translated { host: host_shader(vec![1, 2, 3, 4]), used: Vec::new(), stores: false, stores_by_address: false, stores_images: false, threads: None, replaced: false, dxil: Mutex::new(None), plan: OnceLock::new() };
         let before = kept();
         t.store_dxil();
@@ -3229,7 +3424,6 @@ mod shed_tests {
     }
     #[test]
     fn shed_and_reload_round_trip_normal_and_quad_masked() {
-        let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
         let s = shader("pixel", b"fake-container-normal", Some(translated(vec![1, 2, 3, 4], false)), None);
         let reload = |_: &[u8], quad: bool| {
             assert!(!quad);
@@ -3307,5 +3501,36 @@ mod shed_tests {
         };
         assert_eq!(r.shed_unreplaced_if_safe_with(true, &persisted), Some(1));
         rebalance(r.translated().unwrap());
+    }
+}
+
+
+#[cfg(test)]
+mod ambient_hook_tests {
+    use super::*;
+    use crate::ambient::Role;
+
+    #[test]
+    fn ambient_dispatch_roles_identified_from_shader_containers() {
+        for (name, expected) in [
+            (b"CS_ScreenProbes_TemporalResolve.pdb".as_slice(), Some(Role::Resolve)),
+            (b"CS_CacheScreenSpaceRadiance.pdb".as_slice(), Some(Role::Radiance)),
+            (b"CS_OrdinaryMaterial.pdb".as_slice(), None),
+        ] {
+            let shader = Shader {
+                stage: "compute",
+                hash: String::new(),
+                cull: false,
+                ambient_role: OnceLock::new(),
+                compile_started: Default::default(),
+                container: name.to_vec(),
+                builder_spilled: OnceLock::new(),
+                translated: OnceLock::new(),
+                unreplaced: OnceLock::new(),
+                quad: OnceLock::new(),
+            };
+            assert_eq!(shader.ambient_role(), expected);
+            assert_eq!(shader.ambient_role(), expected);
+        }
     }
 }

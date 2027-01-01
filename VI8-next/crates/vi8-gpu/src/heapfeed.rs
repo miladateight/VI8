@@ -226,12 +226,16 @@ pub fn hooked() {
 /// asked for): otherwise a hook has nothing to tell.
 #[inline]
 pub fn on() -> bool {
-    HOOKED.load(Ordering::Relaxed) && !NOT_FED.load(Ordering::Acquire)
+    !crate::barriers::legacy::enabled() && HOOKED.load(Ordering::Relaxed) && !NOT_FED.load(Ordering::Acquire)
 }
 
 /// A title buffer `[start, start + len)` of the graphics heap is asked for
 /// a copy (`crate::shadow`): whether the heap is fed. Says once why not.
 pub(crate) fn feeding(start: u64, len: u64) -> bool {
+    if crate::barriers::legacy::enabled() {
+        refused(start, len, "legacy resource states cannot represent all overlapping accesses of the shared fed heap");
+        return false;
+    }
     if NOT_FED.load(Ordering::Acquire) {
         return false;
     }

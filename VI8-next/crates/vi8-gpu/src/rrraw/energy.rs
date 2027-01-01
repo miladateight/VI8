@@ -434,8 +434,12 @@ impl Pipeline {
             ("", "#define RAW_GATE")
         };
         let text = format!("#define RS \"{root}{extra}\"\n{guard}\n{helpers}\n{source}");
+        #[cfg(test)]
+        eprintln!("raw RR pipeline test: FXC compile (gated={gated})");
         let bytecode = crate::host::compile(&text, s!("main"), s!("cs_5_1"))
             .map_err(|_| "raw reflection shader compilation failed")?;
+        #[cfg(test)]
+        eprintln!("raw RR pipeline test: creating root signature");
         let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, &bytecode) }
             .map_err(|_| "raw reflection root signature creation failed")?;
         let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -447,9 +451,13 @@ impl Pipeline {
             ..Default::default()
         };
         let mut desc = desc;
+        #[cfg(test)]
+        eprintln!("raw RR pipeline test: creating compute PSO");
         let pso = unsafe { device.CreateComputePipelineState(&desc) };
         unsafe { std::mem::ManuallyDrop::drop(&mut desc.pRootSignature) };
         let pso = pso.map_err(|_| "raw reflection PSO creation failed")?;
+        #[cfg(test)]
+        eprintln!("raw RR pipeline test: PSO ready");
         Ok(Self { root, pso })
     }
 }
@@ -954,6 +962,8 @@ impl WordBuffers {
         let make = |heap, flags, state| {
             let heap = D3D12_HEAP_PROPERTIES {
                 Type: heap,
+                CreationNodeMask: 1,
+                VisibleNodeMask: 1,
                 ..Default::default()
             };
             let desc = D3D12_RESOURCE_DESC {
@@ -1349,6 +1359,7 @@ pub(super) mod tests {
     use std::time::{Duration, Instant};
 
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_11_0;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory4};
     use windows::core::Interface;
 
     use super::*;
@@ -1390,7 +1401,12 @@ pub(super) mod tests {
     impl Fixture {
         pub fn new() -> Self {
             let mut device = None;
-            unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap() };
+            // WARP makes this shader/readback fixture independent of the default adapter.
+            unsafe {
+                let factory = CreateDXGIFactory1::<IDXGIFactory4>().unwrap();
+                let adapter = factory.EnumWarpAdapter::<IDXGIAdapter1>().unwrap();
+                D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device).unwrap();
+            }
             Self::on_device(device.unwrap())
         }
 
@@ -1440,6 +1456,8 @@ pub(super) mod tests {
         ) -> ID3D12Resource {
             let heap = D3D12_HEAP_PROPERTIES {
                 Type: heap,
+                CreationNodeMask: 1,
+                VisibleNodeMask: 1,
                 ..Default::default()
             };
             let mut res = None;
@@ -1917,6 +1935,7 @@ pub(super) mod tests {
 
     #[test]
     fn rrraw_energy_blends_toward_unit_factor() {
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let mut f = Fixture::on_device(host.device.clone());

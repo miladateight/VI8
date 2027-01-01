@@ -639,6 +639,7 @@ fn owned(shader: &Shader, t: &Translated, mut host: HostShader) -> Arc<Shader> {
         cull: shader.cull,
         container: shader.container.clone(),
         builder_spilled: OnceLock::new(),
+        ambient_role: OnceLock::new(),
         compile_started: Default::default(),
         translated: OnceLock::from(Some(selected)),
         unreplaced: OnceLock::new(),
@@ -785,12 +786,15 @@ mod tests {
     use super::*;
     #[test]
     fn legacy_v1_fingerprint() {
+        // Pin the integrated Legacy source, since its translation ABI differs
+        // from stock 0.9.2. Preserve the cache invalidation check for both
+        // checkout line-ending styles.
         assert_eq!(
             legacy_pass().to_hex().as_str(),
             if include_str!("../pipeline.rs").contains("\r\n") {
-                "132debd2d2b73f6eed995268295d82ad271b02f9d297ac87bd41eb5322460754"
+                "7bd491655e9cf127c25207353d076c3380e2047d3f7833158c3b0689cdb73811"
             } else {
-                "2ebcfeb20d3a289478bd2821699bcedeba3cfb8d6bbb940eb7219c3ad381c42b"
+                "599dddde153b6f79464fc5be88cc01abc339ce30dccc5be8f220aa1213554d3b"
             }
         );
     }

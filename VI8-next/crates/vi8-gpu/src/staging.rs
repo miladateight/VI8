@@ -84,7 +84,11 @@ impl Usage {
     }
 
     fn expired(&mut self, finished: u64, now: u64) -> bool {
-        self.reusable(finished) && now.saturating_sub(*self.idle_since.get_or_insert(now)) >= IDLE_MS
+        if !self.reusable(finished) {
+            self.idle_since = None;
+            return false;
+        }
+        now.saturating_sub(*self.idle_since.get_or_insert(now)) >= IDLE_MS
     }
 }
 
@@ -148,8 +152,7 @@ impl<B> Staging<B> {
         let piece = len.max(1).next_multiple_of(16);
         if !self.has_room(piece) {
             static TAILS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let tails = *TAILS
-                .get_or_init(|| std::env::var_os("LARP_UPLOAD_TAILS").is_none_or(|v| v != "0"));
+            let tails = *TAILS.get_or_init(|| crate::enabled_by_default("LARP_UPLOAD_TAILS"));
             let Some(i) = self.next_arena(piece, crate::host::finished(), tails) else {
                 return Err(want(false));
             };
@@ -172,21 +175,31 @@ impl<B> Staging<B> {
     /// Keeps the current arena ready for the next cut. The caller drops the
     /// returned buffers outside its lock.
     pub(crate) fn trim(&mut self, finished: u64, now: u64) -> Vec<B> {
+        self.trim_with_pressure(finished, now, false)
+    }
+
+    pub(crate) fn trim_with_pressure(&mut self, finished: u64, now: u64, pressure: bool) -> Vec<B> {
         let mut idle = 0usize;
         let mut released = Vec::new();
         for (i, slot) in self.arenas.iter_mut().enumerate() {
-            if Some(i) == self.current {
-                continue;
-            }
+            let current = Some(i) == self.current;
             let Some(arena) = slot.as_mut() else {
                 continue;
             };
-            if arena.usage.reusable(finished) {
-                if arena.usage.expired(finished, now) || idle >= MAX_IDLE_ARENAS {
-                    released.push(slot.take().unwrap().buffer);
-                } else {
-                    idle += 1;
+            let expired = arena.usage.expired(finished, now);
+            if !arena.usage.reusable(finished) {
+                continue;
+            }
+            if release_arena(expired, current, pressure)
+                || (!current && pressure)
+                || excess_idle(true, current, idle)
+            {
+                released.push(slot.take().unwrap().buffer);
+                if current {
+                    self.current = None;
                 }
+            } else if !current {
+                idle += 1;
             }
         }
         while self.arenas.last().is_some_and(Option::is_none) {
@@ -251,13 +264,17 @@ impl Staging {
     /// piece, else [`Staging::cut`]. What of `made` is not used stays in it,
     /// for the caller to drop with its lock let go.
     pub(crate) fn cut_from(&mut self, len: u64, made: &mut Option<Made>) -> Result<Piece, Want> {
+        let want = match self.cut(len) {
+            Ok(piece) => return Ok(piece),
+            Err(want) => want,
+        };
         match made.take().map(|m| self.cut_with(len, m)) {
             Some(Ok(piece)) => Ok(piece),
             Some(Err(m)) => {
                 *made = Some(m);
-                self.cut(len)
+                Err(want)
             }
-            None => self.cut(len),
+            None => Err(want),
         }
     }
 
@@ -270,6 +287,50 @@ impl Staging {
         // SAFETY: inside the arena's mapping (`ARENA` bytes).
         Piece { buffer: a.buffer.clone(), offset: at, data: unsafe { a.data.add(at as usize) }, arena: Some(i) }
     }
+}
+
+fn best_tail(used: impl Iterator<Item = Option<u64>>, piece: u64) -> Option<usize> {
+    used.enumerate().filter_map(|(i, used)| {
+        let tail = ARENA.saturating_sub(used?);
+        (tail >= piece).then_some((tail, i))
+    }).min().map(|(_, i)| i)
+}
+
+#[test]
+fn upload_tail_reuse_prefers_the_smallest_available_tail() {
+    let used = [Some(ARENA), Some(ARENA - 32), None, Some(ARENA - 16)];
+    assert_eq!(best_tail(used.into_iter(), 16), Some(3));
+    assert_eq!(best_tail(used.into_iter(), 32), Some(1));
+    assert_eq!(best_tail(used.into_iter(), 48), None);
+}
+
+fn excess_idle(reusable: bool, current: bool, idle: usize) -> bool {
+    reusable && !current && idle >= MAX_IDLE_ARENAS
+}
+
+#[test]
+fn idle_cap_never_releases_current_or_inflight_arena() {
+    assert!(excess_idle(true, false, MAX_IDLE_ARENAS));
+    assert!(!excess_idle(false, false, MAX_IDLE_ARENAS));
+    assert!(!excess_idle(true, true, MAX_IDLE_ARENAS));
+    assert!(!excess_idle(true, false, MAX_IDLE_ARENAS - 1));
+}
+
+fn release_arena(expired: bool, current: bool, pressure: bool) -> bool {
+    expired && (!current || pressure)
+}
+
+#[test]
+fn upload_pressure_can_release_only_finished_idle_current_arena() {
+    assert!(!release_arena(false, true, true));
+    assert!(!release_arena(true, true, false));
+    assert!(release_arena(true, true, true));
+    assert!(release_arena(true, false, false));
+    let mut usage = Usage { waiting: 0, sent_in: 3, idle_since: Some(0) };
+    assert!(!usage.expired(2, IDLE_MS));
+    assert_eq!(usage.idle_since, None);
+    assert!(!usage.expired(3, IDLE_MS));
+    assert!(usage.expired(3, 2 * IDLE_MS));
 }
 
 /// Upload memory a [`Staging::cut`] wants made: an arena, or a buffer of
@@ -460,6 +521,31 @@ mod tests {
         assert!(!usage.expired(12, 100));
         assert!(!usage.expired(12, 100 + IDLE_MS - 1));
         assert!(usage.expired(12, 100 + IDLE_MS));
+    }
+
+    #[test]
+    fn pressure_trim_releases_current_only_after_all_work_and_idle_grace() {
+        let mut staging = Staging {
+            arenas: vec![Some(Arena {
+                buffer: 7,
+                data: std::ptr::null_mut(),
+                used: ARENA,
+                usage: Usage { waiting: 1, sent_in: 10, idle_since: None },
+            })],
+            current: Some(0),
+            name: "test upload",
+            made: |_, _| {},
+        };
+        assert!(staging.trim_with_pressure(10, 0, true).is_empty());
+        staging.arenas[0].as_mut().unwrap().usage.waiting = 0;
+        assert!(staging.trim_with_pressure(9, IDLE_MS, true).is_empty());
+        assert!(staging.trim_with_pressure(10, IDLE_MS, true).is_empty());
+        assert!(staging.trim_with_pressure(10, 2 * IDLE_MS - 1, true).is_empty());
+        assert!(staging.trim_with_pressure(10, 2 * IDLE_MS, false).is_empty());
+        assert_eq!(staging.current, Some(0));
+        assert_eq!(staging.trim_with_pressure(10, 2 * IDLE_MS, true), vec![7]);
+        assert_eq!(staging.current, None);
+        assert!(staging.arenas.is_empty());
     }
 
     #[test]

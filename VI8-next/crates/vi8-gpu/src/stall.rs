@@ -64,11 +64,13 @@ pub(crate) enum Doing {
     /// A submission getting its lists translated: waiting for the threads that
     /// do, and doing some itself (argument: how many were not when it came).
     ListsLeft,
+    ThinWait,
+    FrameGenWait,
 }
 
 impl Doing {
     fn from(n: u32) -> Doing {
-        const ALL: [Doing; 15] = [
+        const ALL: [Doing; 17] = [
             Doing::Nothing,
             Doing::Idle,
             Doing::GuardsLock,
@@ -84,6 +86,8 @@ impl Doing {
             Doing::PagingWait,
             Doing::DiskRead,
             Doing::ListsLeft,
+            Doing::ThinWait,
+            Doing::FrameGenWait,
         ];
         ALL.get(n as usize).copied().unwrap_or(Doing::Nothing)
     }
@@ -199,6 +203,8 @@ fn zone(what: Doing) -> vi8_tracy::Zone {
         Doing::PagingWait => at!("wait: residency on the card"),
         Doing::DiskRead => at!("a file read for a storage request"),
         Doing::ListsLeft => at!("a submission's lists being translated"),
+        Doing::ThinWait => at!("wait: thin list translation"),
+        Doing::FrameGenWait => at!("wait: frame generation fence"),
     })
 }
 

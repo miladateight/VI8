@@ -1318,7 +1318,8 @@ fn dump_one(
             };
             tracing::debug!(?resource, depths = ?most(depths), top_bytes = ?most(tops), "capture: a 24-bit depth plane's values (value, texels)");
         }
-        if let Some(rgba) = to_rgba(f.Format.0 as u32, f.Width as usize, f.Height as usize, pitch, rows) {
+        let format = peer_capture_format(f.Format.0 as u32, d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL));
+        if let Some(rgba) = to_rgba(format, f.Width as usize, f.Height as usize, pitch, rows) {
             let name = format!(
                 "frame-{frame}-{i:02}-{resource:?}-{}x{}-f{}",
                 d.Width, d.Height, d.Format.0
@@ -1416,6 +1417,21 @@ fn small_float(bits: u32, man: u32) -> f32 {
         31 => f32::NAN,
         e => (1.0 + m / (1 << man) as f32) * 2f32.powi(e as i32 - 15),
     }
+}
+
+#[cfg(any(test, feature = "diagnostics"))]
+fn peer_capture_format(format: u32, depth: bool) -> u32 {
+    if format == 53 && depth { 56 } else { format }
+}
+
+#[test]
+fn peer_r16_typeless_uses_depth_interpretation_only_for_depth() {
+    assert_eq!(peer_capture_format(53, true), 56);
+    assert_eq!(peer_capture_format(53, false), 53);
+    assert_eq!(peer_capture_format(54, true), 54);
+    let rows = [0, 0, 0, 64, 0, 128];
+    assert_eq!(to_rgba(peer_capture_format(53, true), 3, 1, 6, &rows),
+        Some(vec![0, 0, 0, 255, 127, 127, 127, 255, 255, 255, 255, 255]));
 }
 
 #[cfg(any(test, feature = "diagnostics"))]

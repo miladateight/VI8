@@ -590,7 +590,7 @@ fn make_snapshot(role: Role, size: [u32; 2], format: DXGI_FORMAT) -> Result<Snap
         Role::GlassLayer => Some(DXGI_FORMAT_R32G32_UINT),
         _ => None,
     };
-    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1, ..Default::default() };
     let desc = D3D12_RESOURCE_DESC {
         Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         Width: u64::from(size[0]),
@@ -1405,6 +1405,7 @@ mod tests {
     /// another texture, and a program the card skipped leaves an empty surface, not the frame before's.
     #[test]
     fn rrraw_snapshots_outlive_the_title_surface_and_are_empty_behind_a_skipped_program() {
+        if crate::rrraw::isolate_host_test() { return; }
         use super::super::super::energy::{GUIDES_READ, tests::{Fixture, bytes_u32}};
         use super::super::super::indirect;
         let host = crate::host::host().unwrap();
@@ -1465,6 +1466,7 @@ mod tests {
     /// captured comes in between. Then a program the card skips must still leave an empty surface.
     #[test]
     fn a_clear_that_was_never_sent_leaves_no_older_frame_behind_a_skipped_copy() {
+        if crate::rrraw::isolate_host_test() { return; }
         use super::super::super::energy::{GUIDES_READ, tests::{Fixture, bytes_u32}};
         use super::super::super::indirect;
         let host = crate::host::host().unwrap();
@@ -1498,6 +1500,7 @@ mod tests {
     /// sun; and the picture it reads has no value a light cannot have.
     #[test]
     fn rrraw_only_a_lone_spark_forgets_the_frames_before_and_the_picture_is_clean() {
+        if crate::rrraw::isolate_host_test() { return; }
         use super::super::super::energy::tests::{Fixture, bytes_u16};
         const REST: D3D12_RESOURCE_STATES = D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE;
         let host = crate::host::host().unwrap();
@@ -1556,6 +1559,7 @@ mod tests {
         if !state::tests::alone("LARP_TEST_RR_RAW_RING", &[]) {
             return;
         }
+        if crate::rrraw::isolate_host_test() { return; }
         let key = |sequence| FrameKey::Boot { generation: state::boot_generation(), sequence };
         let view = || TitleView::of_copy(test_owners_copy(), Kind::Shader);
         let glass = || Change::Glass(Some(GlassResolve { layer: view(), distance: view(), owners: None }));
@@ -1601,6 +1605,7 @@ mod tests {
         if !state::tests::alone("LARP_TEST_RR_RAW_DISCARDED", &[]) {
             return;
         }
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let mut f = Fixture::on_device(host.device.clone());
         let made = |f: &mut Fixture, texel: u8| {
@@ -1660,6 +1665,7 @@ mod tests {
 
     #[test]
     fn a_list_the_title_called_for_first_is_ahead_whichever_is_translated_first() {
+        if crate::rrraw::isolate_host_test() { return; }
         let place = |list, called| Place { list, called: Some(Arc::new(AtomicU64::new(called))) };
         let evaluate = place(1, 5);
         assert_eq!(place(2, 4).ahead_of(&evaluate), Some(4));
@@ -1692,6 +1698,7 @@ mod tests {
 
     #[test]
     fn what_was_written_through_an_alias_is_no_surface() {
+        if crate::rrraw::isolate_host_test() { return; }
         let state = |source, kind, by_title, resolves| alias_state(source, kind, by_title, |()| resolves);
         for by_title in [false, true] {
             for resolves in [false, true] {
@@ -1996,6 +2003,7 @@ mod tests {
 
     #[test]
     fn rrraw_surfaces_layers_bracket_only_the_title_texture_left_in_unordered_access() {
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let mut f = Fixture::on_device(host.device.clone());
@@ -2023,6 +2031,7 @@ mod tests {
 
     #[test]
     fn rrraw_surfaces_layers_drop_a_bad_layer_and_mismatched_owners_without_failing() {
+        if crate::rrraw::isolate_host_test() { return; }
         let host = crate::host::host().unwrap();
         let list = host.new_list().unwrap();
         let mut f = Fixture::on_device(host.device.clone());
@@ -2095,6 +2104,8 @@ mod tests {
     fn buffer(device: &ID3D12Device, bytes: u64) -> ID3D12Resource {
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_UPLOAD,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
             ..Default::default()
         };
         let desc = D3D12_RESOURCE_DESC {

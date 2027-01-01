@@ -17,7 +17,7 @@
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::{Acquire, Relaxed, Release}};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct3D12::{D3D12_RESOURCE_STATES, ID3D12CommandQueue, ID3D12Device, ID3D12GraphicsCommandList, ID3D12Resource};
@@ -30,7 +30,6 @@ type LogFn = unsafe extern "C" fn(*const c_char, u32, *mut c_void);
 const SUCCESS: i32 = 0;
 // xefg_swapchain.h, xefg_swapchain_d3d12.h, xell.h (XeSS SDK 3.0).
 const INIT_INVERTED_DEPTH: u32 = 1 << 0;
-const INIT_HIGH_RES_MV: u32 = 1 << 2;
 const INIT_JITTERED_MV: u32 = 1 << 4;
 const RES_HUDLESS_COLOR: u32 = 0;
 const RES_DEPTH: u32 = 1;
@@ -166,8 +165,7 @@ static VERSION: OnceLock<String> = OnceLock::new();
 /// The multiplier asked for (`LARP_XESS_FG` or `settings.ini` `frame_generator = xess`:
 /// 2 to 4; anything else: off).
 fn asked() -> u32 {
-    static ASKED: OnceLock<u32> = OnceLock::new();
-    *ASKED.get_or_init(|| match std::env::var("LARP_XESS_FG") {
+    match std::env::var("LARP_XESS_FG") {
         Ok(v) if !v.trim().is_empty() => v
             .trim()
             .trim_end_matches(['x', 'X'])
@@ -176,12 +174,122 @@ fn asked() -> u32 {
             .filter(|n| (2..=4).contains(n))
             .unwrap_or(0),
         _ => crate::dlssfg::asked_xess_multiplier(),
-    })
+    }
+}
+
+static STARTUP_REQUEST: OnceLock<u32> = OnceLock::new();
+static OBSERVED_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
+static FRAME_REASON: Mutex<String> = Mutex::new(String::new());
+static CAPTURE_STAGE: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn observe_upscaler(depth_inverted: bool, vectors_jittered: bool) {
+    OBSERVED_FLAGS.store(input_flags(depth_inverted, vectors_jittered), Release);
+}
+
+fn input_flags(depth_inverted: bool, vectors_jittered: bool) -> u32 {
+    (if depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
+        | (if vectors_jittered { INIT_JITTERED_MV } else { 0 })
+}
+
+fn initial_flags() -> u32 {
+    let observed = OBSERVED_FLAGS.load(Acquire);
+    let override_flags = std::env::var("LARP_XESS_FG_FLAGS").ok().and_then(|v| {
+        let v = v.trim();
+        if let Some(hex) = v.strip_prefix("0x") {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            v.parse().ok()
+        }
+    }).filter(|flags| *flags & !(INIT_INVERTED_DEPTH | INIT_JITTERED_MV) == 0);
+    override_flags.unwrap_or(if observed == u32::MAX { INIT_INVERTED_DEPTH } else { observed })
+}
+
+pub(crate) fn capture_stage(stage: u32) {
+    if presents() { CAPTURE_STAGE.store(stage, Relaxed); }
+}
+
+fn missing_reason() -> &'static str {
+    match CAPTURE_STAGE.load(Relaxed) {
+        1 => "upscaler did not produce usable inputs",
+        2 => "depth or motion vector resource unavailable",
+        3 => "invalid input texture dimensions or motion vector scale",
+        4 => "input copy allocation unavailable",
+        5 => "upscaler recorded inputs but command list not submitted",
+        6 => "submitted inputs expired or missing",
+        7 => "camera hook unavailable or camera/projection mismatch",
+        _ => "waiting for upscaler dispatch",
+    }
+}
+
+pub(crate) fn frame_reason(reason: &str) {
+    let mut old = FRAME_REASON.lock().unwrap_or_else(|e| e.into_inner());
+    if old.as_str() != reason {
+        tracing::debug!(reason, "XeSS FG: frame state changed");
+        old.clear();
+        old.push_str(reason);
+    }
+}
+
+pub(crate) fn waiting_status() -> String {
+    if !crate::dlss::on() {
+        return "XeSS FG: select a layer upscaler (FSR, XeSS, DLSS or DittoSR)".to_owned();
+    }
+    let reason = FRAME_REASON.lock().unwrap_or_else(|e| e.into_inner());
+    if reason.is_empty() {
+        format!("XeSS FG: {}", missing_reason())
+    } else {
+        format!("XeSS FG: {reason}")
+    }
+}
+
+fn sdk_success(code: i32) -> bool { code == SUCCESS || code == 2 }
+
+fn sdk_reason(code: i32) -> &'static str {
+    match code {
+        2 => "old driver",
+        3 => "frame ID must be greater than zero",
+        4 => "frame IDs out of order",
+        5 => "present status unavailable",
+        6 => "resource size changed",
+        -1 => "unsupported device",
+        -2 => "unsupported driver",
+        -4 => "invalid argument",
+        -5 => "out of GPU memory",
+        _ => "SDK result",
+    }
+}
+
+#[test]
+fn xefg_flags_match_sdk_302_and_positive_frame_ids() {
+    assert_eq!(input_flags(true, false), 1);
+    assert_eq!(input_flags(true, true), 17);
+    assert_eq!(input_flags(false, true), 16);
+    assert!(sdk_success(0));
+    assert!(sdk_success(2));
+    assert!(!sdk_success(4));
+    assert!(!sdk_success(-4));
+}
+
+static STARTUP_FAILURE: OnceLock<String> = OnceLock::new();
+
+fn startup_failure(reason: String) {
+    tracing::warn!(%reason, "XeSS frame generation: initialization failed");
+    let _ = STARTUP_FAILURE.set(reason);
+}
+
+pub(crate) fn unavailable_status() -> String {
+    if let Some(reason) = STARTUP_FAILURE.get() {
+        format!("XeSS FG: {reason}")
+    } else if STARTUP_REQUEST.get() == Some(&0) {
+        "XeSS FG: enabled for next launch; restart required".to_owned()
+    } else {
+        "XeSS FG: waiting for swap chain initialization".to_owned()
+    }
 }
 
 /// XeSS frame generation is asked for in this run (the upscaler dispatch then gathers its inputs).
 pub(crate) fn on() -> bool {
-    asked() > 0
+    STARTUP_REQUEST.get().copied().unwrap_or_else(asked) > 0
 }
 
 // A request survives a failed swap-chain creation. Only the owner
@@ -469,11 +577,14 @@ pub(crate) fn swap_chain(
     hwnd: HWND,
     desc: &DXGI_SWAP_CHAIN_DESC1,
 ) -> Option<IDXGISwapChain3> {
+    let requested = *STARTUP_REQUEST.get_or_init(asked);
     if startup() != Startup::Pending {
         return None;
     }
     let mut slot = held();
-    activate(asked(), &STARTUP, &MOST, &SHOWN_EACH, &mut slot, || build(factory, device, queue, hwnd, desc))
+    activate(requested, &STARTUP, &MOST, &SHOWN_EACH, &mut slot, || {
+        build(factory, device, queue, hwnd, desc, requested).inspect_err(|why| startup_failure(why.clone()))
+    })
 }
 
 // The caller holds the startup lock. Publish the owner and overlay data
@@ -508,7 +619,7 @@ fn activate<C, R>(
 }
 
 fn checked(stage: &str, code: i32) -> Result<(), String> {
-    if code == SUCCESS { Ok(()) } else { Err(format!("{stage} ({code})")) }
+    if sdk_success(code) { Ok(()) } else { Err(format!("{stage} ({code})")) }
 }
 
 fn build(
@@ -517,19 +628,22 @@ fn build(
     queue: &ID3D12CommandQueue,
     hwnd: HWND,
     desc: &DXGI_SWAP_CHAIN_DESC1,
+    requested: u32,
 ) -> Result<(IDXGISwapChain3, Running, u32), String> {
     let api = API.get_or_init(load).as_ref().map_err(|why| format!("loading: {why}"))?;
     let mut xell = null_mut();
     // SAFETY: a live device and room for the result.
-    checked("XeLL create", unsafe { (api.xell_create)(device.as_raw(), &mut xell) })?;
+    let code = unsafe { (api.xell_create)(device.as_raw(), &mut xell) };
+    if code != SUCCESS { return Err(format!("XeLL create ({code})")); }
     if xell.is_null() {
         return Err("null XeLL handle".into());
     }
     let latency = Owned(xell, api.xell_destroy);
     // SAFETY: XeLL owns a live context. Bit zero enables latency reduction.
-    checked("XeLL sleep mode", unsafe {
+    let code = unsafe {
         (api.xell_sleep_mode)(xell, &SleepParams { minimum_interval_us: 0, bits: 1 })
-    })?;
+    };
+    if code != SUCCESS { return Err(format!("XeLL sleep mode ({code})")); }
     let mut fg = null_mut();
     // SAFETY: as above.
     checked("FG create", unsafe { (api.create)(device.as_raw(), &mut fg) })?;
@@ -537,7 +651,8 @@ fn build(
         return Err("null FG handle".into());
     }
     let generation = Owned(fg, api.destroy);
-    let flags = INIT_INVERTED_DEPTH;
+    let flags = initial_flags();
+    tracing::info!(flags, observed = OBSERVED_FLAGS.load(Acquire), "XeSS FG: initialization flags");
     let params = InitParams {
         application_swap_chain: null_mut(),
         init_flags: flags,
@@ -571,7 +686,7 @@ fn build(
     let mut props = Properties::default();
     // SAFETY: a live FG context and room for the answer.
     checked("properties", unsafe { (api.properties)(fg, &mut props) })?;
-    let interpolated = (asked() - 1).min(props.max_supported_interpolations);
+    let interpolated = requested.saturating_sub(1).min(props.max_supported_interpolations);
     if interpolated == 0 {
         return Err("no supported interpolation count".into());
     }
@@ -587,7 +702,7 @@ fn build(
         "XeSS frame generation: its swap chain presents"
     );
     let running = Running {
-        fg: generation.transfer(), xell: latency.transfer(), id: 0, flags, enabled: false,
+        fg: generation.transfer(), xell: latency.transfer(), id: 1, flags, enabled: false,
         tagged: false, slept: None, meter: Meter::new(),
     };
     Ok((swap_chain, running, most))
@@ -601,7 +716,33 @@ fn flat(m: [[f32; 4]; 4]) -> [f32; 16] {
     out
 }
 
-const IDENTITY: [f32; 16] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+fn valid_inputs(extent: [u32; 2], depth_size: [u32; 2], depth: [u64; 2], vectors: [u64; 2], jitter: [f32; 2], scale: [f32; 2]) -> bool {
+    extent == depth_size && extent.iter().enumerate().all(|(i, &n)| n > 0 && u64::from(n) <= depth[i] && u64::from(n) <= vectors[i])
+        && jitter.iter().all(|v| v.is_finite() && v.abs() <= 0.5)
+        && scale.iter().all(|v| v.is_finite() && *v != 0.0)
+}
+
+fn valid_camera(view: &[f32; 16], projection: &[f32; 16]) -> bool {
+    view.iter().chain(projection).all(|v| v.is_finite())
+        && view.iter().any(|v| *v != 0.0)
+        && projection.iter().any(|v| *v != 0.0)
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_incomplete_or_out_of_bounds_inputs() {
+        let valid = [1280, 720];
+        assert!(valid_inputs(valid, valid, [1280, 720], [1920, 1080], [0.25, -0.5], [1.0, -1.0]));
+        assert!(!valid_inputs([1920, 1080], valid, [1920, 1080], [1920, 1080], [0.0; 2], [1.0; 2]));
+        assert!(!valid_inputs(valid, valid, [1280, 720], [1280, 720], [f32::NAN, 0.0], [1.0; 2]));
+        assert!(!valid_inputs(valid, valid, [1280, 720], [1280, 720], [0.0; 2], [0.0, 1.0]));
+        assert!(!valid_camera(&[0.0; 16], &[1.0; 16]));
+        assert!(!valid_camera(&[1.0; 16], &[f32::INFINITY; 16]));
+    }
+}
 
 /// Tags the frame about to be presented, on `list` (the one that copies it into the back buffer): its depth and
 /// motion vectors, `hudless` (the picture before the interface planes, in `hudless_state`, `size`) and constants.
@@ -618,7 +759,7 @@ pub(crate) fn tag(
     hudless: &ID3D12Resource,
     hudless_state: D3D12_RESOURCE_STATES,
     size: [u32; 2],
-) -> Option<[ID3D12Resource; 2]> {
+) -> Option<Arc<crate::dlssfg::InputCopies>> {
     let mut running = held();
     let r = running.as_mut()?;
     let api = api()?;
@@ -633,17 +774,17 @@ pub(crate) fn tag(
     r.tagged = false;
     let Some(input) = crate::dlssfg::take_for_xefg() else {
         r.meter.untagged += 1;
+        frame_reason(missing_reason());
         set_enabled(api, r, false);
         return None;
     };
-    let want = (if input.depth_inverted { INIT_INVERTED_DEPTH } else { 0 })
-        | (if input.vectors_jittered { INIT_JITTERED_MV } else { 0 })
-        | (if input.vectors_at_output { INIT_HIGH_RES_MV } else { 0 });
+    let want = input_flags(input.depth_inverted, input.vectors_jittered);
     if want != r.flags {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(made = r.flags, frame = want, "XeSS frame generation: the frame's motion vectors or depth are of another kind; presented as they are (said once)");
         }
+        frame_reason(&format!("input flags differ: SDK 0x{:x}, game 0x{want:x}; restart with LARP_XESS_FG_FLAGS=0x{want:x}", r.flags));
         set_enabled(api, r, false);
         return None;
     }
@@ -656,7 +797,26 @@ pub(crate) fn tag(
         incoming_state: state.0,
     };
     let rest = crate::dlssfg::XEFG_INPUT_STATE;
-    let (view, projection) = input.camera.map_or((IDENTITY, IDENTITY), |(v, p)| (flat(v), flat(p)));
+    let Some((view, projection)) = input.camera.map(|(v, p)| (flat(v), flat(p))) else {
+        r.meter.untagged += 1;
+        frame_reason("camera hook unavailable or camera/projection mismatch");
+        set_enabled(api, r, false);
+        return None;
+    };
+    if input.depth_size != input.vectors_size {
+        static SAID: AtomicBool = AtomicBool::new(false);
+        if !SAID.swap(true, Relaxed) {
+            tracing::warn!(depth = ?input.depth_size, vectors = ?input.vectors_size, "XeSS FG: incompatible depth and motion vector active regions");
+        }
+    }
+    if !valid_camera(&view, &projection)
+        || !valid_inputs(input.vectors_size, input.depth_size, input.depth_extent, input.vectors_extent, input.jitter, input.vectors_scale)
+    {
+        r.meter.untagged += 1;
+        frame_reason(&format!("invalid inputs: depth {:?}, vectors {:?}, jitter {:?}, scale {:?}", input.depth_size, input.vectors_size, input.jitter, input.vectors_scale));
+        set_enabled(api, r, false);
+        return None;
+    }
     let constants = FrameConstants {
         view,
         projection,
@@ -665,34 +825,36 @@ pub(crate) fn tag(
         reset_history: u32::from(input.reset || !r.enabled),
         frame_render_time: 0.0,
     };
+    set_enabled(api, r, true);
+    if !r.enabled { return None; }
     let raw = list.as_raw();
     // SAFETY: a live context and an open list; the resources live until the list has run (the frame's copies are
     // kept by the next frame's dispatch only after this present).
-    let code = unsafe {
-        let mut code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, input.vectors_size, rest));
-        if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, input.vectors_size, rest));
+    let (stage, code) = unsafe {
+        let code = (api.tag_resource)(r.fg, raw, id, &tag(RES_DEPTH, &input.depth, input.depth_size, rest));
+        if !sdk_success(code) { ("depth tag", code) } else {
+            let code = (api.tag_resource)(r.fg, raw, id, &tag(RES_MOTION_VECTOR, &input.vectors, input.vectors_size, rest));
+            if !sdk_success(code) { ("motion vector tag", code) } else {
+                let code = (api.tag_resource)(r.fg, raw, id, &tag(RES_HUDLESS_COLOR, hudless, size, hudless_state));
+                if !sdk_success(code) { ("HUD-less color tag", code) } else {
+                    ("frame constants", (api.tag_constants)(r.fg, id, &constants))
+                }
+            }
         }
-        if code == SUCCESS {
-            code = (api.tag_resource)(r.fg, raw, id, &tag(RES_HUDLESS_COLOR, hudless, size, hudless_state));
-        }
-        if code == SUCCESS {
-            code = (api.tag_constants)(r.fg, id, &constants);
-        }
-        code
     };
-    if code != SUCCESS {
+    if !sdk_success(code) {
+        frame_reason(&format!("{stage}: {} ({code})", sdk_reason(code)));
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
             tracing::warn!(code, "XeSS frame generation: a frame could not be tagged; presented as it is (said once)");
         }
         set_enabled(api, r, false);
         // Some may have been tagged (recorded into the list) before the failure.
-        return Some([input.depth, input.vectors]);
+        return Some(input.copies);
     }
     r.tagged = true;
-    set_enabled(api, r, true);
-    Some([input.depth, input.vectors])
+    frame_reason(if constants.reset_history != 0 { "warming frame history" } else { "inputs accepted; awaiting interpolation" });
+    Some(input.copies)
 }
 
 fn claim_sleep(slept: &mut Option<u32>, id: u32) -> bool {
@@ -717,7 +879,14 @@ fn sleep(api: &Api, r: &mut Running) {
 fn set_enabled(api: &Api, r: &mut Running, on: bool) {
     if r.enabled != on {
         // SAFETY: a live context.
-        unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
+        let code = unsafe { (api.set_enabled)(r.fg, u32::from(on)) };
+        if !sdk_success(code) {
+            frame_reason(&format!("enable/disable: {} ({code})", sdk_reason(code)));
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Relaxed) { tracing::warn!(code, on, "XeSS FG enable/disable failed"); }
+            SHOWN_EACH.store(0, Relaxed);
+            return;
+        }
         r.enabled = on;
         if !on {
             r.meter.pauses += 1;
@@ -736,7 +905,8 @@ pub(crate) fn before_present() {
     // SAFETY: live contexts.
     unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_RENDERSUBMIT_END);
-        (api.set_present_id)(r.fg, r.id);
+        let code = (api.set_present_id)(r.fg, r.id);
+        if !sdk_success(code) { frame_reason(&format!("present ID: {} ({code})", sdk_reason(code))); }
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_START);
     }
 }
@@ -745,7 +915,7 @@ pub(crate) fn before_present() {
 // one. A plain present can leave the proxy enabled for the following frame.
 // Return true only for the first generated present, for the one-time log.
 fn record_present(shown: &AtomicU32, generated: &AtomicU64, enabled: bool, code: i32, status: &PresentStatus) -> bool {
-    let each = if enabled && code == SUCCESS && status.frame_gen_result >= 0 && status.frames_presented > 1 {
+    let each = if enabled && sdk_success(code) && status.frame_gen_result >= 0 && status.frames_presented > 1 {
         status.frames_presented
     } else {
         0
@@ -761,20 +931,29 @@ pub(crate) fn after_present() {
     let Some(api) = api() else { return };
     let mut status = PresentStatus::default();
     // SAFETY: live contexts and room for the answer.
-    let status_code = unsafe {
+    let queried = unsafe {
         (api.xell_marker)(r.xell, r.id, XELL_PRESENT_END);
         (api.last_status)(r.fg, &mut status)
     };
-    r.id = r.id.wrapping_add(1);
-    let first_generated = record_present(&SHOWN_EACH, &GENERATED, r.enabled, status_code, &status);
-    if status_code != SUCCESS {
-        crate::dlssfg::OBSERVED.clear();
-        sleep(api, r);
-        return;
-    }
-    r.meter.presented(status.frames_presented);
+    r.id = r.id.wrapping_add(1).max(1);
+    let first_generated = record_present(&SHOWN_EACH, &GENERATED, r.enabled, queried, &status);
+    if sdk_success(queried) { r.meter.presented(status.frames_presented); }
     // The next frame starts here on the presenting thread: XeLL's wait for it.
     sleep(api, r);
+    if !sdk_success(queried) {
+        crate::dlssfg::OBSERVED.clear();
+        SHOWN_EACH.store(0, Relaxed);
+        frame_reason(&format!("present status: {} ({queried})", sdk_reason(queried)));
+        return;
+    }
+    if status.frames_presented <= 1 {
+        SHOWN_EACH.store(0, Relaxed);
+        if r.enabled && status.frame_gen_result != SUCCESS {
+            frame_reason(&format!("interpolation: {} ({})", sdk_reason(status.frame_gen_result), status.frame_gen_result));
+        } else if r.enabled && status.is_frame_gen_enabled == 0 {
+            frame_reason("SDK frame generation disabled");
+        }
+    }
     if r.enabled && status.frame_gen_result < 0 {
         // Said for the first few: generation is enabled again at the next tagged frame, so a lasting failure would
         // otherwise say it every other frame.

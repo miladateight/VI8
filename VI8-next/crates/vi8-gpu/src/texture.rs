@@ -134,7 +134,7 @@ fn direct_copy_compatible(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> b
 
 enum AliasPlan {
     /// Direct GPU-to-GPU `CopyResource(to, from)` (same dimensions & typeless family).
-    Direct,
+    Direct(D3D12_RESOURCE_DESC, D3D12_RESOURCE_DESC),
     /// Staged copy through a device-local buffer for cross-family format casts.
     Through(Through),
 }
@@ -146,10 +146,17 @@ enum AliasPlan {
 /// texture's layout first.
 struct Through {
     buffer: ID3D12Resource,
+    written: D3D12_RESOURCE_DESC,
+    read: D3D12_RESOURCE_DESC,
     parts: Vec<(
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
     )>,
+}
+
+fn through_fits(cached_written: &D3D12_RESOURCE_DESC, cached_read: &D3D12_RESOURCE_DESC,
+    written: &D3D12_RESOURCE_DESC, read: &D3D12_RESOURCE_DESC) -> bool {
+    cached_written == written && cached_read == read
 }
 
 /// The most levels times layers [`alias`] copies (a cube of nine levels).
@@ -160,8 +167,15 @@ unsafe impl Send for Through {}
 // SAFETY: as above.
 unsafe impl Sync for Through {}
 
+const ALIAS_SHARDS: usize = 32;
+type AliasCache = Mutex<Option<HashMap<usize, Arc<AliasPlan>>>>;
 /// The copy plans of [`alias`], by the placed view's texture.
-static THROUGH: Mutex<Option<HashMap<usize, Arc<AliasPlan>>>> = Mutex::new(None);
+static THROUGH: [AliasCache; ALIAS_SHARDS] = [const { Mutex::new(None) }; ALIAS_SHARDS];
+
+fn alias_shard(resource: usize) -> usize {
+    let mixed = (resource >> 4).wrapping_mul(0x9e37_79b9);
+    (mixed ^ (mixed >> 13) ^ (mixed >> 23)) & (ALIAS_SHARDS - 1)
+}
 
 /// W5A, adapted from recompdev/tequila 49973e7 (GPL-3.0). Even the
 /// first copy can follow a shader read in another list of the same
@@ -191,6 +205,16 @@ fn alias_writes(mut record: impl FnMut(D3D12_TEXTURE_BARRIER), write: impl FnOnc
     record(barrier(copy, shader, dest, read));
 }
 
+/// Legacy shader-read state for an alias target texture. Compute command
+/// lists must omit PIXEL_SHADER_RESOURCE (Issue #206).
+fn alias_shader_read_state(compute: bool) -> D3D12_RESOURCE_STATES {
+    if compute {
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+    } else {
+        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+    }
+}
+
 /// Brings `placed`, the texture of a view the title placed in the memory
 /// of `source` in another format (`crate::resource::alias_of`), up to date
 /// with what the host wrote to `source`: the texels of every level and
@@ -211,14 +235,16 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         return false;
     };
     let Some(host) = host() else { return false };
-    let plan = {
-        let mut map = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
+    let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
+    let (plan, rebuilt) = {
+        let mut map = THROUGH[alias_shard(placed as usize)].lock().unwrap_or_else(|e| e.into_inner());
         let map = map.get_or_insert_with(HashMap::new);
-        match map.get(&(placed as usize)) {
-            Some(plan) => plan.clone(),
+        match map.get(&(placed as usize)).filter(|p| match p.as_ref() {
+            AliasPlan::Direct(a,b) => through_fits(a,b,&of_from,&of_to),
+            AliasPlan::Through(t) => through_fits(&t.written,&t.read,&of_from,&of_to),
+        }) {
+            Some(plan) => (plan.clone(), false),
             None => {
-                // SAFETY: live textures.
-                let (of_from, of_to) = unsafe { (from.GetDesc(), to.GetDesc()) };
                 if alias_direct_enabled() && direct_copy_compatible(&of_from, &of_to) {
                     tracing::debug!(
                         view = ?placed,
@@ -229,9 +255,9 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                         read_as = of_to.Format.0,
                         "alias copies: using direct CopyResource (LARP_ALIAS_DIRECT)"
                     );
-                    let plan = Arc::new(AliasPlan::Direct);
+                    let plan = Arc::new(AliasPlan::Direct(of_from, of_to));
                     map.insert(placed as usize, plan.clone());
-                    plan
+                    (plan, true)
                 } else {
                     // Levels times layers (a volume's slices are one part).
                     let count = |d: &D3D12_RESOURCE_DESC| {
@@ -304,10 +330,12 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
                     let [of_written, of_read] = rows;
                     let plan = Arc::new(AliasPlan::Through(Through {
                         buffer,
+                        written: of_from,
+                        read: of_to,
                         parts: of_written.into_iter().zip(of_read).collect(),
                     }));
                     map.insert(placed as usize, plan.clone());
-                    plan
+                    (plan, true)
                 }
             }
         }
@@ -320,12 +348,14 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     // (`crate::barriers`); the view's own texture is one the title does
     // not track, in the common layout, which holds the copy's write.
     let written = crate::resource::host_side(source).is_some_and(|(copy, _)| list.uses(source, &copy, COPY_SOURCE));
-    if !first && !written {
+    if !first && !written && !rebuilt {
         return true;
     }
     crate::list::uses(list, placed, COPY_DEST);
     // Include any pending transitions of the source before either copy path.
     list.flush_pending_barriers();
+    let legacy = crate::barriers::legacy::enabled();
+    let shader_read = alias_shader_read_state(list.compute);
     let record = |mut barrier: D3D12_TEXTURE_BARRIER| {
         // SAFETY: the barrier borrows the live destination through the
         // Barrier call. Its ManuallyDrop field does not release the pointer.
@@ -339,14 +369,25 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
         unsafe { list.list7.Barrier(&[group]) };
     };
     let through = match plan.as_ref() {
-        AliasPlan::Direct => {
+        AliasPlan::Direct(..) => {
             ALIAS_DIRECT_HITS.fetch_add(1, Ordering::Relaxed);
             crate::formatviews::add(crate::formatviews::N::Copies, 1);
             #[cfg(feature = "diagnostics")]
             list.note_op(|| format!("direct alias copy of {source:?} into {placed:?}"));
-            // SAFETY: an open list and live compatible resources (`from` is in
-            // GENERIC_READ / COPY_SOURCE, `to` is in COMMON / COPY_DEST).
-            alias_writes(record, || unsafe { list.list.CopyResource(to, from) });
+            if legacy {
+                // The placed alias target is host-internal and starts in
+                // COMMON; the list's legacy buffer tracker returns it to
+                // COMMON at close.
+                list.legacy_texture_use(to, D3D12_RESOURCE_STATE_COPY_DEST);
+                // SAFETY: an open list and live compatible resources (`from`
+                // is in GENERIC_READ / COPY_SOURCE, `to` is COPY_DEST).
+                unsafe { list.list.CopyResource(to, from) };
+                list.legacy_texture_use(to, shader_read);
+            } else {
+                // SAFETY: an open list and live compatible resources (`from` is in
+                // GENERIC_READ / COPY_SOURCE, `to` is in COMMON / COPY_DEST).
+                alias_writes(record, || unsafe { list.list.CopyResource(to, from) });
+            }
             return true;
         }
         AliasPlan::Through(through) => {
@@ -425,12 +466,25 @@ pub(crate) fn alias(list: &HostList, placed: This, source: This) -> bool {
     }
     // SAFETY: the staging buffer is now readable and each footprint
     // describes the corresponding destination subresource.
-    alias_writes(record, || unsafe {
-        for (index, (_, of_read)) in through.parts.iter().enumerate() {
-            list.list
-                .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
+    if legacy {
+        list.legacy_texture_use(to, D3D12_RESOURCE_STATE_COPY_DEST);
+        // SAFETY: the staging buffer is readable and each footprint describes
+        // the corresponding destination subresource; `to` is COPY_DEST.
+        unsafe {
+            for (index, (_, of_read)) in through.parts.iter().enumerate() {
+                list.list
+                    .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
+            }
         }
-    });
+        list.legacy_texture_use(to, shader_read);
+    } else {
+        alias_writes(record, || unsafe {
+            for (index, (_, of_read)) in through.parts.iter().enumerate() {
+                list.list
+                    .CopyTextureRegion(&part(to, index), 0, 0, 0, &rows(of_read), None);
+            }
+        });
+    }
     // SAFETY: restore the live staging buffer before its next use.
     unsafe {
         list.list
@@ -508,16 +562,26 @@ pub(crate) fn host_wrote(resource: usize) -> bool {
     crate::resource::host_wrote(resource as This)
 }
 
-/// The title released a resource.
-pub(crate) fn forget(resource: usize) {
-    // Its memory may be given to other textures now (one run: most of the
-    // lines of `placed_in_host_written` were views in memory a released
-    // texture had held).
-    HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, d| d.5 != resource);
-    let mut through = THROUGH.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(through) = through.as_mut() {
-        through.remove(&resource);
+fn forget_written_at(
+    map: &mut std::collections::BTreeMap<u64, (u64, u32, u32, u32, u32, usize)>,
+    address: u64,
+    resource: usize,
+) {
+    if map.get(&address).is_some_and(|d| d.5 == resource) {
+        map.remove(&address);
     }
+}
+
+/// The title released a resource.
+pub(crate) fn forget(resource: usize, written_at: Option<u64>) {
+    if let Some(address) = written_at {
+        forget_written_at(&mut HOST_WRITTEN_AT.lock().unwrap_or_else(|e| e.into_inner()), address, resource);
+    }
+    let removed = {
+        let mut through = THROUGH[alias_shard(resource)].lock().unwrap_or_else(|e| e.into_inner());
+        through.as_mut().and_then(|through| through.remove(&resource))
+    };
+    drop(removed);
 }
 
 /// Diagnostics, since the last line and since the start: uses of a texture
@@ -743,8 +807,84 @@ pub(crate) fn mapped_bytes(at: *const u8, len: usize) -> u64 {
 }
 
 #[cfg(test)]
+mod alias_layout_tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    #[test]
+    fn alias_layouts_rebuild_on_shape_change() {
+        let a = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: 256, Height: 256, DepthOrArraySize: 2, MipLevels: 2,
+            Format: DXGI_FORMAT_R32_UINT, SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        let mut b = a;
+        b.Format = DXGI_FORMAT_R9G9B9E5_SHAREDEXP;
+        assert!(through_fits(&a, &b, &a, &b));
+        let mut c = a;
+        c.MipLevels = 1;
+        c.DepthOrArraySize = 4;
+        assert!(!through_fits(&a, &b, &c, &b));
+        c = b;
+        c.Width = 128;
+        assert!(!through_fits(&a, &b, &a, &c));
+        c = a;
+        c.SampleDesc.Count = 4;
+        assert!(!through_fits(&a, &b, &c, &b));
+        c = b;
+        c.Format = DXGI_FORMAT_R16G16_FLOAT;
+        assert!(!through_fits(&a, &b, &a, &c));
+    }
+}
+
+#[cfg(test)]
+mod alias_shard_tests {
+    use super::{ALIAS_SHARDS, alias_shard, forget_written_at};
+
+    #[test]
+    fn forgotten_written_texture_does_not_remove_a_replacement_at_the_same_address() {
+        let mut map = std::collections::BTreeMap::from([
+            (100, (16, 1, 1, 1, 1, 2)),
+            (200, (16, 1, 1, 1, 1, 3)),
+        ]);
+        forget_written_at(&mut map, 100, 1);
+        assert_eq!(map.len(), 2);
+        forget_written_at(&mut map, 100, 2);
+        assert_eq!(map.len(), 1);
+        assert_eq!(map[&200].5, 3);
+    }
+
+    #[test]
+    fn alias_shards_spread_aligned_resource_keys() {
+        for alignment in [16usize, 64, 256, 4096] {
+            let mut seen = [false; ALIAS_SHARDS];
+            for i in 0..2048 {
+                let resource = 0x10000000 + i * alignment;
+                let shard = alias_shard(resource);
+                seen[shard] = true;
+                assert_eq!(shard, alias_shard(resource));
+            }
+            assert!(seen.into_iter().all(|s| s));
+        }
+    }
+}
+
+#[cfg(test)]
 mod alias_tests {
     use super::*;
+
+    #[test]
+    fn alias_legacy_shader_read_states_respect_compute_lists() {
+        assert_eq!(
+            alias_shader_read_state(true),
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+        );
+        assert_eq!(
+            alias_shader_read_state(false),
+            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+        );
+    }
 
     #[test]
     fn alias_writes_emit_war_and_raw_on_all_subresources_in_common() {

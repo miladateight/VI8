@@ -6,7 +6,7 @@
 //! Ported from Darner / bandaid (`hdr.rs`, GPL-3.0-or-later).
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
@@ -28,9 +28,54 @@ static SWAP_CHAIN: AtomicU8 = AtomicU8::new(PENDING);
 /// Setting override from `settings.ini` (`0` = unset, `1` = off, `2` = on).
 static HDR_ASKED: AtomicU8 = AtomicU8::new(0);
 
+/// The peak luminance the settings ask for, as an `f32`'s bits; 0 nothing
+/// (the display's own).
+static MAX_NITS_ASKED: AtomicU32 = AtomicU32::new(0);
+
 /// Sets the HDR10 preference from `settings.ini` (before the first HDR query).
 pub fn ask_hdr(on: bool) {
     HDR_ASKED.store(if on { 2 } else { 1 }, Ordering::Release);
+}
+
+/// The settings' `hdr_peak_nits` row: the peak luminance the title is told
+/// the display has, which its own tone mapping aims at; `None` for the
+/// display's own (the variable, else what DXGI reports). Read once
+/// ([`display_info`]), so it is for the next start.
+pub fn ask_max_nits(nits: Option<f32>) {
+    MAX_NITS_ASKED.store(asked_bits(nits, MAX_NITS_RANGE), Ordering::Relaxed);
+}
+
+const PAPER_WHITE_RANGE: (f32, f32) = (80.0, 500.0);
+const MAX_NITS_RANGE: (f32, f32) = (200.0, 10_000.0);
+
+/// A value asked for as kept in its atomic: within `range`, 0 for none or
+/// one that is not a number.
+fn asked_bits(nits: Option<f32>, range: (f32, f32)) -> u32 {
+    match nits {
+        Some(v) if v.is_finite() => v.clamp(range.0, range.1).to_bits(),
+        _ => 0,
+    }
+}
+
+/// What [`asked_bits`] kept.
+fn asked_nits(bits: u32) -> Option<f32> {
+    (bits != 0).then(|| f32::from_bits(bits))
+}
+
+/// A number of nits: what the settings ask (the variable's value where one
+/// is set, else the row's), else the variable as read here, as
+/// [`hdr_wanted`] decides on and off.
+fn nits_wanted(asked: Option<f32>, env: Option<f32>) -> Option<f32> {
+    asked.or(env)
+}
+
+/// The peak a `LARP_HDR_MAX_NITS` value gives: none for one that is not a
+/// number, else the number within 200..=10000.
+fn env_max_nits(value: Option<&str>) -> Option<f32> {
+    value
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .map(|n| n.clamp(MAX_NITS_RANGE.0, MAX_NITS_RANGE.1))
 }
 
 /// Whether HDR10 output was opted in via `LARP_HDR=1` or `settings.ini` (`hdr = on`).
@@ -277,6 +322,7 @@ fn display_query() -> Result<[f32; 3], NoHdr10> {
             return Err(NoHdr10::NoDisplay);
         };
         tracing::info!(
+            asked_by = if HDR_ASKED.load(Ordering::Relaxed) == 2 { "the settings (the hdr row, or LARP_HDR through it)" } else { "the variable" },
             color_space = d.ColorSpace.0,
             min_nits = d.MinLuminance,
             max_nits = d.MaxLuminance,
@@ -290,11 +336,8 @@ fn display_query() -> Result<[f32; 3], NoHdr10> {
             );
             return Err(NoHdr10::WindowsHdrOff);
         }
-        let override_max = std::env::var("LARP_HDR_MAX_NITS")
-            .or_else(|_| std::env::var("DARNER_HDR_MAX_NITS"))
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-            .map(|n| n.clamp(200.0, 10_000.0));
+        let env_max = std::env::var("LARP_HDR_MAX_NITS").or_else(|_| std::env::var("DARNER_HDR_MAX_NITS")).ok();
+        let override_max = nits_wanted(asked_nits(MAX_NITS_ASKED.load(Ordering::Relaxed)), env_max_nits(env_max.as_deref()));
         let min = if d.MinLuminance > 0.0 && d.MinLuminance.is_finite() {
             d.MinLuminance
         } else {

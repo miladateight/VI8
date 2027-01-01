@@ -57,6 +57,7 @@ pub(super) fn submit(frame: u64) {
     if LAST_REQUEST.load(Relaxed) == frame {
         return;
     }
+    let _cpu = crate::benchmark::cpu_zone(crate::benchmark::CpuPhase::MipMaintenance);
     let mode = current_compaction_mode();
     if mode == CompactionMode::Off {
         if try_trim(&MIPS, &LAST_TRIM, frame) {
@@ -219,8 +220,17 @@ fn users_all_shown(store: &Store, g: &Group) -> bool {
     }
 }
 
+fn sparse_ranks(sparse: &[u64]) -> HashMap<u64, usize> {
+    let mut ranks = HashMap::with_capacity(sparse.len());
+    for (rank, &heap) in sparse.iter().enumerate() {
+        ranks.entry(heap).or_insert(rank);
+    }
+    ranks
+}
+
 fn candidates(lock: &RwLock<Option<Mips>>, sparse: &[u64], caller: Caller) -> Option<Vec<Group>> {
-    let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
+    let ranks = sparse_ranks(sparse);
+    let rank = |heap: u64| ranks.get(&heap).copied();
     let mut guard = caller.acquire_read(lock)?;
     let has_sparse_kept = guard.as_ref().is_some_and(|m| {
         !m.store.kept.is_empty()

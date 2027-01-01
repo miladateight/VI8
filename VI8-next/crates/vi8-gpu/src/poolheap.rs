@@ -141,6 +141,7 @@ struct Layout {
     /// Placement alone cannot distinguish layouts replaced after a cut.
     placement: u64,
     heaps: Vec<ID3D12Heap>,
+    bytes: u64,
     places: HashMap<usize, Place>,
     /// Object-view keys (index AND generation), never host pointers or COM
     /// references. The layout and its heaps can still drop immediately.
@@ -235,7 +236,7 @@ impl State {
         self.refused.retain(|r| r.2 == placement && ranges.contains(&(r.0, r.1)));
         for i in (0..self.layouts.len()).rev() {
             let layout = &self.layouts[i];
-            if layout.placement == placement && ranges.contains(&layout.range) {
+            if layout_live(layout.placement, layout.range, placement, ranges) {
                 continue;
             }
             let mut layout = self.layouts.swap_remove(i);
@@ -250,6 +251,9 @@ impl State {
             self.reset.enqueue(layout.released.drain(), frame);
             retired.push(layout);
         }
+        self.members.retain(|address, member| {
+            member_live(member.placement, (*address, member.end), placement, ranges)
+        });
     }
 }
 
@@ -434,7 +438,7 @@ pub(crate) fn trim_layouts() {
     let mut retired = Vec::new();
     let mut g = state();
     let Some(s) = g.as_mut() else { return };
-    if s.layouts.is_empty() && s.refused.is_empty() {
+    if s.layouts.is_empty() && s.refused.is_empty() && s.members.is_empty() {
         return;
     }
     let (placement, ranges) = crate::regions::pool_snapshot();
@@ -473,7 +477,7 @@ static LAST: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
 pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESOURCE_DESC, casts: Box<[u32]>) {
     let Some((placement, range)) = crate::regions::pool_at(address) else { return };
     let mut g = state();
-    if end > range.1 || crate::regions::pool_at(address) != Some((placement, range)) {
+    if end <= address || end > range.1 || crate::regions::pool_at(address) != Some((placement, range)) {
         return;
     }
     let member = Member { object, placement, layout: None, end, desc, casts };
@@ -490,22 +494,34 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESO
 /// `View::Placed`, have no object to end with and are not cleared here.)
 pub(crate) fn gone(object: usize, address: Option<usize>, target: Option<u64>) {
     let id = address.and_then(|at| state().as_mut().and_then(|s| s.remove_member(object, at)));
-    if (id.is_none() && (target.is_none() || !reset_targets())) || !let_go() {
+    if id.is_none() && (target.is_none() || !reset_targets() || !let_go()) {
         return;
     }
-    // Never take the view table lock under STATE.
-    let keys = crate::descriptor::pool_view_keys(object);
-    if keys.is_empty() {
-        return;
+    // Never hold STATE while querying the descriptor table or dropping a retired layout.
+    let keys = if let_go() { crate::descriptor::pool_view_keys(object) } else { Vec::new() };
+    let mut retired = None;
+    {
+        let mut g = state();
+        let s = g.get_or_insert_with(State::default);
+        let frame = crate::frame::current();
+        match id {
+            Some(id) => {
+                s.release_views(id, keys, frame);
+                if let Some(at) = s.layouts.iter().position(|layout| {
+                    layout.id == id && s.members.range(layout.range.0..layout.range.1)
+                        .all(|(_, member)| member.placement != layout.placement)
+                }) {
+                    let mut layout = s.layouts.swap_remove(at);
+                    s.reset.enqueue(layout.released.drain(), frame);
+                    retired = Some(layout);
+                }
+            }
+            None if !keys.is_empty() => s.reset.enqueue_loose(keys, target.unwrap_or(0), frame),
+            None => {}
+        }
+        RESET_AFTER.store(s.reset.after, Release);
     }
-    let mut g = state();
-    let frame = crate::frame::current();
-    let s = g.get_or_insert_with(State::default);
-    match id {
-        Some(id) => s.release_views(id, keys, frame),
-        None => s.reset.enqueue_loose(keys, target.unwrap_or(0), frame),
-    }
-    RESET_AFTER.store(s.reset.after, Release);
+    drop(retired);
 }
 
 /// Where the host copy of the texture at `address`, of host description
@@ -570,6 +586,8 @@ pub(crate) fn revisit_expired(keys: HashSet<u64>) {
     }
 }
 
+pub(crate) fn holds_alias_heap(resource: &ID3D12Resource) -> bool { held_heap(resource).is_some() }
+
 /// `resource`, placed in `heap`, holds it until the host destroys it.
 /// `false` where it cannot be made to (said once): the caller lets the
 /// resource go and makes the copy on its own.
@@ -607,6 +625,42 @@ pub(crate) fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
 fn same(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> bool {
     (a.Dimension, a.Width, a.Height, a.DepthOrArraySize, a.MipLevels, a.Format, a.SampleDesc.Count, a.SampleDesc.Quality, a.Flags)
         == (b.Dimension, b.Width, b.Height, b.DepthOrArraySize, b.MipLevels, b.Format, b.SampleDesc.Count, b.SampleDesc.Quality, b.Flags)
+}
+
+fn member_live(placement: u64, range: (usize, usize), current: u64, live: &[(usize, usize)]) -> bool {
+    placement == current && range.0 < range.1 && live.iter().any(|&(base, end)| base <= range.0 && range.1 <= end)
+}
+
+#[test]
+fn obsolete_members_cannot_enter_a_reused_alias_pool() {
+    let live = [(0x1000, 0x3000)];
+    assert!(member_live(2, (0x1000, 0x2000), 2, &live));
+    assert!(!member_live(1, (0x1000, 0x2000), 2, &live));
+    assert!(!member_live(2, (0x2000, 0x4000), 2, &live));
+    assert!(!member_live(2, (0x3000, 0x3000), 2, &live));
+}
+
+fn layout_live(placement: u64, range: (usize, usize), current: u64, live: &[(usize, usize)]) -> bool {
+    placement == current && live.contains(&range)
+}
+
+#[test]
+fn obsolete_alias_layouts_are_not_kept_by_an_address_reused_at_reset() {
+    assert!(layout_live(2, (10, 20), 2, &[(10, 20)]));
+    assert!(!layout_live(1, (10, 20), 2, &[(10, 20)]));
+    assert!(!layout_live(2, (10, 20), 2, &[(30, 40)]));
+    assert!(!layout_live(2, (10, 20), 2, &[]));
+}
+
+pub(crate) fn prune_layouts() {
+    trim_layouts();
+}
+
+pub(crate) fn live_counts() -> (u64, u64, u64) {
+    let g = state();
+    g.as_ref().map_or((0, 0, 0), |s| (
+        s.layouts.len() as u64, s.members.len() as u64, s.layouts.iter().map(|l| l.bytes).sum(),
+    ))
 }
 
 fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
@@ -1067,7 +1121,7 @@ fn try_layout(
     // Tiles (module comment, "Tiled"): one heap of any resource, every tile
     // of a reserved texture mapped (3D textures need the third tier).
     let tier = options.TiledResourcesTier.0;
-    let tiled = alias_tiled(crate::vendor::policy().tiled_alias_allowed, one_heap, tier);
+    let tiled = !crate::barriers::legacy::enabled() && alias_tiled(crate::vendor::policy().tiled_alias_allowed, one_heap, tier);
     let mut ones: Vec<One> = Vec::new();
     let mut by_page: HashMap<[usize; 2], Vec<usize>> = HashMap::new();
     // Each member's pages, in address order, each once.
@@ -1154,14 +1208,14 @@ fn try_layout(
             if !shares[i][j] {
                 continue;
             }
-            let (a, b) = (&ones[i], &ones[j]);
-            let conflict = if tiled {
+            let a = &ones[i];
+            let b = &ones[j];
+            let incompatible = if tiled {
                 incompatible_tiled_2d_pair((&a.desc, a.bytes), (&b.desc, b.bytes), || common_bytes(a, b))
             } else {
-                is_shoreline_float_pair(&a.desc, &b.desc)
-                    && incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common_bytes(a, b))
+                is_shoreline_float_pair(&a.desc, &b.desc) && incompatible_float_alias((&a.desc, a.bytes), (&b.desc, b.bytes), common_bytes(a, b))
             };
-            if !conflict {
+            if !incompatible {
                 continue;
             }
             if tiled {
@@ -1264,6 +1318,18 @@ fn try_layout(
                 ends.insert(spot, end);
             }
         }
+        let packed: Vec<Packed> = ones
+            .iter()
+            .map(|o| Packed { size: o.size, alignment: o.alignment, heap: o.heap, address: o.address })
+            .collect();
+        let candidate_bytes = bounded_candidate_bytes(&packed, heaps_n, |i, j| if shares[i][j] { allow(i, j) } else { 0 });
+        let current_bytes = placed_heap_bytes(&packed, &placed);
+        tracing::info!(
+            current_mb = current_bytes >> 20,
+            candidate_mb = candidate_bytes >> 20,
+            potential_mb = current_bytes.saturating_sub(candidate_bytes) >> 20,
+            "alias pool: bounded placement packing estimate (diagnostic only)"
+        );
         // Opt in until the hardware and visual gates pass. Set LARP_UHD_PACK=0
         // to restrict the search to small pools, LARP_POOL_PACK=0 to roll back.
         static PACK: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
@@ -1344,15 +1410,15 @@ fn try_layout(
             return Err(Why::NoHeap);
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+        // Active heaps carry frame targets and are the first things WDDM
+        // otherwise evicts on a small card (larpcity #3789 / #4650).
+        // Keep the existing Legacy HIGH priority call and tier accounting.
+        // A second upstream HIGH call is redundant; retirement separately
+        // demotes the heap after STATE has been released (Layout::drop).
+        if crate::residency::alias_pool() {
+            crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
+        }
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
-        // larpcity #3789 / #4650: the pool's members are the title's render targets and
-        // depth buffers. Left at WDDM's default priority on cards under 10 GiB, this heap
-        // (about 0.5 GiB) is the first thing the system moves to PC memory when a new heap
-        // needs room, and the wait for the card then stays at ~100 ms a frame (#4650:
-        // 25.9 -> 7.7 fps without it, 26.5 -> 18-20 fps with it). Keep it at HIGH, as
-        // LarpCity does since v1.3.1-rc.2 (`LARP_RESIDENCY_ALIAS_POOL`, default on, `0`
-        // turns it off).
-        crate::residency::heap_priority(&host.device, &heap, true);
         held += desc.SizeInBytes;
         heaps.push(heap);
     }
@@ -1370,7 +1436,7 @@ fn try_layout(
         range.0,
         range.1 - range.0,
         ones.len(),
-        members.range(range.0..range.1).count(),
+        members.range(range.0..range.1).filter(|(_, m)| m.placement == placement && m.end <= range.1).count(),
         own >> 20,
         held >> 20,
         heaps.len(),
@@ -1385,7 +1451,7 @@ fn try_layout(
         .collect();
     static NEXT_ID: AtomicU64 = AtomicU64::new(1);
     let id = NEXT_ID.fetch_update(Relaxed, Relaxed, |n| n.checked_add(1)).expect("layout IDs exhausted");
-    Ok(Layout { id, range, placement, heaps, places, released: HashSet::new() })
+    Ok(Layout { id, range, placement, heaps, bytes: held, places, released: HashSet::new() })
 }
 
 /// The layout of a heap of tiles for members of `sizes` (bytes, alignment),
@@ -1477,6 +1543,53 @@ struct Packed {
     alignment: u64,
     heap: usize,
     address: usize,
+}
+
+fn first_bounded_offset(size: u64, alignment: u64, constraints: &[(u64, u64, u64)]) -> u64 {
+    let mut forbidden = Vec::with_capacity(constraints.len());
+    for &(from, to, limit) in constraints {
+        if limit >= size.min(to - from) {
+            continue;
+        }
+        let lo = from.saturating_add(limit).saturating_add(1).saturating_sub(size);
+        let hi = to - limit;
+        if lo < hi {
+            forbidden.push((lo, hi));
+        }
+    }
+    forbidden.sort_unstable_by_key(|&(lo, _)| lo);
+    let mut at = 0;
+    for (lo, hi) in forbidden {
+        if at < lo {
+            break;
+        }
+        if at < hi {
+            at = hi.next_multiple_of(alignment);
+        }
+    }
+    at
+}
+
+fn placed_heap_bytes(ones: &[Packed], placed: &[Vec<(u64, u64, usize)>]) -> u64 {
+    placed.iter().map(|there| {
+        let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
+        let alignment = there.iter().map(|p| ones[p.2].alignment).max().unwrap_or(PAGE as u64);
+        top.next_multiple_of(alignment)
+    }).sum()
+}
+
+fn bounded_candidate_bytes(ones: &[Packed], heaps_n: usize, allow: impl Fn(usize, usize) -> u64) -> u64 {
+    let mut order: Vec<usize> = (0..ones.len()).filter(|&i| ones[i].size > 0).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(ones[i].size), ones[i].address));
+    let mut placed: Vec<Vec<(u64, u64, usize)>> = vec![Vec::new(); heaps_n];
+    for i in order {
+        let one = &ones[i];
+        let there = &mut placed[one.heap];
+        let constraints: Vec<_> = there.iter().map(|&(from, to, j)| (from, to, allow(i, j))).collect();
+        let at = first_bounded_offset(one.size, one.alignment, &constraints);
+        there.push((at, at + one.size, i));
+    }
+    placed_heap_bytes(ones, &placed)
 }
 
 /// The offsets of `ones` in `heaps_n` heaps, and each heap's members (from,
@@ -1774,10 +1887,12 @@ fn is_shoreline_float_pair(a: &D3D12_RESOURCE_DESC, b: &D3D12_RESOURCE_DESC) -> 
         (DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT) => (b, a),
         _ => return false,
     };
+    let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    let target_access = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | uav;
     storage.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
         && target.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D
-        && storage.Flags == D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
-        && target.Flags == (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        && (storage.Flags & uav) == uav
+        && (target.Flags & target_access) == target_access
 }
 
 /// The shoreline pass writes an RGBA32F UAV (691c456b95e4519f) and later
@@ -1795,9 +1910,6 @@ fn incompatible_float_alias(
     is_shoreline_float_pair(a, b)
 }
 
-/// Cross-format HDR writes through partially shared tiles can leave bright
-/// fringes on foliage and water (#729, adwen-007). Check the descriptors
-/// before walking the page spans. Only equal-sized allocations can fully overlap.
 fn incompatible_tiled_2d_pair(
     (a, bytes_a): (&D3D12_RESOURCE_DESC, u64),
     (b, bytes_b): (&D3D12_RESOURCE_DESC, u64),
@@ -2086,7 +2198,7 @@ mod reset_tests {
     fn layout(id: u64, placement: u64) -> Layout {
         let place = Place { heap: 0, offset: 0, desc: buffer_desc(PAGE as u64), tiles: None };
         Layout {
-            id, placement, range: (0, PAGE), heaps: Vec::new(),
+            id, placement, range: (0, PAGE), heaps: Vec::new(), bytes: 0,
             places: HashMap::from([(0, place)]), released: HashSet::new(),
         }
     }
@@ -2325,6 +2437,48 @@ mod overlap_tests {
     use super::{allowed_overlap, incompatible_float_alias, incompatible_tiled_2d_pair, isolate_tiled_conflicts, tile_layout, PAGE};
 
     #[test]
+    fn diagnostic_candidate_finds_aligned_partial_overlap_without_exceeding_the_limit() {
+        use super::{first_bounded_offset, bounded_candidate_bytes, Packed};
+        let k = PAGE as u64;
+        assert_eq!(first_bounded_offset(8 * k, k, &[(0, 8 * k, 4 * k)]), 4 * k);
+        assert_eq!(first_bounded_offset(8 * k, k, &[(0, 8 * k, 0)]), 8 * k);
+        assert_eq!(first_bounded_offset(8 * k, 4 * k, &[(0, 8 * k, 3 * k)]), 8 * k);
+        let ones = [
+            Packed { size: 8 * k, alignment: k, heap: 0, address: 0 },
+            Packed { size: 8 * k, alignment: k, heap: 0, address: 1 },
+        ];
+        assert_eq!(bounded_candidate_bytes(&ones, 1, |_, _| 4 * k), 12 * k);
+        assert_eq!(bounded_candidate_bytes(&ones, 1, |_, _| 0), 16 * k);
+    }
+
+    #[test]
+    fn diagnostic_candidate_matches_brute_force_for_two_existing_intervals() {
+        use super::first_bounded_offset;
+        for size in 1u64..=5 {
+            for alignment in [1, 2, 4] {
+                for from_a in 0..5 {
+                    for from_b in 0..5 {
+                        for size_a in 1..=5 {
+                            for size_b in 1..=5 {
+                                for limit_a in 0..=size.min(size_a) {
+                                    for limit_b in 0..=size.min(size_b) {
+                                        let constraints = [(from_a, from_a + size_a, limit_a), (from_b, from_b + size_b, limit_b)];
+                                        let expected = (0u64..=16).step_by(alignment as usize).find(|&at| {
+                                            constraints.iter().all(|&(from, to, limit)| (at + size).min(to).saturating_sub(at.max(from)) <= limit)
+                                        }).unwrap();
+                                        assert_eq!(first_bounded_offset(size, alignment, &constraints), expected);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    #[test]
     fn shoreline_float_views_cannot_share_a_partial_allocation() {
         use windows::Win32::Graphics::Direct3D12::*;
         use windows::Win32::Graphics::Dxgi::Common::*;
@@ -2350,6 +2504,37 @@ mod overlap_tests {
         assert!(!incompatible_float_alias((&storage, full), (&mask, part), part));
         let sampled = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_NONE, ..target };
         assert!(!incompatible_float_alias((&storage, full), (&sampled, part), part));
+    }
+
+    #[test]
+    fn shoreline_alias_guard_accepts_additional_resource_flags() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        let storage = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: DXGI_FORMAT_R32G32B32A32_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
+            ..Default::default()
+        };
+        let target = D3D12_RESOURCE_DESC {
+            Format: DXGI_FORMAT_R11G11B10_FLOAT,
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
+                | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
+            ..storage
+        };
+        let full = 4 << 20;
+        let part = 1 << 20;
+        assert!(incompatible_float_alias((&storage, full), (&target, part), part));
+        assert!(incompatible_float_alias((&target, part), (&storage, full), part));
+        assert!(!incompatible_float_alias((&storage, full), (&target, full), full));
+        for missing in [D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS] {
+            let other = D3D12_RESOURCE_DESC { Flags: missing | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS, ..target };
+            assert!(!incompatible_float_alias((&storage, full), (&other, part), part));
+        }
+        let not_uav = D3D12_RESOURCE_DESC { Flags: D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS, ..storage };
+        assert!(!incompatible_float_alias((&not_uav, full), (&target, part), part));
+        let volume = D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D, ..storage };
+        assert!(!incompatible_float_alias((&volume, full), (&target, part), part));
     }
 
     #[test]

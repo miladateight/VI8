@@ -78,6 +78,7 @@ struct Memory {
     free: Vec<u32>,
     /// Numbers handed out so far: each hand-out's id (`Numbered::id`).
     handed: u64,
+    refresh_epoch: u64,
     /// Per host view heap (by address): the first slot of its run, the
     /// hand-out whose view each slot shows (0: the null view), and
     /// `handed` when the run was last brought up to date.
@@ -157,6 +158,10 @@ pub(crate) struct Ready {
     pub(crate) base: u32,
 }
 
+fn directory_offset(offset: u64) -> Option<u32> {
+    u32::try_from(offset).ok()
+}
+
 impl Memory {
     fn new() -> Option<Memory> {
         let host = host()?;
@@ -211,6 +216,7 @@ impl Memory {
             by_shadow: HashMap::new(),
             free: Vec::new(),
             handed: 0,
+            refresh_epoch: 0,
             heaps: HashMap::new(),
             frame: u64::MAX,
             now: crate::frame::current(),
@@ -229,9 +235,6 @@ impl Memory {
         }
         let n = self.entry(page).0;
         if n != 0 {
-            if let Some(Some(c)) = self.copies.get(n as usize - 1) {
-                c_used(c, self.now);
-            }
             return Ok(());
         }
         let start = page * PAGE;
@@ -248,10 +251,7 @@ impl Memory {
         // The copy a root view at that address would get; a buffer that
         // ends inside the page is passed over for what holds all of it.
         let whole = |s: &Arc<Shadow>| s.offset_in(start).is_some_and(|_| s.left(start) >= PAGE);
-        let Some(shadow) = crate::shadow::find(start, 1)
-            .filter(whole)
-            .or_else(|| crate::shadow::find(start, PAGE).filter(whole))
-        else {
+        let Some(shadow) = crate::shadow::find(start, PAGE).filter(whole) else {
             return Err("no copy holds the page");
         };
         // SAFETY: a live buffer.
@@ -318,7 +318,9 @@ impl Memory {
             }
         }
         if let Some(Some(c)) = self.copies.get(n) {
-            c_used(c, self.now);
+            if mark_named(&c.used, self.now) {
+                self.refresh_epoch += 1;
+            }
         }
         Ok(())
     }
@@ -378,7 +380,7 @@ impl Memory {
             .iter()
             .enumerate()
             .filter_map(|(n, c)| c.as_ref().map(|c| (n, c)))
-            .filter(|(_, c)| c.used.get() + IDLE_FRAMES <= self.now)
+            .filter(|(_, c)| idle(c.used.get(), self.now))
             .min_by_key(|(_, c)| c.used.get())
             .map(|(n, _)| n)?;
         self.give_back(n);
@@ -444,9 +446,25 @@ impl Memory {
     }
 }
 
-/// Notes copy `c` named in frame `now`.
-fn c_used(c: &Numbered, now: u64) {
-    c.used.set(c.used.get().max(now));
+fn mark_named(used: &std::cell::Cell<u64>, now: u64) -> bool {
+    let before = used.get();
+    used.set(before.max(now));
+    idle(before, now)
+}
+
+fn idle(used: u64, now: u64) -> bool {
+    now.saturating_sub(used) >= IDLE_FRAMES
+}
+
+fn refresh_idle() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_MEMORY_REFRESH_IDLE").is_some_and(|v| v == "1");
+        if on {
+            tracing::warn!("title memory by address: experimental refresh of idle copies active");
+        }
+        on
+    })
 }
 
 fn memory() -> std::sync::MutexGuard<'static, Option<Memory>> {
@@ -641,7 +659,7 @@ pub(crate) fn ready(
     // it has not brought up to date, or not declared written, would be read
     // as it stands and its stores never looked for. Keyed by hand-out (a
     // number given back and handed out again is another copy), and looked
-    // over only when numbers were handed out since the list last looked.
+    // over when a new number is handed out or an idle copy is named again.
     // Keys: bits 63 and 62 set, then the kind in bits 61..59, apart from
     // textures' and the others'.
     //
@@ -657,8 +675,9 @@ pub(crate) fn ready(
     let key = |kind: usize, value: u64| 3 << 62 | kind << 59 | (value as usize & ((1 << 59) - 1));
     let looks = [(0, 2, true), (1, 3, writes)];
     let now = m.now;
+    let refresh_all = refresh_idle();
     for (epoch, each, wanted) in looks {
-        if !wanted || !list.first_use(key(epoch, m.handed)) {
+        if !wanted || !list.first_use(key(epoch, m.refresh_epoch)) {
             continue;
         }
         let count = |w: usize, bytes: u64| {
@@ -669,14 +688,14 @@ pub(crate) fn ready(
             WHOLE[W_LISTS].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         for c in m.copies.iter().flatten() {
-            if !list.first_use(key(each, c.id)) {
-                continue;
-            }
             let (start, len) = c.span();
-            if c.used.get() + IDLE_FRAMES <= now {
+            if !refresh_all && idle(c.used.get(), now) {
                 if each == 2 {
                     count(W_IDLE, len);
                 }
+                continue;
+            }
+            if !list.first_use(key(each, c.id)) {
                 continue;
             }
             if each == 2 {

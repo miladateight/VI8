@@ -4,8 +4,8 @@
 //! NVIDIA's Windows driver keeps settings per application in profiles (its
 //! driver settings database, by the program's file name) and applies a
 //! process's profile to it. Setting [`SETTING`] is not in NVAPI's header;
-//! with bit [`BIT`] the driver's heap for shaders is larger, and without it
-//! the title under the layer is reported to crash on that driver. Until now
+//! its DWORD is treated as a requested virtual address space size in bytes.
+//! The effective driver allocation is not verified by a profile readback. Until now
 //! each user set it by hand with NVIDIA Profile Inspector (a profile, the
 //! setting, the program added to it). Those steps are made here through
 //! NVAPI's driver settings calls, before the host device is made:
@@ -15,9 +15,10 @@
 //!   and used. With none, the program's file name is put into a profile of
 //!   our own ([`PROFILE`]), made if it is not there, so a renamed program
 //!   gets its own entry in the same profile.
-//! - The bit is added to the value the profile has, and the database is
-//!   saved only when the profile or the value changed: every start after
-//!   the first reads and writes nothing more.
+//! - The default request is 1024 MiB. Missing and older 512 MiB
+//!   values are upgraded; other nonzero values are retained unless an
+//!   explicit 1024/2048 MiB override is supplied. The database is saved
+//!   only if the profile or the requested value changes.
 //! - The change is the user's driver configuration: it stays when the
 //!   program is gone, and is undone by deleting the profile (Profile
 //!   Inspector, or the driver's own settings program).
@@ -32,7 +33,7 @@
 //!
 //! Not known: whether a write takes effect in the process that made it
 //! (the driver may have read the profile already), so the line of a write
-//! says that the next start has it for certain. Nothing is done under Wine,
+//! reports the persisted request, not the effective driver allocation. Nothing is done under Wine,
 //! whose driver has no such database, nor where the driver is not NVIDIA's.
 
 use std::ffi::c_void;
@@ -50,9 +51,55 @@ const FIND_APPLICATION_BY_NAME: u32 = 0xEEE5_66B2;
 const SET_SETTING: u32 = 0x577D_D202;
 const GET_SETTING: u32 = 0x73BF_8338;
 
-/// The setting and the bit of its value that is set.
 const SETTING: u32 = 0x001A_BC0F;
-const BIT: u32 = 0x4000_0000;
+const HEAP_1_GIB: u32 = 0x4000_0000;
+const HEAP_2_GIB: u32 = 0x8000_0000;
+
+fn parse_heap_mib(value: &str) -> Result<u32, String> {
+    match value {
+        "1024" => Ok(HEAP_1_GIB),
+        "2048" => Ok(HEAP_2_GIB),
+        _ => Err(format!("unsupported NVIDIA shader heap request {value:?}; use 1024 or 2048 MiB")),
+    }
+}
+
+fn heap_request(before: u32, requested: Option<u32>) -> u32 {
+    requested.unwrap_or(match before {
+        0 | 0x2000_0000 => HEAP_1_GIB,
+        current => current,
+    })
+}
+
+fn profile_readback_ok(expected: u32, observed: u32) -> bool {
+    observed == expected
+}
+
+#[test]
+fn nomesh_profile_migrates_legacy_values_without_bitwise_or() {
+    for old in [0, 0x2000_0000] {
+        assert_eq!(heap_request(old, None), HEAP_1_GIB);
+    }
+    for existing in [HEAP_1_GIB, 0x6000_0000, HEAP_2_GIB, 0xc000_0000, 0x1234_0000] {
+        assert_eq!(heap_request(existing, None), existing);
+    }
+    assert_eq!(heap_request(HEAP_2_GIB, Some(HEAP_1_GIB)), HEAP_1_GIB);
+    assert_eq!(heap_request(HEAP_1_GIB, Some(HEAP_2_GIB)), HEAP_2_GIB);
+    assert_eq!(parse_heap_mib("1024"), Ok(HEAP_1_GIB));
+    assert_eq!(parse_heap_mib("2048"), Ok(HEAP_2_GIB));
+    for invalid in ["", "0", "1536", "4096", "2GB"] {
+        assert!(parse_heap_mib(invalid).is_err());
+    }
+}
+
+#[test]
+fn nomesh_profile_readback_requires_exact_value() {
+    assert!(profile_readback_ok(HEAP_2_GIB, HEAP_2_GIB));
+    assert!(profile_readback_ok(HEAP_1_GIB, HEAP_1_GIB));
+    assert!(!profile_readback_ok(HEAP_2_GIB, HEAP_1_GIB));
+    assert!(!profile_readback_ok(HEAP_2_GIB, 0xc000_0000));
+    assert!(!profile_readback_ok(HEAP_1_GIB, 0xc000_0000));
+    assert!(!profile_readback_ok(HEAP_2_GIB, 0));
+}
 
 /// The profile a program with none is put into.
 const PROFILE: &str = "larp";
@@ -249,9 +296,8 @@ fn ok(status: i32, call: &str) -> Result<(), Refused> {
     if status == 0 { Ok(()) } else { Err(Refused { why: format!("{call}: status {status}"), status }) }
 }
 
-/// Has the bit in the setting of this program's profile (the module's
-/// comment), through `api`.
-fn write(api: &Api) -> Result<Done, Refused> {
+/// Applies the requested setting through `api`.
+fn write(api: &Api, requested: Option<u32>) -> Result<Done, Refused> {
     let path = std::env::current_exe().map_err(|e| format!("the program's path: {e}"))?;
     let file = path.file_name().and_then(|n| n.to_str()).ok_or("the program's file name is not text")?;
     let mut full = path.to_str().and_then(text).ok_or("the program's path does not fit an NVAPI string")?;
@@ -309,7 +355,7 @@ fn write(api: &Api) -> Result<Done, Refused> {
         SETTING_NOT_FOUND => 0,
         _ => return Err(Refused { why: format!("NvAPI_DRS_GetSetting: status {status}"), status }),
     };
-    let now = before | BIT;
+    let now = heap_request(before, requested);
     if now != before {
         let mut setting = zeroed::<Setting>();
         setting.version = crate::reflex::version::<Setting>();
@@ -322,6 +368,27 @@ fn write(api: &Api) -> Result<Done, Refused> {
         // SAFETY: the session.
         ok(unsafe { (api.save_settings)(session.handle) }, "NvAPI_DRS_SaveSettings")?;
     }
+    let now = if added || now != before {
+        drop(session);
+        let mut handle: Handle = std::ptr::null_mut();
+        ok(unsafe { (api.create_session)(&mut handle) }, "NvAPI_DRS_CreateSession (readback)")?;
+        let session = Session { api, handle };
+        ok(unsafe { (api.load_settings)(session.handle) }, "NvAPI_DRS_LoadSettings (readback)")?;
+        let mut profile: Handle = std::ptr::null_mut();
+        let mut application = zeroed::<Application>();
+        application.version = crate::reflex::version::<Application>();
+        ok(unsafe { (api.find_application_by_name)(session.handle, full.as_mut_ptr(), &mut profile, &mut *application) },
+            "NvAPI_DRS_FindApplicationByName (readback)")?;
+        let mut observed = zeroed::<Setting>();
+        observed.version = crate::reflex::version::<Setting>();
+        ok(unsafe { (api.get_setting)(session.handle, profile, SETTING, &mut *observed) }, "NvAPI_DRS_GetSetting (readback)")?;
+        if observed.kind != 0 || !profile_readback_ok(now, observed.current.dword) {
+            return Err(format!("NVIDIA profile readback mismatch: requested {now:#010x}, observed {:#010x} (type {})", observed.current.dword, observed.kind).into());
+        }
+        observed.current.dword
+    } else {
+        now
+    };
     Ok(Done { added, before, now })
 }
 
@@ -329,18 +396,20 @@ fn write(api: &Api) -> Result<Done, Refused> {
 pub enum Outcome {
     /// No NVAPI driver settings here (Wine, another card's driver): why.
     NotHere(String),
-    /// The bit was in the profile already: the setting's value.
+    /// The requested profile value was already present.
     Set(u32),
-    /// The bit was written.
+    /// The requested profile value was written.
     Written(Done),
     /// A step failed: why, and whether it was refused for want of
     /// administrator rights.
     Refused { why: String, needs_administrator: bool },
 }
 
-/// Has the bit in this program's profile (the module's comment), saying
-/// what was found or done.
 pub fn ensure() -> Outcome {
+    ensure_with_request(None)
+}
+
+fn ensure_with_request(explicit_mib: Option<&str>) -> Outcome {
     // GPU unit tests can create a real host. Keep the test executable out
     // of the driver's settings database (hodenbaer #1496, 15fe5a33).
     if cfg!(test) {
@@ -353,7 +422,20 @@ pub fn ensure() -> Outcome {
         Ok(api) => api,
         Err(why) => return Outcome::NotHere(why),
     };
-    match write(&api) {
+    let env = std::env::var("LARP_NV_SHADER_HEAP_MIB");
+    let requested = match explicit_mib {
+        Some(value) => parse_heap_mib(value).map(Some),
+        None => match env {
+            Ok(value) => parse_heap_mib(&value).map(Some),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        },
+    };
+    let requested = match requested {
+        Ok(value) => value,
+        Err(why) => return Outcome::Refused { why, needs_administrator: false },
+    };
+    match write(&api, requested) {
         Ok(Done { added: false, before, now }) if before == now => Outcome::Set(now),
         Ok(done) => Outcome::Written(done),
         Err(Refused { why, status }) => Outcome::Refused { why, needs_administrator: status == INVALID_USER_PRIVILEGE },
@@ -381,11 +463,10 @@ pub(crate) fn apply() {
             now = format_args!("{now:#010x}"),
             program_added_to_profile = added.then_some(PROFILE),
             "NVIDIA driver profile: the shader heap setting was written for this program; the driver may have read \
-             the profile before this, the next start has it for certain"
+             the profile before this; effective heap size not verified"
         ),
         Outcome::Refused { why, needs_administrator: true } => tracing::warn!(
             %setting,
-            bit = format_args!("{BIT:#010x}"),
             why,
             "NVIDIA driver profile: the shader heap setting is not set, and writing it needs administrator rights: \
              run `vi8-runtime.exe nvprofile` as administrator once, or set \
@@ -393,7 +474,6 @@ pub(crate) fn apply() {
         ),
         Outcome::Refused { why, needs_administrator: false } => tracing::warn!(
             %setting,
-            bit = format_args!("{BIT:#010x}"),
             why,
             "NVIDIA driver profile: the shader heap setting could not be written; set it by hand in this program's \
              profile (NVIDIA Profile Inspector)"
@@ -405,9 +485,9 @@ pub(crate) fn apply() {
 /// exit code: 0 the setting is set (now or before), 1 a step failed, 2 the
 /// write needs administrator rights, 3 nothing to do here (no NVIDIA
 /// driver settings).
-pub fn command() -> i32 {
+pub fn command(explicit_mib: Option<&str>) -> i32 {
     let path = std::env::current_exe().map_or_else(|_| "this program".to_owned(), |p| p.display().to_string());
-    match ensure() {
+    match ensure_with_request(explicit_mib) {
         Outcome::NotHere(why) => {
             println!("NVIDIA driver profile: nothing to set here ({why})");
             3

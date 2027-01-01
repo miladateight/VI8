@@ -187,6 +187,10 @@ pub(crate) struct Kept {
     size: u64,
     /// The host texture's subresource 0 in the buffer, at offset 0.
     footprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT,
+    /// Exact immutable native geometry that this pitched allocation proved.
+    /// Do not query the driver again on every submission.
+    native_geometry:crate::resource::NativeCopyGeometry,
+    native_shape:[u32;3],
     /// The frames the copies in the air were sent in, oldest first.
     in_air: Mutex<VecDeque<u64>>,
     /// The frame the last copy that has run was sent in, plus one (0:
@@ -324,6 +328,10 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
     let host = crate::host::host().ok_or("no host")?;
     // SAFETY: a live texture.
     let d = unsafe { copy.texture.GetDesc() };
+    if d.SampleDesc.Count!=1 || d.Flags.contains(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL) ||
+        d.Dimension==D3D12_RESOURCE_DIMENSION_BUFFER {
+        return Err("the actual native readback texture is depth, multisampled or a buffer");
+    }
     let parts = u32::from(d.MipLevels).max(1)
         * if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(d.DepthOrArraySize).max(1) };
     if parts > 1 {
@@ -357,9 +365,8 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
     }
     // Every row whole, the last's padding included: a reader may read the
     // last row at the row pitch.
-    let total = total.max(
-        u64::from(footprint.Footprint.RowPitch) * u64::from(rows) * u64::from(footprint.Footprint.Depth.max(1)),
-    );
+    let total=total.max(item_footprint_span(footprint.Offset,footprint.Footprint.RowPitch,rows,footprint.Footprint.Depth)
+        .ok_or("persistent readback footprint span overflow or misalignment")?);
     // The readers find texels in the console's plain layout, rows at its
     // pitch of level 0: the buffer's rows must be at the same.
     let console = crate::resource::texture_layout(&desc).and_then(|texture| {
@@ -386,6 +393,8 @@ fn make_kept(resource: usize, case: Case) -> Result<usize, &'static str> {
         data: block.data,
         size: block.size,
         footprint,
+        native_geometry:copy.copy_geometry(),
+        native_shape:copy.shape(),
         in_air: Mutex::default(),
         ran_sent: AtomicU64::new(0),
         #[cfg(feature = "diagnostics")]
@@ -452,6 +461,22 @@ fn copies_written<T>(writes: &[usize], buffered: &HashMap<usize, T>, owed: bool)
     owed || (!buffered.is_empty() && writes.iter().any(|resource| buffered.contains_key(resource)))
 }
 
+fn persistent_readback_matches(expected:crate::resource::NativeCopyGeometry,shape:[u32;3],
+    actual:crate::resource::NativeCopyGeometry,actual_shape:[u32;3])->bool {
+    expected==actual && shape==actual_shape
+}
+
+#[test]
+fn compat_persistent_readback_rejects_changed_native_geometry() {
+    use crate::resource::NativeCopyGeometry as G;
+    let g=G{width:32,height:16,depth_or_array:1,dimension:3,format:28,samples:1,sample_quality:0};
+    assert!(persistent_readback_matches(g,[2,1,1],g,[2,1,1]));
+    assert!(!persistent_readback_matches(g,[2,1,1],G{width:64,..g},[2,1,1]));
+    assert!(!persistent_readback_matches(g,[2,1,1],G{format:29,..g},[2,1,1]));
+    assert!(!persistent_readback_matches(g,[2,1,1],G{samples:4,..g},[2,1,1]));
+    assert!(!persistent_readback_matches(g,[2,1,1],g,[1,1,1]));
+}
+
 /// The buffers to copy behind a submission of `runs`: of each texture the
 /// runs' lists moved into a write state, and each asked for since the last
 /// submission with a host copy already made.
@@ -467,7 +492,11 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
                 if let Some(k) = kepts.by_resource.get(&resource)
                     && !work.iter().any(|(w, _)| Arc::ptr_eq(w, k))
                 {
-                    work.push((k.clone(), copy.clone()));
+                    if persistent_readback_matches(k.native_geometry,k.native_shape,copy.copy_geometry(),copy.shape()) {
+                        work.push((k.clone(), copy.clone()));
+                    } else {
+                        once!(resource,"persistent readback allocation does not match the written native texture");
+                    }
                 }
             });
         }
@@ -475,7 +504,8 @@ pub(super) fn written(runs: &[&HostList]) -> Vec<(Arc<Kept>, Arc<HostTexture>)> 
     };
     if any_first {
         let mut first = std::mem::take(&mut kept_mut().first);
-        first.retain(|(f, _)| !work.iter().any(|(w, _)| Arc::ptr_eq(w, f)));
+        first.retain(|(f, copy)| !work.iter().any(|(w, _)| Arc::ptr_eq(w, f)) &&
+            persistent_readback_matches(f.native_geometry,f.native_shape,copy.copy_geometry(),copy.shape()));
         add(FIRST_COPIES, first.len() as u64);
         work.extend(first);
     }
@@ -562,6 +592,34 @@ pub fn card_written(resource: usize) -> bool {
         && crate::resource::host_copy(this).is_some()
 }
 
+/// The item selects a mip of one array slice (3D textures have a
+/// single subresource per mip; their slice is not a D3D12 array slice).
+fn item_subresource(mips:u32,slices:u32,is_3d:bool,level:u32,slice:u32)->Option<u32> {
+    if mips==0 || level>=mips {return None;}
+    if is_3d {return Some(level);}
+    if slice>=slices {return None;}
+    slice.checked_mul(mips)?.checked_add(level)
+}
+
+pub(crate) fn item_footprint_span(offset:u64,pitch:u32,rows:u32,depth:u32)->Option<u64> {
+    if rows==0||depth==0||pitch==0||pitch%256!=0||offset%512!=0 {return None;}
+    u64::from(pitch).checked_mul(u64::from(rows))?.checked_mul(u64::from(depth))?.checked_add(offset)
+}
+
+#[test]
+fn compat_readback_item_index_and_checked_span() {
+    assert_eq!(item_subresource(5,4,false,3,2),Some(13));
+    assert_eq!(item_subresource(5,4,false,5,0),None);
+    assert_eq!(item_subresource(5,4,false,0,4),None);
+    assert_eq!(item_subresource(5,9,true,2,8),Some(2));
+    assert_eq!(item_subresource(u32::MAX,4,false,2,3),None);
+    assert_eq!(item_footprint_span(512,256,3,2),Some(2048));
+    assert_eq!(item_footprint_span(1,256,3,2),None);
+    assert_eq!(item_footprint_span(0,128,3,2),None);
+    assert_eq!(item_footprint_span(0,256,0,2),None);
+    assert_eq!(item_footprint_span(0,u32::MAX-255,u32::MAX,u32::MAX),None);
+}
+
 /// A block for an item over card-written texture `resource`
 /// ([`card_written`]) of the title's level `level` and slice `slice`,
 /// rows at the item's pitch `pitch`, at least `size` bytes: its address.
@@ -572,16 +630,18 @@ pub fn item_block(resource: usize, level: u32, slice: u32, pitch: u32, size: u32
     let host = crate::host::host().ok_or("no host")?;
     // SAFETY: a live texture.
     let d = unsafe { copy.texture.GetDesc() };
-    let mips = u32::from(d.MipLevels).max(1);
-    let subresource =
-        if d.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { level } else { level + slice * mips };
+    if d.SampleDesc.Count!=1 {return Err("an item cannot read back a multisample texture");}
+    let subresource=item_subresource(u32::from(d.MipLevels),u32::from(d.DepthOrArraySize),
+        d.Dimension==D3D12_RESOURCE_DIMENSION_TEXTURE3D,level,slice)
+        .ok_or("invalid item mip or array slice")?;
     let mut footprint = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
     let mut rows = 0u32;
-    // SAFETY: outputs for one subresource.
+    let mut total=0u64;
+    // SAFETY: outputs for one validated subresource.
     unsafe {
-        host.device.GetCopyableFootprints(&d, subresource, 1, 0, Some(&raw mut footprint), Some(&raw mut rows), None, None)
+        host.device.GetCopyableFootprints(&d, subresource, 1, 0, Some(&raw mut footprint), Some(&raw mut rows), None, Some(&raw mut total))
     };
-    if footprint.Footprint.RowPitch == 0 || rows == 0 {
+    if total==0 || total==u64::MAX || footprint.Footprint.RowPitch == 0 || rows == 0 {
         return Err("no copyable footprint of the item's level");
     }
     // Rows in order at the item's pitch, which its getter reads with; a
@@ -592,8 +652,9 @@ pub fn item_block(resource: usize, level: u32, slice: u32, pitch: u32, size: u32
         add(ITEM_PITCH, 1);
         once!(pitch, host = footprint.Footprint.RowPitch, "a readback item's row pitch is not one the host's copy can write: its block's rows are at the host's");
     }
-    let bytes = u64::from(footprint.Footprint.RowPitch) * u64::from(rows) * u64::from(footprint.Footprint.Depth.max(1));
-    let block = Block::make(bytes.max(u64::from(size))).ok_or("no read-back buffer")?;
+    let bytes=item_footprint_span(footprint.Offset,footprint.Footprint.RowPitch,rows,footprint.Footprint.Depth)
+        .ok_or("readback item footprint span overflow or misalignment")?;
+    let block = Block::make(bytes.max(total).max(u64::from(size))).ok_or("no read-back buffer")?;
     let data = block.data;
     add(MADE_BY + Case::Item as usize, 1);
     add(MADE_BYTES_BY + Case::Item as usize, block.size);

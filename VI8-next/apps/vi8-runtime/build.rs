@@ -11,9 +11,10 @@
 //! fails the build.
 //!
 //! The compiler is dxc: the one `DXC` names, else on a Windows host the
-//! newest of the Windows Kits, else `dxc` on the path. Flags: `-O3` (dxc's
-//! default, stated), plus a separate -Od tiled-shadow variant for affected
-//! Blackwell drivers. Validation is on and also writes the container's hash
+//! newest of the Windows Kits, else `dxc` on the path: the file `PATH` (with
+//! `PATHEXT` on Windows) gives for it, as for a bare name in `DXC`
+//! (`build_support/dxc_path.rs`). Flags: `-O3` (dxc's
+//! default, stated); validation on, which also writes the container's hash
 //! (native D3D12 refuses a container without one outside developer mode);
 //! `-Qstrip_reflect` drops the reflection part, which no runtime reads.
 //!
@@ -27,11 +28,17 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+#[path = "build_support/dxc_path.rs"]
+mod dxc_path;
+
+
 #[path = "build_support/shader_output.rs"]
 mod shader_output;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_support/dxc_path.rs");
+
     println!("cargo:rerun-if-changed=build_support/shader_output.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
@@ -80,12 +87,16 @@ fn newest_include(dir: &Path, newest: &mut Option<SystemTime>) {
     }
 }
 
+/// The compiler: a file's path wherever one can be told, so that it is
+/// watched (`replacements`) and the file watched is the file run.
 fn dxc() -> PathBuf {
-    if let Some(named) = std::env::var_os("DXC").filter(|d| !d.is_empty()) {
+    let named = std::env::var_os("DXC").filter(|d| !d.is_empty());
+    if let Some(named) = &named
+        && !dxc_path::is_bare(named)
+    {
         return named.into();
     }
-    #[cfg(windows)]
-    {
+    if cfg!(windows) && named.is_none() {
         let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
         let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
             .into_iter()
@@ -99,16 +110,26 @@ fn dxc() -> PathBuf {
             return newest;
         }
     }
-    "dxc".into()
+    // A bare name (`DXC=dxc`, or no `DXC` and no Windows Kits) is looked for
+    // on the path here, not left to the system when dxc is started: cargo
+    // watches files, so only a file found now can be watched, and a path
+    // that changes gives another one.
+    println!("cargo:rerun-if-env-changed=PATH");
+    println!("cargo:rerun-if-env-changed=PATHEXT");
+    let name = named.unwrap_or_else(|| "dxc".into());
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let pathext = cfg!(windows).then(|| std::env::var("PATHEXT").unwrap_or_default());
+    dxc_path::on_path(&name, &path, pathext.as_deref(), Path::is_file).unwrap_or_else(|| name.into())
 }
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, opt: &str) -> Result<(), String> {
+fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str, no_ray: bool, od: bool) -> Result<(), String> {
     let part = to.with_extension("dxil.part");
-    let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt, "-Qstrip_reflect"])
-        .arg(from)
+    let mut command = Command::new(dxc);
+    command.args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", if od { "-Od" } else { "-O3" }, "-Qstrip_reflect"]);
+    if no_ray { command.arg("-DLARP_NO_RAY_TRACING=1"); }
+    let run = command.arg(from)
         .arg("-Fo")
         .arg(&part)
         .output()
@@ -143,9 +164,25 @@ fn stage_replacements(out: &Path, built: &[PathBuf]) {
         true
     };
     if stage(&dir, built) {
+        let variants = |label: &str| {
+            let source = out.join(label);
+            let Ok(entries) = std::fs::read_dir(&source) else { return false };
+            let files: Vec<_> = entries.flatten().map(|entry| entry.path()).filter(|p| p.is_file()).collect();
+            stage(&dir.join(label), &files)
+        };
+        variants("heap-2097152");
+        if variants("wave64") {
+            variants("wave64/heap-2097152");
+        }
+        if variants("no-ray64") {
+            variants("no-ray64/heap-2097152");
+        }
+        if variants("no-ray") {
+            variants("no-ray/heap-2097152");
+        }
         let sidecar = out.join("nvidia-od").join("191ecaed66eea3b1.compute.dxil");
-        if sidecar.is_file() {
-            stage(&dir.join("nvidia-od"), &[sidecar]);
+        if sidecar.is_file() && stage(&dir.join("nvidia-od"), &[sidecar]) {
+            variants("nvidia-od/heap-2097152");
         }
     }
 }
@@ -167,7 +204,7 @@ fn compile_pending(jobs: Vec<(&Path, PathBuf, &str, &str)>, failed: &mut Vec<Str
     let queue = std::sync::Mutex::new(jobs.into_iter());
     let worker = || {
         std::iter::from_fn(|| queue.lock().unwrap().next())
-            .filter_map(|(from, to, profile, opt)| compile(&compiler, from, &to, profile, opt).err())
+            .filter_map(|(from, to, profile, opt)| compile(&compiler, from, &to, profile, false, opt == "-Od").err())
             .collect::<Vec<_>>()
     };
     std::thread::scope(|scope| {
@@ -224,10 +261,15 @@ fn replacements() {
         let to = out.join(format!("{name}.{extension}"));
         built.push(to.clone());
         if kind != "hlsl" {
-            if modified(&to) < from
-                && let Err(e) = std::fs::copy(path, &to)
-            {
-                failed.push(format!("{}: {e}", to.display()));
+            match std::fs::read(path) {
+                Ok(bytes) if modified(&to).is_some_and(|made| Some(made) >= from)
+                    && std::fs::read(&to).ok().as_deref() == Some(bytes.as_slice()) => {}
+                Ok(bytes) => {
+                    if let Err(e) = std::fs::write(&to, bytes) {
+                        failed.push(format!("{}: {e}", to.display()));
+                    }
+                }
+                Err(e) => failed.push(format!("{}: {e}", path.display())),
             }
             continue;
         }
@@ -235,17 +277,77 @@ fn replacements() {
         if !fresh(&to) {
             jobs.push((path.as_path(), to, profile, "-O3"));
         }
-        if name == "191ecaed66eea3b1.compute" {
-            let dir = out.join("nvidia-od");
-            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
-            println!("cargo:rerun-if-changed={}", dir.display());
-            let od = dir.join(format!("{name}.dxil"));
-            if !fresh(&od) {
-                jobs.push((path.as_path(), od, profile, "-Od"));
-            }
-        }
     }
     compile_pending(jobs, &mut failed);
+    let mut compiler = None;
+    for (variant, no_ray) in [("heap-2097152", false), ("no-ray", true), ("no-ray/heap-2097152", true), ("no-ray64", true), ("no-ray64/heap-2097152", true), ("wave64", false), ("wave64/heap-2097152", false)] {
+        let input = shaders.join("nomesh-variants").join(variant);
+        let output = out.join(variant);
+        std::fs::create_dir_all(&output).expect("create replacement variant directory");
+        let entries = std::fs::read_dir(&input).expect("generated NoMesh variant sources missing");
+        let mut jobs = Vec::new();
+        let mut gi_seen = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("hlsl") { continue; }
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap();
+            let profile = profile(name).expect("variant shader name");
+            if variant.starts_with("wave64") {
+                assert!(["2dc364df5d3278b8.compute", "34fb51b8a0312e82.compute", "940c2635dc1312f4.compute"].contains(&name),
+                    "unexpected Wave64 GI shader: {name}");
+                gi_seen.push(name.to_owned());
+            }
+            let include = if no_ray {
+                // Several no-ray variants include the native source, and
+                // the Wave64 wrapper includes its ordinary no-ray source.
+                // Track both .hlsl dependencies, not only .hlsli files.
+                let native = if variant.ends_with("/heap-2097152") {
+                    shaders.join("nomesh-variants/heap-2097152")
+                } else { sources.clone() };
+                let name=path.file_name().unwrap();
+                let mut newest=include.max(modified(&native.join(name)));
+                if variant.starts_with("no-ray64") {
+                    let original = shaders.join("nomesh-variants").join(variant.replace("no-ray64", "no-ray"));
+                    newest=newest.max(modified(&original.join(name)))
+                        .max(modified(&original.join("trace_shadow_rays.hlsli")))
+                        .max(modified(&original.join("no_ray_query.hlsli")));
+                }
+                newest
+            } else if variant.starts_with("wave64") {
+                // The reviewed GI variants differ only in the fixed wave
+                // size; fail if a future upstream integration changes their base.
+                let original = if variant == "wave64" {
+                    sources.join(path.file_name().unwrap())
+                } else {
+                    shaders.join("nomesh-variants/heap-2097152").join(path.file_name().unwrap())
+                };
+                let original_text = std::fs::read_to_string(&original).expect("GI base shader");
+                let expected = original_text.replace("\n[WaveSize(32)]", "\n[WaveSize(64)]");
+                assert_ne!(original_text, expected, "expected a fixed Wave32 base");
+                assert_eq!(std::fs::read_to_string(&path).expect("GI Wave64 source"), expected,
+                    "GI Wave64 source no longer differs only in WaveSize");
+                include.max(modified(&original))
+            } else { include };
+            let to = output.join(format!("{name}.dxil"));
+            if modified(&to).is_none_or(|made| Some(made) < modified(&path) || Some(made) < include) {
+                jobs.push((path, to, profile));
+            }
+        }
+        if variant.starts_with("wave64") { assert_eq!(gi_seen.len(), 3, "incomplete Wave64 GI set"); }
+        let compiler = compiler.get_or_insert_with(dxc);
+        for (path, to, profile) in jobs {
+            if let Err(e) = compile(compiler, &path, &to, profile, no_ray, false) { failed.push(e); }
+        }
+    }
+    for (source, target) in [(sources.clone(), out.join("nvidia-od")), (shaders.join("nomesh-variants/heap-2097152"), out.join("nvidia-od/heap-2097152"))] {
+        let name = "191ecaed66eea3b1.compute";
+        std::fs::create_dir_all(&target).expect("create NVIDIA shader variant");
+        let path = source.join(format!("{name}.hlsl"));
+        let to = target.join(format!("{name}.dxil"));
+        if modified(&to).is_none_or(|made| Some(made) < modified(&path) || Some(made) < include) {
+            if let Err(e) = compile(compiler.get_or_insert_with(dxc), &path, &to, "cs_6_6", false, true) { failed.push(e); }
+        }
+    }
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
     stage_replacements(&out, &built);
 }

@@ -71,7 +71,7 @@ pub fn stage_name(stage: HwStage) -> Option<&'static str> {
 }
 
 /// A resource bound by register, as `PSV0` lists it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Binding {
     /// PSV resource type: 1 sampler, 2 CBV, 3 to 5 SRV (typed, raw,
     /// structured), 6 to 9 UAV (the same, and structured with a counter).
@@ -183,7 +183,6 @@ macro_rules! promotion_contract {
 
 const PROMOTIONS: &[(&str, [&str; 4])] = &[
     promotion_contract!("2dc364df5d3278b8.compute"),
-    promotion_contract!("34fb51b8a0312e82.compute"),
     promotion_contract!("940c2635dc1312f4.compute"),
     promotion_contract!("f0c91b4d2578f5bf.compute"),
 ];
@@ -197,6 +196,7 @@ struct File {
     /// validation) and was set.
     digest_set: bool,
     bindings: Vec<Binding>,
+    fixed_wave: Option<u32>,
     /// The structure views its `.views` file declares (none without one).
     views: Vec<View>,
     /// Its `.views` file has a `heap` line: it picks structures from the view heap.
@@ -218,6 +218,12 @@ struct File {
     tuavs: Vec<(u8, u8, u32, u8)>,
     /// Its `.interface` file, for a program that does not translate.
     interface: Option<Interface>,
+    requires_ray: bool,
+    wide: Option<Box<File>>,
+    no_ray: Option<Box<File>>,
+    no_ray_wide: Option<Box<File>>,
+    no_ray64: [Option<Box<File>>; 2],
+    wave64_gi: [Option<Box<File>>; 2],
 }
 
 impl File {
@@ -282,6 +288,9 @@ impl File {
 
     fn validate_contract(&self) -> Result<(), String> {
         let stem = self.path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+        if stem == "34fb51b8a0312e82.compute" && self.uses_promoted_bindings() {
+            return Err("ambient resolve requires the unpromoted Legacy binding contract".to_owned());
+        }
         let Some((_, [cbvs, srvs, tsrvs, tuavs])) = PROMOTIONS.iter().find(|(name, _)| *name == stem) else {
             return Ok(());
         };
@@ -350,25 +359,129 @@ const SHADOW: ReplacementKey = (ReplacementHash(0x191e_caed_66ee_a3b1), "compute
 const FACE_RIG: ReplacementKey = (ReplacementHash(0x0aa7_9340_9479_4dbf), "compute");
 
 fn face_rig_supported(amd: bool, wine: bool, wave: u32, null: u32, heap_view: u32) -> bool {
-    amd && wine && wave == 64 && null == 999_999 && heap_view == 606_783
+    amd && wine && wave == 64 && null == 999_999 && (heap_view == 606_783 || (compact_views() && heap_view == 901_695))
 }
 
 /// The bundled pixel programs that read a road's normal maps without the
-/// title's upscaler bias (#4431, #5267), by the digest in their container.
-/// They hold the portable view heap's slots as constants (like most of the
-/// folder, see `view_heap_layout.hlsli`) and are right only where the material
-/// samplers carry that bias whole. A file of the player's own has another
-/// digest and is always used. `shipped_replacements` in
-/// `tests/v072_cache_compat.rs` fails when a built file has another digest than
-/// the one here.
+/// title's upscaler bias (#4431, #5267). Use the known upstream digest for
+/// copies in external packs, but identify installations we load as bundled
+/// by the known key too: DXC versions and generated layout variants produce
+/// different signed container digests for the same shader source.
+/// They hold heap slots as constants and are right only with the supported
+/// heap layout and whole material bias. Explicit external custom files
+/// with a different digest remain the player's own selection.
 const ROADS: &[(ReplacementKey, [u8; 16])] = &[
     ((ReplacementHash(0xd4f7_cbbb_f181_e452), "pixel"), [
         0x36, 0xd5, 0xfa, 0x16, 0x4c, 0x68, 0xb0, 0x8f, 0x98, 0x6c, 0x51, 0xf0, 0x30, 0xb8, 0x62, 0x65,
     ]),
 ];
 
-fn packaged_road(key: ReplacementKey, bytes: &[u8]) -> bool {
-    ROADS.iter().any(|(road, digest)| *road == key && bytes.get(4..20) == Some(digest))
+fn packaged_road(key: ReplacementKey, bytes: &[u8], bundled: bool) -> bool {
+    ROADS.iter().any(|(road, digest)| *road == key && (bundled || bytes.get(4..20) == Some(digest)))
+}
+
+/// Prefer the previous pure translation on no-DXR adapters while the
+/// 0.9.x black-ground reports on Pascal (#308/#313) are investigated.
+/// This is a conservative, single-program compatibility choice, not an
+/// assertion that the replacement causes every terrain defect.
+fn road_requested(no_ray: bool, asked: Option<&str>) -> bool {
+    match asked.map(str::trim) {
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no") => false,
+        Some(v) if matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes") => true,
+        _ => !no_ray,
+    }
+}
+
+fn road_enabled() -> bool {
+    static ASKED: OnceLock<Option<String>> = OnceLock::new();
+    // Do not cache the effective decision before the real device profile
+    // is published; only the explicit process setting is stable.
+    road_requested(vi8_shader::emit::sites::missed(),
+        ASKED.get_or_init(|| std::env::var("LARP_ROAD_REPLACEMENT").ok()).as_deref())
+}
+
+// Four distant shadow walkers reported dropped on no-DXR Pascal (#308).
+// Their empty-scene variants preserve the non-traversal body, but have not
+// been exercised in the title on actual hardware. Default remains unchanged.
+const DISTANT_SHADOW_MISS: [ReplacementKey;4] = [
+    (ReplacementHash(0x1782_9ac7_1aab_4e8d),"compute"),
+    (ReplacementHash(0xa1b2_0bc4_7e3c_9597),"compute"),
+    (ReplacementHash(0xafee_a48b_bb99_13ad),"compute"),
+    (ReplacementHash(0xe8c9_6235_8d86_2e3f),"compute"),
+];
+
+fn distant_shadow_requested(asked:Option<&str>)->bool {
+    asked.is_some_and(|v|v.trim()=="1")
+}
+
+fn distant_shadow_miss_enabled()->bool {
+    static ON:OnceLock<bool>=OnceLock::new();
+    *ON.get_or_init(||distant_shadow_requested(std::env::var("LARP_NORT_DISTANT_SHADOW").ok().as_deref()))
+}
+
+fn distant_shadow_allowed(key:ReplacementKey,bundled:bool,miss:bool,enabled:bool)->bool {
+    !(bundled && miss && DISTANT_SHADOW_MISS.contains(&key)) || enabled
+}
+
+// The other explicitly dropped program in the Pascal #308 log was the
+// mixed-with-far reflection V-buffer. Its seven walkers have a reviewed
+// empty-scene source, separate from the distant-shadow experiment. The
+// non-traversal binning and output writes are kept. No gameplay proof yet.
+const VBUFFER_MISS: ReplacementKey = (ReplacementHash(0x6d7f_e774_5ab9_c6d8), "compute");
+
+fn vbuffer_miss_enabled()->bool {
+    static ON:OnceLock<bool>=OnceLock::new();
+    *ON.get_or_init(||distant_shadow_requested(std::env::var("LARP_NORT_VBUFFER").ok().as_deref()))
+}
+
+fn vbuffer_miss_allowed(key:ReplacementKey,bundled:bool,miss:bool,enabled:bool)->bool {
+    !(bundled && miss && key==VBUFFER_MISS) || enabled
+}
+
+// #281: vinsent0loy's source-only water tuning and separate exact
+// submerged sampler declaration. Neither is a verified gameplay fix.
+const WATER_TUNING:ReplacementKey=(ReplacementHash(0x6f22_5b64_1c5b_0708),"compute");
+const SUBMERGED_INTERFACE:ReplacementKey=(ReplacementHash(0x926c_46ba_b3b8_6bd6),"compute");
+
+fn water_tuning_enabled()->bool {
+    static ON:OnceLock<bool>=OnceLock::new();
+    *ON.get_or_init(||distant_shadow_requested(std::env::var("LARP_NORT_WATER_TUNING").ok().as_deref()))
+}
+
+fn submerged_interface_enabled()->bool {
+    static ON:OnceLock<bool>=OnceLock::new();
+    *ON.get_or_init(||distant_shadow_requested(std::env::var("LARP_NORT_SUBMERGED_INTERFACE").ok().as_deref()))
+}
+
+fn water_tuning_policy(key:ReplacementKey,bundled:bool,miss:bool,enabled:bool)->bool {
+    key==WATER_TUNING && bundled && miss && enabled
+}
+
+fn submerged_interface_policy(bundled:bool,miss:bool,wave64:bool,enabled:bool)->bool {
+    !bundled || (miss && wave64 && enabled)
+}
+
+fn water_tuning_compatible(base:&File,variant:&File)->bool {
+    // The original and modified shaders are universal group-of-64
+    // implementations, without native ray traversal or new root bindings.
+    if base.requires_ray || variant.requires_ray || base.fixed_wave.is_some() ||
+        variant.fixed_wave.is_some() || base.heap || variant.heap ||
+        !base.views.is_empty() || !variant.views.is_empty() ||
+        base.bytes==variant.bytes || base.bytes.is_empty() || variant.bytes.is_empty() {
+        return false;
+    }
+    let sorted=|f:&File| {
+        let mut bindings=f.bindings.clone();
+        bindings.sort_by_key(|b|(b.kind,b.space,b.lower,b.upper,b.resource_kind));
+        bindings
+    };
+    sorted(base)==sorted(variant)
+}
+
+fn select_water_tuning(base:&File,wide:bool)->Option<&File> {
+    let ordinary=if wide {base.wide.as_deref()?} else {base};
+    let tuned=if wide {base.no_ray_wide.as_deref()?} else {base.no_ray.as_deref()?};
+    water_tuning_compatible(ordinary,tuned).then_some(tuned)
 }
 
 /// The slots are 0 and 1 in an offline translation told no layout: it keeps the
@@ -429,6 +542,9 @@ const SHADOW_OD_PATH: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 const RAW_MATERIAL: ReplacementKey = (ReplacementHash(0xf0c9_1b4d_2578_f5bf), "compute");
 
 struct Replacements {
+    // File provenance, not the compiler-dependent DXBC signature. The
+    // independently checked compact shader pack is also read as bundled.
+    bundled: bool,
     files: HashMap<ReplacementKey, File>,
     // The folder opens before adapter selection. Only the affected host activates this file.
     shadow_od: OnceLock<Option<File>>,
@@ -465,25 +581,319 @@ struct Interface {
     samplers: Vec<([u32; 4], bool)>,
 }
 
-/// The usable file for program `hash` of `stage`.
+#[test]
+fn wave64_rejects_fixed_32_but_accepts_native_variants() {
+    assert!(!wave_compatible(Some(32), true));
+    assert!(wave_compatible(Some(64), true));
+    assert!(wave_compatible(None, true));
+    assert!(wave_compatible(Some(32), false));
+}
+
+fn wave_compatible(required: Option<u32>, wave64_only: bool) -> bool {
+    !wave64_only || required.is_none_or(|n| n == 64)
+}
+
+fn compatible_wave(file: &File) -> bool {
+    wave_compatible(file.fixed_wave, vi8_shader::emit::host_wave64_only())
+        && file.fixed_wave.is_none_or(vi8_shader::emit::host_fixed_wave_supported)
+}
+
+// Opt-in source adaptation from meoxjdn (#303). The three GI programs use
+// 32-thread groups. Their reviewed Wave64 versions change WaveSize only.
+const WAVE64_GI_NAMES: [&str; 3] = [
+    "2dc364df5d3278b8.compute.dxil",
+    "34fb51b8a0312e82.compute.dxil",
+    "940c2635dc1312f4.compute.dxil",
+];
+
+fn wave64_gi_requested() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_WAVE64_GI").is_some_and(|s| s == "1"))
+}
+
+fn select_wave64_gi<'a>(
+    enabled: bool, wave64_only: bool, no_ray_needed: bool, ordinary: &File, wide: bool,
+    base: &'a File,
+) -> Option<&'a File> {
+    if enabled && wave64_only && !no_ray_needed && ordinary.fixed_wave == Some(32) {
+        let fallback = base.wave64_gi[wide as usize].as_deref()?;
+        (fallback.fixed_wave == Some(64) && !fallback.requires_ray
+            && fallback.views.is_empty() && !fallback.heap).then_some(fallback)
+    } else {
+        None
+    }
+}
+
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
-    let key = (ReplacementHash::parse(hash)?, stage);
-    files().active(key, crate::host::shadow_od())
+    let key=(ReplacementHash::parse(hash)?,stage);
+    let pack=files();
+    let base = pack.active(key, crate::host::shadow_od())?;
+    let miss = vi8_shader::emit::sites::missed();
+    // #178: suppress stale underwater tiles only alongside the non-RT
+    // composite guard. Keep the native mask when ray tracing is available.
+    if hash == "a929109552ce1e84" && stage == "compute"
+        && (!miss || !crate::draw::underwater_guard(vi8_shader::emit::host_wave64_only(),
+            !crate::rt::on(), std::env::var("LARP_UNDERWATER_GUARD").ok().as_deref()))
+    {
+        return None;
+    }
+    let wide = vi8_shader::emit::view_heap_limit() == 2_097_151;
+    let no_ray_needed = miss && (base.requires_ray || !base.views.is_empty() || base.heap);
+    if key==WATER_TUNING && pack.bundled {
+        if water_tuning_policy(key,pack.bundled,miss,water_tuning_enabled()) {
+            if let Some(tuned)=select_water_tuning(base,wide).filter(|f|compatible_wave(f)) {
+                return Some(tuned);
+            }
+            static SAID:std::sync::Once=std::sync::Once::new();
+            SAID.call_once(||tracing::warn!(hash,wide,
+                "experimental water tuning missing or incompatible; using the ordinary replacement"));
+        }
+        // The experimental no-ray directory is not a substitute for an
+        // ordinary ray-traversal program if a future upstream changes it.
+        if no_ray_needed {return None;}
+    }
+    let file = match (no_ray_needed, wide) {
+        (true, _) if vi8_shader::emit::host_wave64_only() && base.no_ray64[wide as usize].is_some() =>
+            base.no_ray64[wide as usize].as_deref()?,
+        (true, true) => base.no_ray_wide.as_deref()?,
+        (true, false) => base.no_ray.as_deref()?,
+        (false, true) => base.wide.as_deref()?,
+        (false, false) => base,
+    };
+    if compatible_wave(file) {
+        return Some(file);
+    }
+    select_wave64_gi(wave64_gi_requested(), vi8_shader::emit::host_wave64_only(), no_ray_needed, file, wide, base)
+        .filter(|fallback| compatible_wave(fallback))
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
+const COMPACT_MARKER: &str = "compact-layout-v1.txt";
+const COMPACT_LAYOUT: &str = "1000000,901694,901695,32768,65536";
+static COMPACT_ACTIVE: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn compact_views() -> bool {
+    COMPACT_ACTIVE.get().copied().unwrap_or(false)
+}
+
 pub fn open() -> Result<(), String> {
+    open_for(false)
+}
+
+pub fn open_gameplay() -> Result<(), String> {
+    open_for(true)
+}
+
+/// The ignored real-container road fixture points at a freshly compiled
+/// package through an override path. Exercise actual bundled selection
+/// rather than treating those rebuilt bytes as a player's custom shader.
+#[cfg(test)]
+pub(crate) fn open_bundled_for_test() -> Result<(), String> {
+    FOLDER.get_or_init(|| folder().and_then(|dir| read(&dir, true)))
+        .as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+
+fn open_for(gameplay: bool) -> Result<(), String> {
+    let requested = std::env::var("LARP_COMPACT_VIEWS").as_deref() == Ok("1");
+    if requested && !gameplay {
+        return Err("LARP_COMPACT_VIEWS is only supported for gameplay; unset it for offline translation".into());
+    }
     FOLDER.get_or_init(|| {
         let dir = folder()?;
-        read(&dir, bundled_dir(&dir))
+        if dir.join(COMPACT_MARKER).exists() {
+            return Err("LARP_SHADER_REPLACE must name the normal parent pack, not its compact-views child".into());
+        }
+        if !requested {
+            return read(&dir, bundled_dir(&dir));
+        }
+        let packed = dir.join("compact-views");
+        validate_compact_pack(&dir, &packed)?;
+        let before = REFUSED.load(Relaxed);
+        let replacements = read(&packed, true)?;
+        if REFUSED.load(Relaxed) != before {
+            return Err("compact-views contains refused shader replacements".into());
+        }
+        let _ = COMPACT_ACTIVE.set(true);
+        tracing::info!(folder = %packed.display(), layout = COMPACT_LAYOUT, "experimental compact view heap enabled");
+        Ok(replacements)
     }).as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
-// The launcher sets LARP_SHADER_REPLACE even for the default folder.
-// Compare resolved paths so relative paths and junctions behave identically.
+fn compact_inventory(dir: &Path) -> Result<Vec<(String, String)>, String> {
+    let mut entries = Vec::new();
+    let mut folders = vec!["", "no-ray", "no-ray64", "nvidia-od"];
+    if dir.join("wave64").is_dir() { folders.push("wave64"); }
+    for sub in folders {
+        let at = dir.join(sub);
+        for entry in std::fs::read_dir(&at).map_err(|e| format!("{}: {e}", at.display()))? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let ext = path.extension().and_then(|v| v.to_str());
+            if !path.is_file() || !matches!(ext, Some("dxil" | "views" | "interface" | "cbvs" | "srvs" | "tsrvs" | "tuavs")) { continue; }
+            if !sub.is_empty() && ext != Some("dxil") {
+                return Err(format!("{}: unexpected compact variant sidecar", path.display()));
+            }
+            let name = path.file_name().and_then(|v| v.to_str()).ok_or("non-UTF8 shader name")?;
+            let name = if sub.is_empty() { name.to_owned() } else { format!("{sub}/{name}") };
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let fingerprint = if ext == Some("dxil") {
+                if bytes.len() < 32 || &bytes[..4] != b"DXBC" { return Err(format!("{name}: invalid DXIL header")); }
+                let digest = vi8_shader::emit::container_digest(&bytes);
+                if bytes[4..20] != digest { return Err(format!("{name}: invalid DXIL digest")); }
+                format!("{}:{}", bytes.len(), digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
+            } else {
+                bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+            };
+            entries.push((name, fingerprint));
+        }
+    }
+    entries.sort_unstable();
+    Ok(entries)
+}
+
+fn compact_manifest(normal: &[(String, String)], compact: &[(String, String)]) -> Result<String, String> {
+    if normal.is_empty() || normal.len() != compact.len() ||
+        normal.iter().zip(compact).any(|((a, x), (b, y))| a != b || (!a.ends_with(".dxil") && x != y)) {
+        return Err("compact-views and normal pack have different files or binding metadata".into());
+    }
+    if !normal.iter().any(|(name, _)| name.starts_with("no-ray/") && name.ends_with(".dxil")) ||
+        !normal.iter().any(|(name, _)| name.starts_with("no-ray64/") && name.ends_with(".dxil")) ||
+        !normal.iter().any(|(name, _)| name == "nvidia-od/191ecaed66eea3b1.compute.dxil") {
+        return Err("compact-views needs no-ray, Wave64 no-ray and NVIDIA shadow variants".into());
+    }
+    let wave64: Vec<_> = normal.iter().filter_map(|(name, _)| name.strip_prefix("wave64/")).collect();
+    if !wave64.is_empty() && (wave64.len() != WAVE64_GI_NAMES.len()
+        || WAVE64_GI_NAMES.iter().any(|name| !wave64.contains(name))) {
+        return Err("compact-views has incomplete or unknown Wave64 GI variants".into());
+    }
+    let mut result = format!("{COMPACT_LAYOUT}\n");
+    for ((name, normal), (_, compact)) in normal.iter().zip(compact) {
+        use std::fmt::Write;
+        let _ = writeln!(result, "{name} {normal} {compact}");
+    }
+    Ok(result)
+}
+
+fn validate_compact_pack(normal: &Path, compact: &Path) -> Result<(), String> {
+    if ["heap-2097152", "no-ray/heap-2097152", "no-ray64/heap-2097152", "wave64/heap-2097152", "nvidia-od/heap-2097152"].iter().any(|name| compact.join(name).exists()) {
+        return Err("compact-views must not contain wide-heap variants".into());
+    }
+    let marker = compact.join(COMPACT_MARKER);
+    let actual = std::fs::read_to_string(&marker)
+        .map_err(|e| format!("compact views requires a generated pack at {}: {e}", marker.display()))?;
+    let expected = compact_manifest(&compact_inventory(normal)?, &compact_inventory(compact)?)?;
+    if actual != expected {
+        return Err("compact-views pack is stale or incomplete; rebuild against the current normal pack".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+fn assert_opt_in_miss_variants(pack:&Replacements,wide:bool) {
+    for key in DISTANT_SHADOW_MISS.into_iter().chain([VBUFFER_MISS]) {
+        let base=pack.files.get(&key).expect("native experimental miss shader");
+        assert!(base.requires_ray && base.bindings.iter().any(Binding::structure));
+        for i in 0..=usize::from(wide) {
+            let regular=if i==0 {base.no_ray.as_deref()} else {base.no_ray_wide.as_deref()};
+            for (file,wave) in [(regular,32),(base.no_ray64[i].as_deref(),64)] {
+                let file=file.expect("paired experimental miss variant");
+                assert_eq!(file.fixed_wave,Some(wave));
+                assert!(!file.requires_ray && file.views.is_empty() && !file.heap);
+                let mut host=vi8_shader::emit::host::stub_ps();
+                strip_empty_scene_walk(&mut host,file).expect("no traversal resource binding");
+                assert!(file.bindings.iter().any(|b|b.kind==4 && b.space==ROOT_CBV_SPACE &&
+                    (b.lower..=b.upper).contains(&u32::from(SLOT_TABLES))),"table list must remain");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+fn assert_opt_in_water_variants(pack:&Replacements,wide:bool) {
+    let base=pack.files.get(&WATER_TUNING).expect("ordinary tiled water shader");
+    assert!(select_water_tuning(base,false).is_some(),"reviewed normal water tuning pair");
+    if wide {assert!(select_water_tuning(base,true).is_some(),"reviewed wide water tuning pair");}
+    let base=pack.files.get(&SUBMERGED_INTERFACE).expect("submerged volumetrics shader");
+    let expected=vec![
+        ([0x92,0x00c00000,0x14000000,0],false),
+        ([0x92,0x00c00000,0x14500000,0],false),
+        ([0,0x00c00000,0x18500000,0],false),
+        ([0x1b6,0x00c00000,0x18500000,0],false),
+        ([0x3092,0x00c00000,0x18500000,0],true),
+        ([0x92,0x00c00000,0x18500000,0],false),
+    ];
+    for f in std::iter::once(base).chain(base.wide.as_deref().filter(|_|wide)) {
+        let i=f.interface.as_ref().expect("reviewed submerged sampler metadata");
+        assert_eq!(i.samplers,expected);assert!(!i.strides && i.group_base.is_none());
+        let samplers=f.bindings.iter().filter(|b|b.kind==1).collect::<Vec<_>>();
+        assert!(samplers.iter().all(|b|b.space==0 && b.lower<=b.upper && b.upper<6));
+        for r in 0..6 {assert!(samplers.iter().any(|b|b.lower<=r && r<=b.upper));}
+    }
+}
+
+#[test]
+fn compact_generated_pack_is_complete_and_loadable() {
+    let Some(root) = std::env::var_os("LARP_COMPACT_TEST_PACK").map(PathBuf::from) else { return };
+    let compact = root.join("compact-views");
+    validate_compact_pack(&root, &compact).unwrap();
+    let before = REFUSED.load(Relaxed);
+    let files = read(&compact, true).unwrap();
+    assert!(!files.files.is_empty());
+    assert!(files.files.values().any(|f| f.no_ray.is_some()));
+    assert!(files.files.values().any(|f| f.no_ray64[0].is_some()));
+    assert!(files.files.values().all(|f| f.wide.is_none() && f.no_ray_wide.is_none() && f.no_ray64[1].is_none()));
+    if root.join("wave64").is_dir() {
+        assert_eq!(files.files.values().filter(|f| f.wave64_gi[0].is_some()).count(), WAVE64_GI_NAMES.len());
+    }
+    assert!(files.files.values().all(|f| f.wave64_gi[1].is_none()));
+    assert!(files.bundled);
+    assert_opt_in_miss_variants(&files,false);
+    assert_opt_in_water_variants(&files,false);
+    for (key, _) in ROADS {
+        let road = files.files.get(key).expect("generated compact road program");
+        assert!(packaged_road(*key, &road.bytes, files.bundled));
+    }
+
+    assert_eq!(REFUSED.load(Relaxed), before);
+}
+
+#[test]
+fn compact_manifest_rejects_missing_and_modified_binding_metadata() {
+    let normal = vec![
+        ("a.dxil".into(), "a".into()),
+        ("a.views".into(), "01".into()),
+        ("a.cbvs".into(), "0200".into()),
+        ("no-ray/b.dxil".into(), "b".into()),
+        ("no-ray64/b.dxil".into(), "c".into()),
+        ("nvidia-od/191ecaed66eea3b1.compute.dxil".into(), "d".into()),
+    ];
+    let mut compact = normal.clone();
+    compact[0].1 = "d".into();
+    assert!(compact_manifest(&normal, &compact).is_ok());
+    let mut incomplete_wave = normal.clone();
+    incomplete_wave.push((format!("wave64/{}", WAVE64_GI_NAMES[0]), "f".into()));
+    incomplete_wave.sort_unstable();
+    assert!(compact_manifest(&incomplete_wave, &incomplete_wave).is_err());
+    for name in &WAVE64_GI_NAMES[1..] {
+        incomplete_wave.push((format!("wave64/{name}"), "f".into()));
+    }
+    incomplete_wave.sort_unstable();
+    assert!(compact_manifest(&incomplete_wave, &incomplete_wave).is_ok());
+
+    compact[1].1 = "02".into();
+    assert!(compact_manifest(&normal, &compact).is_err());
+    compact[1].1 = normal[1].1.clone();
+    compact[2].1 = "0300".into();
+    assert!(compact_manifest(&normal, &compact).is_err());
+    assert!(compact_manifest(&normal, &normal[..3]).is_err());
+    assert_ne!(compact_manifest(&normal, &normal).unwrap(), compact_manifest(&normal, &{
+        let mut other = normal.clone(); other[0].1 = "e".into(); other
+    }).unwrap());
+}
+
 fn bundled_dir(dir: &Path) -> bool {
     if std::env::var_os("LARP_SHADER_REPLACE").is_none() {
         return true;
@@ -516,6 +926,10 @@ impl Replacements {
     /// must agree. A missing or refused sidecar never falls back to -O3.
     fn active(&self, key: ReplacementKey, use_od: bool) -> Option<&File> {
         let base = self.files.get(&key)?;
+        if !distant_shadow_allowed(key,self.bundled,vi8_shader::emit::sites::missed(),distant_shadow_miss_enabled()) ||
+            !vbuffer_miss_allowed(key,self.bundled,vi8_shader::emit::sites::missed(),vbuffer_miss_enabled()) {
+            return None;
+        }
         // rr-raw:begin
         // The raw reflections run their own form of this program, made from the title's. Asked
         // here: the folder is read before the settings are.
@@ -535,12 +949,23 @@ impl Replacements {
         ) {
             return None;
         }
-        if packaged_road(key, &base.bytes) && !road_supported(
-            vi8_shader::emit::view_heap_limit(),
-            vi8_shader::emit::heap_view_slot(),
-            crate::sampler::upscaler_bias_is_whole(),
-        ) {
-            return None;
+        if packaged_road(key, &base.bytes, self.bundled) {
+            let enabled = road_enabled();
+            let layout_ok = road_supported(
+                vi8_shader::emit::view_heap_limit(),
+                vi8_shader::emit::heap_view_slot(),
+                crate::sampler::upscaler_bias_is_whole(),
+            );
+            if !enabled || !layout_ok {
+                // Retain the same policy for lookups and warm-manifest
+                // identity. Do not confuse a deliberate fallback with a
+                // PSO creation failure or an invisible skipped draw.
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| tracing::info!(hash = %key.0,
+                    no_ray = vi8_shader::emit::sites::missed(), enabled, layout_ok,
+                    "bundled road shader uses title translation; LARP_ROAD_REPLACEMENT=1 opts into compatible layouts"));
+                return None;
+            }
         }
         if !self.needs_sidecar(key, use_od) {
             return Some(base);
@@ -553,6 +978,20 @@ impl Replacements {
                         od.views.clone_from(&base.views);
                         od.interface.clone_from(&base.interface);
                         od.heap = base.heap;
+                        od.cbvs.clone_from(&base.cbvs);
+                        od.srvs.clone_from(&base.srvs);
+                        od.srv_shift_dword = base.srv_shift_dword;
+                        od.tsrvs.clone_from(&base.tsrvs);
+                        od.tsrv_shift_dword = base.tsrv_shift_dword;
+                        od.tuavs.clone_from(&base.tuavs);
+                        if od.missing_promotion().is_some() { return None; }
+                        let mut refused = 0;
+                        if let Some(wide) = base.wide.as_deref() {
+                            let variant = path.parent()?.join("heap-2097152").join(path.file_name()?);
+                            od.wide = load_variant(&variant, &od, false, &mut refused)
+                                .filter(|variant| variant.bytes != wide.bytes).map(Box::new);
+                        }
+                        REFUSED.fetch_add(refused, Relaxed);
                         tracing::info!(file = %path.display(), "Blackwell 616-620: using -Od shadow replacement");
                         Some(od)
                     }
@@ -591,6 +1030,32 @@ impl Replacements {
             hash.update(key.1.as_bytes());
             hash.update(&(file.bytes.len() as u64).to_le_bytes());
             hash.update(&file.bytes);
+            let water_enabled=water_tuning_policy(key,self.bundled,vi8_shader::emit::sites::missed(),water_tuning_enabled());
+            // The water variant uses existing no-ray package directories,
+            // but must never perturb the normal shader identity while off.
+            if water_enabled {hash.update(b"Legacy-water-tuning");}
+            for (i,variant) in [file.wide.as_deref(), file.no_ray.as_deref(), file.no_ray_wide.as_deref(), file.no_ray64[0].as_deref(), file.no_ray64[1].as_deref()].into_iter().enumerate() {
+                let variant=if self.bundled && key==WATER_TUNING && i!=0 && !water_enabled {None} else {variant};
+                if let Some(variant) = variant {
+                    hash.update(&(variant.bytes.len() as u64).to_le_bytes());
+                    hash.update(&variant.bytes);
+                } else {
+                    hash.update(&0u64.to_le_bytes());
+                }
+            }
+            // Keep default cache identity unchanged. When explicitly enabled,
+            // include the option and both variant byte streams, even if missing.
+            if wave64_gi_requested() {
+                hash.update(b"Legacy-wave64-gi");
+                for variant in &file.wave64_gi {
+                    if let Some(variant) = variant {
+                        hash.update(&(variant.bytes.len() as u64).to_le_bytes());
+                        hash.update(&variant.bytes);
+                    } else {
+                        hash.update(&0u64.to_le_bytes());
+                    }
+                }
+            }
             hash.update(&[u8::from(file.heap)]);
             hash.update(&(file.views.len() as u64).to_le_bytes());
             for v in &file.views {
@@ -623,7 +1088,10 @@ impl Replacements {
                 hash.update(&[u_reg, slot, shape]);
                 hash.update(&entry.to_le_bytes());
             }
-            match &file.interface {
+            let submerged_allowed=key!=SUBMERGED_INTERFACE || submerged_interface_policy(
+                self.bundled,vi8_shader::emit::sites::missed(),vi8_shader::emit::host_wave64_only(),submerged_interface_enabled());
+            if self.bundled && key==SUBMERGED_INTERFACE && submerged_allowed {hash.update(b"Legacy-submerged-interface");}
+            match file.interface.as_ref().filter(|_|submerged_allowed) {
                 Some(iface) => {
                     hash.update(&[1]);
                     hash.update(&[u8::from(iface.group_base.is_some())]);
@@ -702,6 +1170,11 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         paths.into_iter().partition(|p| p.extension().is_some_and(|e| e == "interface"));
     let mut legacy = Vec::new();
     for path in paths {
+        if path.file_name().is_some_and(|v| v == COMPACT_MARKER) { continue; }
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()).filter(|n| retired(n)) {
+            tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
+            continue;
+        }
         match load_file(&path, bundled) {
             Ok((key, file)) => {
                 if key.1 == "compute" && legacy_tile_dxil(&file.bytes) {
@@ -906,16 +1379,39 @@ fn read(dir: &Path, bundled: bool) -> Result<Replacements, String> {
         );
         false
     });
+    for file in files.values_mut() {
+        let name = file.path.file_name().unwrap().to_owned();
+        file.wide = load_variant(&dir.join("heap-2097152").join(&name), file, false, &mut refused).map(Box::new);
+        file.no_ray64 = ["no-ray64", "no-ray64/heap-2097152"].map(|folder| {
+            load_variant(&dir.join(folder).join(&name), file, true, &mut refused)
+                .filter(|v| v.fixed_wave == Some(64)).map(Box::new)
+        });
+        file.no_ray = load_variant(&dir.join("no-ray").join(&name), file, true, &mut refused).map(Box::new);
+        file.no_ray_wide = load_variant(&dir.join("no-ray/heap-2097152").join(&name), file, true, &mut refused).map(Box::new);
+        if name.to_str().is_some_and(|name| WAVE64_GI_NAMES.contains(&name)) {
+            let narrow = load_wave64_gi(&dir.join("wave64").join(&name), file, &mut refused).map(Box::new);
+            let wide = file.wide.as_deref().and_then(|base| {
+                load_wave64_gi(&dir.join("wave64/heap-2097152").join(&name), base, &mut refused).map(Box::new)
+            });
+            file.wave64_gi = [narrow, wide];
+        }
+    }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
         usable = files.len(),
+        wide = files.values().filter(|f| f.wide.is_some()).count(),
+        wave64_gi_pairs = files.values().filter(|f| f.wave64_gi.iter().all(Option::is_some)).count(),
+        wave64_gi_requested = wave64_gi_requested(),
+        no_ray64_pairs = files.values().filter(|f| f.no_ray64.iter().all(Option::is_some)).count(),
+        no_ray = files.values().filter(|f| f.no_ray.is_some()).count(),
+        no_ray_wide = files.values().filter(|f| f.no_ray_wide.is_some()).count(),
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
         refused,
         "shader replacements: folder read"
     );
-    Ok(Replacements { files, shadow_od: OnceLock::new() })
+    Ok(Replacements { bundled, files, shadow_od: OnceLock::new() })
 }
 
 /// The (hash, stage name, stage) a file of the folder is for, by its name:
@@ -1247,6 +1743,79 @@ fn read_interface(path: &Path) -> Result<Interface, String> {
 
 /// A file of the folder: its key (hash, stage) and contents, or why it is
 /// refused.
+fn load_variant(path: &Path, base: &File, no_ray: bool, refused: &mut u64) -> Option<File> {
+    if !path.is_file() { return None; }
+    match load_file(path, path.ancestors().skip(1).any(bundled_dir)) {
+        Ok((_, mut variant)) if !no_ray || (!variant.requires_ray && Container::parse(&variant.bytes).ok().and_then(|c| c.part(FourCC::SFI0).map(|p| p.data.len() == 8)).unwrap_or(false)) => {
+            variant.interface.clone_from(&base.interface);
+            variant.cbvs.clone_from(&base.cbvs);
+            variant.srvs.clone_from(&base.srvs);
+            variant.srv_shift_dword = base.srv_shift_dword;
+            variant.tsrvs.clone_from(&base.tsrvs);
+            variant.tsrv_shift_dword = base.tsrv_shift_dword;
+            variant.tuavs.clone_from(&base.tuavs);
+            if !no_ray {
+                variant.views.clone_from(&base.views);
+                variant.heap = base.heap;
+            }
+            if variant.missing_promotion().is_some() {
+                *refused += 1;
+                return None;
+            }
+            Some(variant)
+        }
+        Ok(_) => {
+            *refused += 1;
+            tracing::warn!(file = %path.display(), "no-ray replacement still uses ray queries");
+            None
+        }
+        Err(why) => {
+            *refused += 1;
+            tracing::warn!(file = %path.display(), "shader variant refused: {why}");
+            None
+        }
+    }
+}
+
+fn load_wave64_gi(path: &Path, base: &File, refused: &mut u64) -> Option<File> {
+    if !path.is_file() { return None; }
+    let reject = |refused: &mut u64, why: &str| {
+        *refused += 1;
+        tracing::warn!(file = %path.display(), "Wave64 GI replacement refused: {why}");
+        None
+    };
+    if path.file_name() != base.path.file_name()
+        || !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| WAVE64_GI_NAMES.contains(&n))
+        || base.fixed_wave != Some(32) || base.requires_ray || !base.views.is_empty() || base.heap
+    {
+        return reject(refused, "not a reviewed, non-ray fixed-Wave32 GI base");
+    }
+    let variant = load_variant(path, base, false, refused)?;
+    if variant.fixed_wave != Some(64) || variant.requires_ray
+        || !variant.views.is_empty() || variant.heap
+        || !Container::parse(&variant.bytes).ok()
+            .and_then(|c| c.part(FourCC::SFI0).map(|p| p.data.len() == 8)).unwrap_or(false)
+    {
+        return reject(refused, "incorrect fixed wave size or ray binding");
+    }
+    let mut expected = base.bindings.clone();
+    let mut actual = variant.bindings.clone();
+    let sort = |bindings: &mut Vec<Binding>| {
+        bindings.sort_by_key(|b| (b.kind, b.space, b.lower, b.upper, b.resource_kind));
+    };
+    sort(&mut expected);
+    sort(&mut actual);
+    if expected != actual {
+        return reject(refused, "PSV bindings differ from matching heap-layout base");
+    }
+    // Enforce bundled layout rules even for custom folders selecting this
+    // specific built-in compatibility variant (34fb must stay unpromoted).
+    if let Err(why) = variant.validate_sidecars(true) {
+        return reject(refused, &why);
+    }
+    Some(variant)
+}
+
 fn load(path: &Path) -> Result<(ReplacementKey, File), String> {
     // The guarded variant may have changed since open().
     let (key, file) = load_file(path, path.parent().and_then(Path::parent).is_some_and(bundled_dir))?;
@@ -1277,6 +1846,9 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
         return Err("it has a root signature of its own (RTS0); the host's is made from the translation".to_owned());
     }
     let bindings = bindings(&c)?;
+    let requires_ray = bindings.iter().any(|b| b.structure())
+        || c.part(FourCC::SFI0).and_then(|p| <[u8; 8]>::try_from(p.data).ok()).is_some_and(|b| u64::from_le_bytes(b) & 0x10_0000 != 0);
+    let fixed_wave = c.part(FourCC::PSV0).and_then(|part| fixed_wave_requirement(part.data));
     let digest = vi8_shader::emit::container_digest(&bytes);
     let digest_set = bytes[4..20] != digest;
     if digest_set {
@@ -1290,6 +1862,7 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
         bytes,
         digest_set,
         bindings,
+        fixed_wave,
         views: Vec::new(),
         heap: false,
         cbvs: Vec::new(),
@@ -1299,8 +1872,23 @@ fn load_file(path: &Path, bundled: bool) -> Result<(ReplacementKey, File), Strin
         tsrv_shift_dword: None,
         tuavs: Vec::new(),
         interface: None,
+        requires_ray,
+        wide: None,
+        no_ray: None,
+        no_ray_wide: None, no_ray64: [None, None], wave64_gi: [None, None],
     };
     Ok(((hash, stage), file))
+}
+
+fn fixed_wave_requirement(psv: &[u8]) -> Option<u32> {
+    let word = |at: usize| Some(u32::from_le_bytes(psv.get(at..at + 4)?.try_into().ok()?));
+    let info = usize::try_from(word(0)?).ok()?;
+    if info < 24 || info > psv.len().saturating_sub(4) {
+        return None;
+    }
+    let min = word(20)?;
+    let max = word(24)?;
+    (min == max && matches!(min, 4 | 8 | 16 | 32 | 64 | 128)).then_some(min)
 }
 
 /// The resources a container binds by register (`PSV0`: the runtime
@@ -1461,6 +2049,33 @@ fn with_views(host: &HostShader, views: &[View]) -> Result<HostShader, String> {
     Ok(with)
 }
 
+/// A translated unbuilt console walk has the title address directory and
+/// faults in its root interface despite the replacement not reading either.
+/// If these remain, Plan::memory drops the new no-DXR dispatch. Remove only
+/// audited traversal roots and their host-generated constants, after checking
+/// the actual replacement PSV resource *ranges*. Do not compact user data.
+fn strip_empty_scene_walk(host:&mut HostShader,file:&File)->Result<(), &'static str> {
+    use vi8_shader::emit::{SLOT_MEMORY,SLOT_FAULTS,USER_MEMORY_BASE};
+    let traversal_srv=|slot:u8|slot==SLOT_MEMORY || is_rtas_slot(slot);
+    let traversal_uav=|slot:u8|slot==SLOT_FAULTS || slot==SLOT_RT_COUNTS ||
+        slot==crate::rt::SLOT_POOL || is_rtas_slot(slot);
+    if file.requires_ray || !file.views.is_empty() || file.heap ||
+        file.bindings.iter().any(|b|{
+            if b.space!=ROOT_CBV_SPACE {return false;}
+            if b.upper<b.lower {return true;}
+            (0..=255u8).any(|slot| (b.lower..=b.upper).contains(&u32::from(slot)) &&
+                ((matches!(b.kind,3..=5) && traversal_srv(slot)) ||
+                 (matches!(b.kind,6..=9) && traversal_uav(slot))))
+        }) {
+        return Err("empty-scene miss variant still binds a traversal resource");
+    }
+    host.root_srvs.retain(|&s|!traversal_srv(s));
+    host.root_uavs.retain(|&s|!traversal_uav(s));
+    host.user_data.retain(|u|!matches!(u.root,RootType::Other(k)
+        if k==USER_MEMORY_BASE || (USER_RTAS..USER_RTAS+u32::from(RTAS_VIEWS)).contains(&k)));
+    Ok(())
+}
+
 /// Puts the replacement for program `hash` of `stage`, if the folder has a
 /// usable one, in place of `host`'s code, with the structure views it
 /// declares added to the interface. The file's path when it did.
@@ -1479,6 +2094,14 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
             return None;
         }
     };
+    if files().bundled && vi8_shader::emit::sites::missed() &&
+        ReplacementHash::parse(hash).is_some_and(|h|DISTANT_SHADOW_MISS.iter().chain(std::iter::once(&VBUFFER_MISS)).any(|&(known,kind)|known==h && kind==stage)) {
+        if let Err(why)=strip_empty_scene_walk(&mut with,file) {
+            REFUSED.fetch_add(1,Relaxed);
+            tracing::warn!(hash,stage,why,"experimental empty-scene miss replacement refused");
+            return None;
+        }
+    }
     // Hand-written replacements read table CBVs/SRVs through `t252` (`SLOT_TABLES`)
     // and view shifts through `t253` (`SLOT_SHIFTS`), not promoted root CBVs/SRVs or
     // packed shifts. Normalize `with` BEFORE validating replacement bindings so
@@ -1673,6 +2296,10 @@ pub fn untranslated(hash: &str, stage: &str) {
 /// dwords are not where the layout says), as is a layout parameter of another
 /// kind.
 pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> Option<HostShader> {
+    if hash=="926c46bab3b86bd6" && stage=="compute" && !submerged_interface_policy(
+        files().bundled,vi8_shader::emit::sites::missed(),vi8_shader::emit::host_wave64_only(),submerged_interface_enabled()) {
+        return None;
+    }
     let file = file(hash, stage)?;
     let f = file.interface.as_ref()?;
     let refuse = |why: String| {
@@ -1698,6 +2325,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        mesh_emu: None,
         promoted_cbvs: Vec::new(),
         promoted_srvs: Vec::new(),
         promoted_table_srvs: Vec::new(),
@@ -1840,12 +2468,27 @@ mod tests {
         }
         for (key, digest) in super::ROADS {
             let mut bytes = vec![0; 32];
-            assert!(!super::packaged_road(*key, &bytes[..8]));
-            assert!(!super::packaged_road(*key, &bytes));
+            assert!(!super::packaged_road(*key, &bytes[..8], false));
+            assert!(!super::packaged_road(*key, &bytes, false));
+            assert!(super::packaged_road(*key, &bytes, true));
+            assert!(!super::packaged_road((key.0, "compute"), &bytes, true));
             bytes[4..20].copy_from_slice(digest);
-            assert!(super::packaged_road(*key, &bytes));
-            assert!(!super::packaged_road((key.0, "compute"), &bytes));
+            assert!(super::packaged_road(*key, &bytes, false));
+            assert!(!super::packaged_road((key.0, "compute"), &bytes, false));
         }
+    }
+
+    #[test]
+    fn road_replacement_defaults_to_translation_on_no_ray_and_can_opt_in() {
+        assert!(super::road_requested(false, None));
+        assert!(!super::road_requested(true, None));
+        assert!(!super::road_requested(false, Some(" off ")));
+        assert!(super::road_requested(true, Some(" on ")));
+        assert!(!super::road_requested(true, Some("unknown")));
+        // The option can only select a candidate; unsupported heap/bias
+        // still fails the independent layout gate.
+        assert!(!super::road_supported(999_999, 901_695, true));
+        assert!(!super::road_supported(2_097_151, 1_703_935, true));
     }
 
     /// The selection and the warm manifest agree in each configuration, and a
@@ -1868,7 +2511,8 @@ mod tests {
             for (n, case) in cases.iter().enumerate() {
                 let mut child = std::process::Command::new(std::env::current_exe().unwrap());
                 child.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"]);
-                child.env(CHILD, n.to_string()).env_remove(crate::mip_bias::SWITCH);
+                child.env(CHILD, n.to_string()).env_remove(crate::mip_bias::SWITCH)
+                    .env_remove("LARP_ROAD_REPLACEMENT").env_remove("LARP_RT_MISS");
                 if let Some(value) = case.3 {
                     child.env(crate::mip_bias::SWITCH, value);
                 }
@@ -1897,14 +2541,61 @@ mod tests {
                     }
                     files.insert(*key, file);
                 }
-                Replacements { files, shadow_od: OnceLock::new() }
+                Replacements { bundled: false, files, shadow_od: OnceLock::new() }
             };
             let without = folder(None).identity(false);
             assert_eq!(folder(Some(true)).active(*key, false).is_some(), used);
             assert_eq!(folder(Some(true)).identity(false) != without, used);
             assert!(folder(Some(false)).active(*key, false).is_some());
             assert_ne!(folder(Some(false)).identity(false), without);
+            // A rebuilt signed file in a normal or compact bundled pack
+            // must NOT become an unrestricted custom file because its
+            // digest differs from the upstream compiler's.
+            let mut rebuilt = folder(Some(false));
+            rebuilt.bundled = true;
+            assert_eq!(rebuilt.active(*key, false).is_some(), used);
+            assert_eq!(rebuilt.identity(false) != without, used);
         }
+    }
+
+    #[test]
+    fn rebuilt_road_no_ray_policy_and_manifest_agree() {
+        const CHILD: &str = "LARP_TEST_ROAD_NODXR";
+        let cases = [
+            (false, None, true),
+            (true, None, false),
+            (true, Some("1"), true),
+            (false, Some("0"), false),
+        ];
+        let Ok(case) = std::env::var(CHILD) else {
+            for (n, (_, asked, _)) in cases.iter().enumerate() {
+                let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+                command.args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
+                    .env(CHILD, n.to_string()).env_remove("LARP_RT_MISS")
+                    .env_remove("LARP_ROAD_REPLACEMENT").env_remove(crate::mip_bias::SWITCH);
+                if let Some(asked) = asked { command.env("LARP_ROAD_REPLACEMENT", asked); }
+                let result = command.output().unwrap();
+                let stdout = String::from_utf8_lossy(&result.stdout);
+                assert!(result.status.success() && stdout.contains("1 passed;"), "{stdout}");
+            }
+            return;
+        };
+        let (no_ray, _, used) = cases[case.parse::<usize>().unwrap()];
+        crate::descriptor::translate_as_host(999_999);
+        crate::sampler::ask_texture_sharpness(0);
+        vi8_shader::emit::sites::set_host_no_rt(no_ray);
+        let (key, _) = super::ROADS[0];
+        let other = (ReplacementHash(42), "pixel");
+        let base = Replacements { bundled: true, files: [(other, test_file(4))].into(), shadow_od: OnceLock::new() };
+        let mut rebuilt = Replacements { bundled: true, files: [(other, test_file(4)), (key, test_file(7))].into(), shadow_od: OnceLock::new() };
+        // New compiler bytes deliberately do not match the old digest.
+        assert!(super::packaged_road(key, &rebuilt.files[&key].bytes, true));
+        assert!(!super::packaged_road(key, &rebuilt.files[&key].bytes, false));
+        assert_eq!(rebuilt.active(key, false).is_some(), used);
+        assert_eq!(rebuilt.identity(false) != base.identity(false), used);
+        // Explicit custom shader packs keep their own substitution.
+        rebuilt.bundled = false;
+        assert!(rebuilt.active(key, false).is_some());
     }
 
     /// `larp translate` without a device or a layout: looking a replacement up
@@ -1928,6 +2619,8 @@ mod tests {
                     .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
                     .env(CHILD, n.to_string())
                     .env_remove(crate::mip_bias::SWITCH)
+                    .env_remove("LARP_ROAD_REPLACEMENT")
+                    .env_remove("LARP_RT_MISS")
                     .output()
                     .unwrap();
                 let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1954,7 +2647,7 @@ mod tests {
             }
             files.insert(key, file);
         }
-        assert!(super::FOLDER.set(Ok(Replacements { files, shadow_od: OnceLock::new() })).is_ok());
+        assert!(super::FOLDER.set(Ok(Replacements { bundled: false, files, shadow_od: OnceLock::new() })).is_ok());
         let told = || {
             use vi8_shader::emit;
             (emit::view_heap_limit(), emit::view_title_limit(), emit::settings_generation())
@@ -2028,6 +2721,24 @@ mod tests {
 
     // #1107: verify the actual DXIL and its fixed bindings even on a
     // build machine where the Radeon/Wine replacement stays inactive.
+    #[test]
+    #[ignore = "requires the generated Windows shader pack"]
+    fn packaged_wave64_pairs() {
+        let pack = super::read(&packaged_dir(), true).unwrap();
+        let mut pairs = 0;
+        for base in pack.files.values().filter(|f| f.no_ray64.iter().any(Option::is_some)) {
+            assert!(base.requires_ray || !base.views.is_empty() || base.heap);
+            for (i, regular) in [&base.no_ray, &base.no_ray_wide].into_iter().enumerate() {
+                assert_eq!(regular.as_ref().unwrap().fixed_wave, Some(32));
+                let native = base.no_ray64[i].as_ref().unwrap();
+                assert_eq!(native.fixed_wave, Some(64));
+                assert!(!native.requires_ray);
+            }
+            pairs += 1;
+        }
+        assert_eq!(pairs, 12);
+    }
+
     #[test]
     #[ignore = "requires the unpacked release or LARP_SHADER_REPLACE"]
     fn packaged_facial_rig_uses_only_user_data_and_the_table_srv() {
@@ -2116,12 +2827,36 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[test]
+    fn wave64_gi_is_opt_in_strict_and_layout_specific() {
+        let mut base = test_file(1);
+        base.fixed_wave = Some(32);
+        let mut narrow = test_file(2);
+        narrow.fixed_wave = Some(64);
+        let mut wide = test_file(3);
+        wide.fixed_wave = Some(64);
+        base.wave64_gi = [Some(Box::new(narrow)), Some(Box::new(wide))];
+        let select = |enabled, host, no_ray, wide| {
+            super::select_wave64_gi(enabled, host, no_ray, &base, wide, &base).map(|f| f.bytes[0])
+        };
+        assert_eq!(select(false, true, false, false), None);
+        assert_eq!(select(true, false, false, false), None);
+        assert_eq!(select(true, true, true, false), None);
+        assert_eq!(select(true, true, false, false), Some(2));
+        assert_eq!(select(true, true, false, true), Some(3));
+        base.wave64_gi[1].as_mut().unwrap().requires_ray = true;
+        assert!(super::select_wave64_gi(true, true, false, &base, true, &base).is_none());
+        base.wave64_gi[0].as_mut().unwrap().fixed_wave = None;
+        assert!(super::select_wave64_gi(true, true, false, &base, false, &base).is_none());
+    }
+
     fn test_file(byte: u8) -> File {
         File {
             path: std::env::temp_dir()
                 .join(format!("missing-shadow-{}", std::process::id()))
                 .join("191ecaed66eea3b1.compute.dxil"),
             bytes: vec![byte],
+            fixed_wave: None, requires_ray: false, wide: None, no_ray: None, no_ray_wide: None, no_ray64: [None, None], wave64_gi: [None, None],
             digest_set: false,
             bindings: vec![],
             views: vec![],
@@ -2134,6 +2869,88 @@ mod tests {
             tuavs: Vec::new(),
             interface: None,
         }
+    }
+
+    #[test]
+    fn distant_shadow_miss_policy_and_prunes_only_unbound_walk_roots() {
+        use super::{RootType,UserData,SLOT_TABLES,SLOT_RTAS,USER_RTAS,ROOT_CBV_SPACE};
+        use vi8_shader::emit::{SLOT_MEMORY,SLOT_FAULTS,USER_MEMORY_BASE};
+        for key in super::DISTANT_SHADOW_MISS {
+            assert!(!super::distant_shadow_allowed(key,true,true,false));
+            assert!(super::distant_shadow_allowed(key,true,true,true));
+            assert!(super::distant_shadow_allowed(key,true,false,false));
+            assert!(super::distant_shadow_allowed(key,false,true,false));
+        }
+        assert!(super::distant_shadow_allowed(super::FACE_RIG,true,true,false));
+        assert!(!super::distant_shadow_requested(None));
+        assert!(super::distant_shadow_requested(Some(" 1 ")));
+        assert!(!super::distant_shadow_requested(Some("true")));
+        let mut file=test_file(1);
+        let mut host=vi8_shader::emit::host::stub_ps();
+        host.root_srvs=vec![1,SLOT_TABLES,SLOT_MEMORY,SLOT_RTAS];
+        host.root_uavs=vec![2,SLOT_FAULTS,super::SLOT_RT_COUNTS,crate::rt::SLOT_POOL];
+        host.user_data=vec![
+            UserData{index:3,slot:0,root:RootType::Constants,dword:0},
+            UserData{index:16,slot:0,root:RootType::Other(USER_MEMORY_BASE),dword:0},
+            UserData{index:17,slot:0,root:RootType::Other(USER_RTAS),dword:0},
+        ];
+        file.bindings=vec![super::Binding{kind:4,space:ROOT_CBV_SPACE,lower:253,upper:254,resource_kind:Some(11)}];
+        assert!(super::strip_empty_scene_walk(&mut host,&file).is_err());
+        assert_eq!(host.root_srvs,vec![1,SLOT_TABLES,SLOT_MEMORY,SLOT_RTAS]);
+        assert_eq!(host.user_data.len(),3);
+        file.bindings=vec![super::Binding{kind:4,space:ROOT_CBV_SPACE,lower:u32::from(SLOT_TABLES),upper:u32::from(SLOT_TABLES),resource_kind:Some(11)}];
+        super::strip_empty_scene_walk(&mut host,&file).unwrap();
+        assert_eq!(host.root_srvs,vec![1,SLOT_TABLES]);
+        assert_eq!(host.root_uavs,vec![2]);
+        assert_eq!(host.user_data.len(),1);assert_eq!(host.user_data[0].index,3);
+    }
+
+    #[test]
+    fn vbuffer_miss_is_independent_and_opt_in() {
+        let key=super::VBUFFER_MISS;
+        assert!(!super::vbuffer_miss_allowed(key,true,true,false));
+        assert!(super::vbuffer_miss_allowed(key,true,true,true));
+        assert!(super::vbuffer_miss_allowed(key,true,false,false));
+        assert!(super::vbuffer_miss_allowed(key,false,true,false));
+        assert!(super::distant_shadow_allowed(key,true,true,false));
+        for shadow in super::DISTANT_SHADOW_MISS {
+            assert!(super::vbuffer_miss_allowed(shadow,true,true,false));
+        }
+    }
+
+    #[test]
+    fn community_water_modes_are_independent_strict_and_opt_in() {
+        use super::{WATER_TUNING,SUBMERGED_INTERFACE};
+        for (bundled,miss,enabled) in [(true,true,false),(true,false,true),(false,true,true)] {
+            assert!(!super::water_tuning_policy(WATER_TUNING,bundled,miss,enabled));
+        }
+        assert!(super::water_tuning_policy(WATER_TUNING,true,true,true));
+        assert!(!super::water_tuning_policy(SUBMERGED_INTERFACE,true,true,true));
+        assert!(!super::submerged_interface_policy(true,true,true,false));
+        assert!(!super::submerged_interface_policy(true,true,false,true));
+        assert!(!super::submerged_interface_policy(true,false,true,true));
+        assert!(super::submerged_interface_policy(true,true,true,true));
+        assert!(super::submerged_interface_policy(false,false,false,false));
+        let mut base=test_file(1);
+        base.wide=Some(Box::new(test_file(2)));
+        base.no_ray=Some(Box::new(test_file(3)));
+        base.no_ray_wide=Some(Box::new(test_file(4)));
+        assert_eq!(super::select_water_tuning(&base,false).map(|f|f.bytes[0]),Some(3));
+        assert_eq!(super::select_water_tuning(&base,true).map(|f|f.bytes[0]),Some(4));
+        base.no_ray_wide.as_mut().unwrap().fixed_wave=Some(32);
+        assert!(super::select_water_tuning(&base,true).is_none());
+        assert!(super::select_water_tuning(&base,false).is_some());
+        base.no_ray.as_mut().unwrap().bindings.push(super::Binding{
+            kind:1,space:0,lower:0,upper:0,resource_kind:None});
+        assert!(super::select_water_tuning(&base,false).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires generated developer replacement pack"]
+    fn packaged_distant_shadow_miss_contract() {
+        let pack=super::read(&packaged_dir(),true).unwrap();
+        super::assert_opt_in_miss_variants(&pack,true);
+        super::assert_opt_in_water_variants(&pack,true);
     }
 
     #[test]
@@ -2229,6 +3046,7 @@ mod tests {
         let pixel = (SHADOW.0, "pixel");
         let other = (ReplacementHash(42), "compute");
         let folder = |base, od: Option<u8>| Replacements {
+            bundled: false,
             files: [(SHADOW, file(base)), (pixel, file(3)), (other, file(4))].into(),
             shadow_od: od.map_or_else(OnceLock::new, |byte| OnceLock::from(Some(file(byte)))),
         };
@@ -2294,10 +3112,11 @@ mod tests {
         let raw = case.ends_with('1');
         let other = (ReplacementHash(42), "compute");
         let with = Replacements {
+            bundled: false,
             files: [(super::RAW_MATERIAL, test_file(7)), (other, test_file(4))].into(),
             shadow_od: OnceLock::new(),
         };
-        let without = Replacements { files: [(other, test_file(4))].into(), shadow_od: OnceLock::new() };
+        let without = Replacements { bundled: false, files: [(other, test_file(4))].into(), shadow_od: OnceLock::new() };
         assert_eq!(crate::rrraw::requested(), raw);
         assert_eq!(with.active(super::RAW_MATERIAL, false).is_none(), raw);
         assert_eq!(with.active(other, false).unwrap().bytes, [4]);
@@ -2388,6 +3207,7 @@ mod tests {
             promoted_table_srvs: vec![(0, 0, 3, 2)],
             promoted_bundle: 0,
             promoted_samplers: Vec::new(),
+            mesh_emu: None,
             promoted_table_uavs: vec![(0, 1, 16, 2), (2, 1, 18, 2)],
             raw_uav_shift_base: 0,
             packed_shifts: false,
@@ -2416,6 +3236,11 @@ mod tests {
             bytes: vec![1],
             digest_set: false,
             bindings: Vec::new(),
+            fixed_wave: None,
+            requires_ray: false,
+            wide: None,
+            no_ray: None,
+            no_ray_wide: None, no_ray64: [None, None], wave64_gi: [None, None],
             views: Vec::new(),
             interface: None,
             heap: false,
@@ -2439,6 +3264,7 @@ mod tests {
         assert!(tuav_file.uses_promoted_bindings());
 
         let folder = Replacements {
+            bundled: false,
             files: std::collections::HashMap::from([(promoted_key, promoted_file), (plain_key, plain_file)]),
             shadow_od: OnceLock::new(),
         };
@@ -2454,9 +3280,12 @@ mod tests {
             vi8_shader::emit::promote_bindings_enabled()
         );
 
-        // Validate all 16 sidecar files for the 4 promoted replacements in `shaders/replace/`.
+        // Validate all 12 sidecar files for the 3 promoted replacements in `shaders/replace/`.
         let replace_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
-        for hash in ["2dc364df5d3278b8", "34fb51b8a0312e82", "940c2635dc1312f4", "f0c91b4d2578f5bf"] {
+        for ext in ["cbvs", "srvs", "tsrvs", "tuavs"] {
+            assert!(!replace_dir.join(format!("34fb51b8a0312e82.compute.{ext}")).exists());
+        }
+        for hash in ["2dc364df5d3278b8", "940c2635dc1312f4", "f0c91b4d2578f5bf"] {
             let cbvs = super::read_cbvs(&replace_dir.join(format!("{hash}.compute.cbvs")))
                 .unwrap_or_else(|e| panic!("{hash}.cbvs: {e}"));
             let (_, srvs) = super::read_srvs(&replace_dir.join(format!("{hash}.compute.srvs")))

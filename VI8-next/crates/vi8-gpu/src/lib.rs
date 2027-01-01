@@ -33,6 +33,7 @@ mod heaps;
 mod refill;
 mod sparse;
 pub mod cardmem;
+mod copyheaps;
 mod hostmem;
 mod poolheap;
 mod ownedslab;
@@ -57,7 +58,9 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+mod fgcar;
 pub mod framewarp;
+mod hudless;
 pub mod rr;
 pub mod rrraw;
 pub(crate) mod mip_bias;
@@ -65,6 +68,7 @@ pub mod ffx;
 pub mod fsr;
 pub mod xess;
 pub mod xefg;
+mod mvfg;
 mod fsrfg;
 mod cache_gc;
 pub mod capture;
@@ -126,6 +130,7 @@ pub use sampler::{
     ask_aniso16, ask_manual_mip_bias, ask_texture_sharpness, parse_texture_sharpness, sampler_options,
     upscaler_bias_is_whole, with_asked_samplers,
 };
+mod sessionwatch;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;
@@ -140,6 +145,9 @@ pub fn installed_ram() -> u64 {
 mod shadow;
 mod safecopy;
 mod staging;
+mod ambient;
+mod mesh_emu;
+mod benchmark;
 #[cfg(feature = "diagnostics")]
 mod nullviews;
 #[cfg(feature = "diagnostics")]
@@ -250,3 +258,5 @@ fn enabled_by_default(name: &str) -> bool {
         value == "0" || value.eq_ignore_ascii_case("off")
     })
 }
+
+mod write_ranges;

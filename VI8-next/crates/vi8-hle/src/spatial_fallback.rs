@@ -325,6 +325,20 @@ struct Backoff {
     /// title re-entering) neither enumerates endpoints nor calls the title's
     /// initializer alongside it.
     in_progress: bool,
+    /// Whether the "found no working output" info has been logged in this
+    /// continuous failure streak.
+    no_output_logged: bool,
+    /// Last selected-endpoint failure that produced a warning, so repeated
+    /// retries against the same broken endpoint stay quiet.
+    last_endpoint_failure: Option<EndpointFailureKey>,
+}
+
+/// Identity of the selected-endpoint failure used to deduplicate its warning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EndpointFailureKey {
+    endpoint_id: String,
+    failing_step: &'static str,
+    hr_desc: String,
 }
 
 impl Backoff {
@@ -332,13 +346,42 @@ impl Backoff {
         self.failed_at
             .is_some_and(|at| now.saturating_duration_since(at) < RECOVERY_BACKOFF)
     }
+
+    /// Returns true the first time this failure identity is seen until a
+    /// different failure identity or a successful recovery.
+    fn should_warn_endpoint(&mut self, key: EndpointFailureKey) -> bool {
+        if self.last_endpoint_failure.as_ref() == Some(&key) {
+            false
+        } else {
+            self.last_endpoint_failure = Some(key);
+            true
+        }
+    }
+
+    /// Returns true once per continuous failure streak for the
+    /// "found no working output" info.
+    fn should_log_no_output(&mut self) -> bool {
+        if self.no_output_logged {
+            false
+        } else {
+            self.no_output_logged = true;
+            true
+        }
+    }
+
+    /// Clears failure deduplication after a successful title init/recovery.
+    fn recovered(&mut self) {
+        self.failed_at = None;
+        self.no_output_logged = false;
+        self.last_endpoint_failure = None;
+    }
 }
 
-static BACKOFF: Mutex<Backoff> = Mutex::new(Backoff { failed_at: None, in_progress: false });
+static BACKOFF: Mutex<Backoff> = Mutex::new(Backoff { failed_at: None, in_progress: false, no_output_logged: false, last_endpoint_failure: None });
 /// The same for a controller's output, so that Windows moving the sound to one
 /// is not held up by the failures of the output before it.
 #[cfg(windows)]
-static CONTROLLER_BACKOFF: Mutex<Backoff> = Mutex::new(Backoff { failed_at: None, in_progress: false });
+static CONTROLLER_BACKOFF: Mutex<Backoff> = Mutex::new(Backoff { failed_at: None, in_progress: false, no_output_logged: false, last_endpoint_failure: None });
 
 /// Clears [`Backoff::in_progress`] when the pass that set it ends, by return
 /// or by panic.
@@ -371,9 +414,18 @@ fn with_backoff(
     };
     let ret = pass();
     let recovered = ret & 0xFF != 0;
-    state().failed_at = (!recovered).then(&clock);
+    let log_no_output = {
+        let mut state = state();
+        if recovered {
+            state.recovered();
+            false
+        } else {
+            state.failed_at = Some(clock());
+            state.should_log_no_output()
+        }
+    };
     drop(running);
-    if !recovered {
+    if log_no_output {
         tracing::info!(
             "audio: spatial fallback found no working output; the next attempt is in {} s",
             RECOVERY_BACKOFF.as_secs()
@@ -447,7 +499,7 @@ unsafe extern "system" fn hook_spatial_init(
     // SAFETY: forwarding the title's exact arguments to the original function.
     let ret = unsafe { orig(this, device, headphones, device_changed, config) };
     if ret & 0xFF != 0 {
-        BACKOFF.lock().unwrap_or_else(PoisonError::into_inner).failed_at = None;
+        BACKOFF.lock().unwrap_or_else(PoisonError::into_inner).recovered();
         let init_us = started.elapsed().as_micros() as u64;
         #[cfg(windows)]
         let (endpoint, spatial_formats, mix_format) =
@@ -481,11 +533,21 @@ unsafe extern "system" fn hook_spatial_init(
     // Failure path: guard against any panic unwinding across the FFI boundary.
     #[cfg(windows)]
     {
-        with_backoff(&BACKOFF, Instant::now, ret, || {
+        let backoff = &BACKOFF;
+        with_backoff(backoff, Instant::now, ret, || {
             match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // SAFETY: inside the title's audio init call with valid arguments.
                 unsafe {
-                    recover_spatial_init(orig, this, device, headphones, device_changed, config, started)
+                    recover_spatial_init(
+                        orig,
+                        this,
+                        device,
+                        headphones,
+                        device_changed,
+                        config,
+                        started,
+                        backoff,
+                    )
                 }
             })) {
                 Ok(recovered) => recovered,
@@ -557,7 +619,7 @@ mod win_probe {
     use windows::core::{GUID, Interface};
 
     use super::{
-        CandidateInfo, FORCE_STEREO_ADDR, Opened, SpatialInitFn, SpatialStep,
+        Backoff, CandidateInfo, EndpointFailureKey, FORCE_STEREO_ADDR, Opened, SpatialInitFn, SpatialStep,
         headphones_flag_for_form_factor, may_reenter, open, rank_fallback_candidates,
         retry_with_force_stereo,
     };
@@ -923,6 +985,7 @@ mod win_probe {
         device_changed: u32,
         config: *const c_void,
         started: std::time::Instant,
+        backoff: &std::sync::Mutex<Backoff>,
     ) -> u32 {
         // SAFETY (each `may_reenter`): `this` is the title's manager, as the
         // initializer was given it.
@@ -940,15 +1003,36 @@ mod win_probe {
                 Some(code) => format!("0x{code:08x}"),
                 None => "unavailable".to_string(),
             };
-            tracing::warn!(
-                endpoint = probe.friendly_name.as_deref().unwrap_or("<unknown>"),
-                endpoint_id = probe.id.as_deref().unwrap_or("<unknown>"),
-                form_factor = ?probe.form_factor,
+            let failure = EndpointFailureKey {
+                endpoint_id: probe
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| "<unknown>".to_string()),
                 failing_step,
-                hresult = %hr_desc,
-                spatial_formats = fmt_count,
-                "audio: spatial init failed on selected endpoint"
-            );
+                hr_desc: hr_desc.clone(),
+            };
+            let should_warn = backoff
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .should_warn_endpoint(failure);
+            if should_warn {
+                tracing::warn!(
+                    endpoint = probe.friendly_name.as_deref().unwrap_or("<unknown>"),
+                    endpoint_id = probe.id.as_deref().unwrap_or("<unknown>"),
+                    form_factor = ?probe.form_factor,
+                    failing_step,
+                    hresult = %hr_desc,
+                    spatial_formats = fmt_count,
+                    "audio: spatial init failed on selected endpoint"
+                );
+            } else {
+                tracing::trace!(
+                    endpoint_id = probe.id.as_deref().unwrap_or("<unknown>"),
+                    failing_step,
+                    hresult = %hr_desc,
+                    "audio: spatial init still failing on selected endpoint"
+                );
+            }
 
             // Same-device stereo retry if ISpatialAudioClient itself works.
             if probe.spatial.ready() {
@@ -1168,6 +1252,7 @@ mod tests {
                     0,
                     std::ptr::null(),
                     Instant::now(),
+                    &BACKOFF,
                 )
             };
             assert_eq!(ret, 0);
@@ -1221,6 +1306,49 @@ mod tests {
         // A recovery clears the wait: the next failure is tried at once.
         assert_eq!(attempt(t0 + ms(4_100), 0), 0);
         assert_eq!(passes.get(), 4);
+    }
+
+    #[test]
+    fn selected_endpoint_warning_is_deduplicated_until_key_change_or_recovery() {
+        let mut backoff = Backoff::default();
+        let key = |endpoint: &str, step: &'static str, hr: &str| EndpointFailureKey {
+            endpoint_id: endpoint.to_string(),
+            failing_step: step,
+            hr_desc: hr.to_string(),
+        };
+
+        assert!(backoff.should_warn_endpoint(key("{endpoint-a}", "Activate", "0x80070057")));
+        assert!(!backoff.should_warn_endpoint(key("{endpoint-a}", "Activate", "0x80070057")));
+        // Switching endpoint or failure step/HRESULT re-allows the warning.
+        assert!(backoff.should_warn_endpoint(key("{endpoint-b}", "Activate", "0x80070057")));
+        assert!(backoff.should_warn_endpoint(key("{endpoint-b}", "GetCount", "0x80070057")));
+        assert!(backoff.should_warn_endpoint(key("{endpoint-b}", "GetCount", "unavailable")));
+        // Returning to an earlier endpoint still differs from the last warned one.
+        assert!(backoff.should_warn_endpoint(key("{endpoint-a}", "Activate", "0x80070057")));
+        assert!(!backoff.should_warn_endpoint(key("{endpoint-a}", "Activate", "0x80070057")));
+
+        // A successful recovery resets deduplication for the same endpoint.
+        backoff.recovered();
+        assert!(backoff.should_warn_endpoint(key("{endpoint-a}", "Activate", "0x80070057")));
+    }
+
+    #[test]
+    fn no_output_info_is_logged_once_per_failure_streak_and_reset_on_recovery() {
+        let backoff = Mutex::new(Backoff::default());
+        let t0 = Instant::now();
+        let attempt = |at: Instant, result: u32| with_backoff(&backoff, || at, 0x100, || result);
+
+        // First failed pass reports once; a later failed pass stays quiet.
+        assert_eq!(attempt(t0, 0), 0);
+        assert!(backoff.lock().unwrap().no_output_logged);
+        assert_eq!(attempt(t0 + RECOVERY_BACKOFF, 0), 0);
+        assert!(backoff.lock().unwrap().no_output_logged);
+
+        // Successful recovery clears the flag, so the next failed streak logs again.
+        assert_eq!(attempt(t0 + RECOVERY_BACKOFF * 2, 1), 1);
+        assert!(!backoff.lock().unwrap().no_output_logged);
+        assert_eq!(attempt(t0 + RECOVERY_BACKOFF * 3, 0), 0);
+        assert!(backoff.lock().unwrap().no_output_logged);
     }
 
     /// While a pass runs, a second call (from another thread, or re-entered

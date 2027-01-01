@@ -2854,6 +2854,7 @@ impl Recording {
             inner.progress_waiters += 1;
         }
         self.waiters.fetch_add(1, AcqRel);
+        let _noted = crate::stall::doing(crate::stall::Doing::ThinWait, 0);
         // Publish the waiter before donating so the next chunk cannot
         // mistake this for a completed external call and immediately demote.
         boost_owner(self, true);
@@ -5290,6 +5291,7 @@ fn translate_run<'a>(
                     word(w, 4) as u32,
                 );
                 super::with_back_state(back, |host, s| {
+                    host.flush_mesh_emu();
                     s.draw_indexed(host, indices, instances, first, base, first_instance)
                 });
             }
@@ -5303,6 +5305,7 @@ fn translate_run<'a>(
                     word(w, 3) as u32,
                 );
                 super::with_back_state(back, |host, s| {
+                    host.flush_mesh_emu();
                     s.draw(host, vertices, instances, first, first_instance)
                 });
             }
@@ -5310,7 +5313,7 @@ fn translate_run<'a>(
                 let _zone = vi8_tracy::zone_fine!("list: dispatch");
                 counts.dispatches += 1;
                 let (x, y, z) = (word(w, 0) as u32, word(w, 1) as u32, word(w, 2) as u32);
-                super::with_back_state(back, |host, s| s.dispatch(host, x, y, z, false, word(w, 3)));
+                super::with_back_state(back, |host, s| { host.flush_mesh_emu(); s.dispatch(host, x, y, z, false, word(w, 3)) });
             }
             plain_op::DISPATCH_X => {
                 let _zone = vi8_tracy::zone_fine!("list: dispatch");
@@ -5324,7 +5327,7 @@ fn translate_run<'a>(
                 #[cfg(feature = "diagnostics")]
                 super::note_dispatch_x_flags(flags);
                 let threads = flags & super::USE_THREAD_DIMENSIONS != 0;
-                super::with_back_state(back, |host, s| s.dispatch(host, x, y, z, threads, word(w, 4)));
+                super::with_back_state(back, |host, s| { host.flush_mesh_emu(); s.dispatch(host, x, y, z, threads, word(w, 4)) });
             }
             plain_op::DISPATCH_MESH => {
                 let _zone = vi8_tracy::zone_fine!("list: mesh dispatch");

@@ -226,6 +226,19 @@ fn stats() -> &'static Mutex<Stats> {
     STATS.get_or_init(Mutex::default)
 }
 
+fn peer_auto_already_supplied(mode: Mode, secondary: bool) -> bool {
+    secondary && matches!(mode, Mode::Auto | Mode::AutoSoft)
+}
+
+#[test]
+fn peer_secondary_bias_is_not_counted_twice() {
+    assert!(peer_auto_already_supplied(Mode::Auto, true));
+    assert!(peer_auto_already_supplied(Mode::AutoSoft, true));
+    assert!(!peer_auto_already_supplied(Mode::Auto, false));
+    assert!(!peer_auto_already_supplied(Mode::Offset(-0.5), true));
+    assert!(!peer_auto_already_supplied(Mode::Off, true));
+}
+
 pub(crate) fn adjust_console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     adjust_beside(crate::sampler::console(words), || crate::sampler::takes_upscaler_bias(words))
 }

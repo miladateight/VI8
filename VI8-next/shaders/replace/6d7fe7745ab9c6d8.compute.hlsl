@@ -129,11 +129,13 @@ struct BindlessCBV_1_1_1
 
 ByteAddressBuffer _50 : register(t252, space1);
 // The host top level of structure view 0 (table at root parameter 1, +0x20: sites 1, 3, 5, 6).
+#ifndef LARP_NO_RAY_TRACING
 RaytracingAccelerationStructure scene0 : register(t248, space1);
 // The host top level of structure view 1 (table at root parameter 1, +0x80: sites 2, 4).
 RaytracingAccelerationStructure scene1 : register(t249, space1);
 // The host top level of structure view 2 (table at root parameter 1, +0xE0: site 7).
 RaytracingAccelerationStructure scene2 : register(t250, space1);
+#endif
 // The layer's copies of its bottom levels' triangle positions (crates/vi8-gpu/src/rt.rs, Range):
 // a copy is dword 0 the geometries G, dwords 1..G each geometry's first triangle, dword G + 1 the
 // triangles, then from byte 4 (G + 2) 36 bytes a triangle: its vertices' float3 in index order,
@@ -166,7 +168,7 @@ uint rt_triangle(uint copy, uint geometry, uint primitive)
 // Diagnostic builds add the active lanes where `lanes` holds to counter `i`, once a wave.
 void rt_count(uint i, bool lanes)
 {
-#ifdef LARP_RT_COUNTS
+#if defined(LARP_RT_COUNTS) && !defined(LARP_NO_RAY_TRACING)
     uint n = WaveActiveCountBits(lanes);
     if (WaveIsFirstLane() && n != 0u)
     {
@@ -1010,6 +1012,7 @@ void comp_main()
                                             float rq_tmax = asfloat(_12682);
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
+#ifndef LARP_NO_RAY_TRACING
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                 RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _742, rq_ray);
@@ -1506,6 +1509,7 @@ void comp_main()
                                                     rq1_tri = rt_triangle(rt_instances0.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
                                                     rq1_o2w = rq.CommittedObjectToWorld3x4();
                                                 }
+#endif
                                             }
                                         }
                                         // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
@@ -2907,6 +2911,7 @@ void comp_main()
                                                 float rq_tmax = asfloat(_17135);
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
+#ifndef LARP_NO_RAY_TRACING
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     rq.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _742, rq_ray);
@@ -3566,6 +3571,7 @@ void comp_main()
                                                         rq25_tri = rt_triangle(rt_instances1.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
                                                         rq25_o2w = rq.CommittedObjectToWorld3x4();
                                                     }
+#endif
                                                 }
                                             }
                                             // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
@@ -3773,6 +3779,7 @@ void comp_main()
                                                             float rq_tmax = asfloat(_20356);
                                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                             {
+#ifndef LARP_NO_RAY_TRACING
                                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                                 RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _742, rq_ray);
@@ -4234,6 +4241,7 @@ void comp_main()
                                                                     rq25_tri = rt_triangle(rt_instances0.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
                                                                     rq25_o2w = rq.CommittedObjectToWorld3x4();
                                                                 }
+#endif
                                                             }
                                                         }
                                                         // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
@@ -5712,6 +5720,7 @@ void comp_main()
                                             float rq_tmax = asfloat(_1184);
                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                             {
+#ifndef LARP_NO_RAY_TRACING
                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                 RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                 rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _742, rq_ray);
@@ -6183,6 +6192,7 @@ void comp_main()
                                                     rq3_tri = rt_triangle(rt_instances0.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
                                                     rq3_o2w = rq.CommittedObjectToWorld3x4();
                                                 }
+#endif
                                             }
                                         }
                                         // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
@@ -7573,6 +7583,7 @@ void comp_main()
                                                 float rq_tmax = asfloat(_5544);
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
+#ifndef LARP_NO_RAY_TRACING
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                     RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     rq.TraceRayInline(scene1, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _742, rq_ray);
@@ -8165,6 +8176,7 @@ void comp_main()
                                                         rq46_tri = rt_triangle(rt_instances1.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
                                                         rq46_o2w = rq.CommittedObjectToWorld3x4();
                                                     }
+#endif
                                                 }
                                             }
                                             // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
@@ -8370,6 +8382,7 @@ void comp_main()
                                                             float rq_tmax = asfloat(_8591);
                                                             if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                             {
+#ifndef LARP_NO_RAY_TRACING
                                                                 RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                                 RayQuery<RAY_FLAG_CULL_BACK_FACING_TRIANGLES | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                                 rq.TraceRayInline(scene0, RAY_FLAG_CULL_BACK_FACING_TRIANGLES, _742, rq_ray);
@@ -8822,6 +8835,7 @@ void comp_main()
                                                                     rq46_tri = rt_triangle(rt_instances0.Load(4u * rq.CommittedInstanceIndex()), rq.CommittedGeometryIndex(), rq.CommittedPrimitiveIndex());
                                                                     rq46_o2w = rq.CommittedObjectToWorld3x4();
                                                                 }
+#endif
                                                             }
                                                         }
                                                         // At X: the committed hit (t, barycentrics, hit kind, the pointers as status 1), or the
@@ -11252,6 +11266,7 @@ void comp_main()
                                                 float rq_tmax = asfloat(_26379);
                                                 if ((0.0f < rq_tmax) && !any(isnan(rq_o)) && !any(isnan(rq_d)))
                                                 {
+#ifndef LARP_NO_RAY_TRACING
                                                     RayDesc rq_ray = { rq_o, 0.0f, rq_d, rq_tmax };
                                                     RayQuery<RAY_FLAG_FORCE_NON_OPAQUE | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES> rq;
                                                     rq.TraceRayInline(scene2, RAY_FLAG_FORCE_NON_OPAQUE, 255u, rq_ray);
@@ -11283,6 +11298,7 @@ void comp_main()
                                                         rq7_hit = true;
                                                         rq7_t = rq.CommittedRayT();
                                                     }
+#endif
                                                 }
                                             }
                                             _26392 = _768;  // walk state, not read (dead in the compiled program)

@@ -246,9 +246,10 @@ pub extern "system" fn OutputDebugStringW(text: *const u16) {
 pub extern "C" fn exit(code: i32) -> ! {
     tracing::info!(code, from = %host::callers(), "title: exits");
     super::lifecycle::drain_saves();
-    super::gameinput::shutdown();
-    vi8_gpu::pipeline::save_pipeline_cache();
-    vi8_gpu::dlss::nr::clean_exit(code as u32);
+    super::lifecycle::shutdown_step("game input",super::gameinput::shutdown);
+    super::lifecycle::shutdown_step("pipeline cache",vi8_gpu::pipeline::save_pipeline_cache);
+    super::lifecycle::shutdown_step("DLSS cleanup",||vi8_gpu::dlss::nr::clean_exit(code as u32));
+    tracing::info!(code,"title shutdown: entering CRT host exit");
     host::exit(code)
 }
 

@@ -300,10 +300,7 @@ fn level_bias(primary: f32, secondary: f32, mode: UpscalerBias) -> f32 {
     sum.clamp(D3D12_MIP_LOD_BIAS_MIN, D3D12_MIP_LOD_BIAS_MAX)
 }
 
-/// The console's sampler description (27 words): flags, magnification,
-/// minification, mip and depth filters, filter mode, three address modes,
-/// minimum and maximum LOD, LOD bias, secondary bias, anisotropy, its bias
-/// and threshold, comparison, border color, then tuning words.
+/// The console's 27-word sampler description.
 pub(crate) fn console(words: &[u32; 27]) -> D3D12_SAMPLER_DESC {
     console_with(words, upscaler_bias())
 }

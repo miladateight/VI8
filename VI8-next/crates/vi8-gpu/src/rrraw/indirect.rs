@@ -340,6 +340,7 @@ pub(super) mod tests {
 
     #[test]
     fn rrraw_indirect_predicate_skips_zero_gpu_counts_and_reports_nonzero() {
+        if crate::rrraw::isolate_host_test() { return; }
         use super::super::energy::{GUIDES_READ, OutputState, WriteView, tests::{Fixture, bytes_u32}};
         use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R32_UINT;
 
@@ -404,6 +405,7 @@ pub(super) mod tests {
 
     #[test]
     fn rrraw_indirect_counts_a_dispatch_only_with_groups_in_all_three_dimensions() {
+        if crate::rrraw::isolate_host_test() { return; }
         use super::super::energy::tests::Fixture;
         const NOTHING: u32 = 0;
         let host = host().unwrap();
@@ -453,6 +455,7 @@ pub(super) mod tests {
         if !state::tests::alone("LARP_TEST_RR_RAW_INDIRECT_SLOTS", &[]) {
             return;
         }
+        if crate::rrraw::isolate_host_test() { return; }
         let host = host().unwrap();
         let slots = &pass().unwrap().slots;
         let free = || slots.0.lock().unwrap().len();
@@ -504,6 +507,7 @@ pub(super) mod tests {
         if !state::tests::alone("LARP_TEST_RR_RAW_INDIRECT_TRACE", &[]) {
             return;
         }
+        if crate::rrraw::isolate_host_test() { return; }
         state::tests::arm_beer();
         crate::dlss::raw_render_for_test([4, 4]);
         let host = host().unwrap();

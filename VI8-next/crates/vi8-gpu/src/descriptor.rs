@@ -15,6 +15,8 @@ use std::sync::{Arc, Mutex, Weak};
 use crate::object::{self, DESCRIPTOR_HEAP, E_INVALIDARG, HRESULT, Iid, Object, Table, This, guid};
 use crate::resource::{Memory, PAGEABLE_IIDS};
 
+pub(crate) mod demand;
+mod entries;
 pub(crate) mod host;
 mod setnames;
 pub(crate) mod stage;
@@ -228,6 +230,18 @@ static SHADER_HEAPS: ShaderHeaps = ShaderHeaps {
     generation: std::sync::atomic::AtomicU64::new(0),
 };
 
+/// CPU RTV/DSV heaps allocated by this layer. Unlike a shader-visible
+/// heap, their memory is not named in SHADER_HEAPS. Hold the read lock over
+/// the actual record read so destruction cannot free that allocation.
+/// Externally placed title heaps are not asserted readable here.
+#[derive(Clone,Copy)]
+struct TargetHeapRange {start:u64,end:u64,owner:usize,tag:u32}
+static OWNED_TARGET_HEAPS:std::sync::RwLock<Vec<TargetHeapRange>>=std::sync::RwLock::new(Vec::new());
+
+fn target_heap_tag(kind:u32)->Option<u32> {
+    match kind {2=>Some(RTV_TAG),3=>Some(DSV_TAG),_=>None}
+}
+
 type HeapRanges = Vec<(u64, u64, usize)>;
 
 #[derive(Default)]
@@ -395,6 +409,20 @@ fn shader_slot<'a>(handle: u64) -> Option<(&'a Heap, u32)> {
     // keep the heap live throughout access to its descriptors.
     let heap = unsafe { &*(at as *const Heap) };
     Some((heap, heap.index(handle)?))
+}
+
+pub(crate) fn host_gpu_handle(
+    handle: u64,
+    bound: &host::HostHeap,
+) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_GPU_DESCRIPTOR_HANDLE> {
+    let (heap, index) = shader_slot(handle)?;
+    let host = heap.host.get()?.as_ref();
+    if !std::ptr::eq(host, bound) || index >= bound.count() || index == bound.title_null()
+        || heap.handle(index) != Some(handle)
+    {
+        return None;
+    }
+    Some(bound.gpu_handle(index))
 }
 
 /// Runs `f` on `handle`'s host heap slot once materialized, or queues `index`
@@ -604,6 +632,10 @@ impl Drop for Heap {
             let at = std::ptr::from_ref::<Heap>(self) as usize;
             SHADER_HEAPS.change(|heaps| heaps.retain(|&(_, _, h)| h != at));
         }
+        if self.memory.is_some() && target_heap_tag(self.desc.kind).is_some() {
+            let at=std::ptr::from_ref(self) as usize;
+            OWNED_TARGET_HEAPS.write().unwrap_or_else(|e|e.into_inner()).retain(|r|r.owner!=at);
+        }
         // Both caches are keyed by the HostHeap's address, which a later
         // Box<Heap> may reuse. Drop them before this heap's fields go.
         if let Some(host) = self.host.get() {
@@ -648,44 +680,88 @@ const RTV_TAG: u32 = u32::from_le_bytes(*b"vRTV");
 const _: () = assert!(size_of::<RtvRecord>() <= 112);
 
 impl RtvRecord {
+    /// A positively null title RTV handle, not an unknown nonzero record.
+    pub(crate) fn unbound()->Self {
+        Self{tag:RTV_TAG,described:0,resource:std::ptr::null(),desc:[0;6]}
+    }
+
     /// The view description in the host's type (the same layout).
     pub(crate) fn desc(
         &self,
     ) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_RENDER_TARGET_VIEW_DESC> {
-        const TEXTURE_2D: u32 = 4;
-        self.host_desc(TEXTURE_2D)
+        self.host_desc(false)
     }
 
     /// The depth view description in the host's type (the same layout).
     pub(crate) fn depth_desc(
         &self,
     ) -> Option<windows::Win32::Graphics::Direct3D12::D3D12_DEPTH_STENCIL_VIEW_DESC> {
-        const TEXTURE_2D: u32 = 3;
-        self.host_desc(TEXTURE_2D)
+        self.host_desc(true)
     }
 
     /// The description words as a host type, the format as the host has it.
-    /// Without one, a typeless host copy gets a 2D view (`dimension`) in
-    /// the title's format, which the host needs spelled out.
-    fn host_desc<T>(&self, dimension: u32) -> Option<T> {
+    /// A typeless host copy needs an explicit typed view matching its
+    /// actual native dimension, mip-zero array extent and sample count.
+    fn host_desc<T>(&self, depth: bool) -> Option<T> {
         assert!(size_of::<T>() <= size_of::<[u32; 6]>());
         let mut words = if self.described != 0 {
             self.desc
         } else {
-            [
-                crate::resource::view_format(self.resource)?,
-                dimension,
-                0,
-                0,
-                0,
-                0,
-            ]
+            let format=crate::resource::view_format(self.resource)?;
+            // view_format made the actual host copy if needed. Avoid
+            // guessing 2D or making another driver query for geometry.
+            let copy=crate::resource::host_copy_made(self.resource)?;
+            implicit_target_words(format,copy.copy_geometry(),depth)?
         };
         // A target or depth view: of a target, in its stand-in format.
         words[0] = crate::resource::target_format(crate::resource::pc_format(words[0]));
         // SAFETY: both host view descriptions are 24 bytes in this layout.
         Some(unsafe { (&raw const words).cast::<T>().read_unaligned() })
     }
+}
+
+/// D3D12 default typed view of a typeless texture, expressed using the
+/// distinct RTV/DSV union layouts; mip zero, all array/depth slices.
+fn implicit_target_words(format:u32,g:crate::resource::NativeCopyGeometry,depth:bool)->Option<[u32;6]> {
+    let slices=g.depth_or_array;
+    if format==0||g.samples==0||slices==0{return None;}
+    if depth {
+        Some(match (g.dimension,g.samples,slices) {
+            (2,1,1)=>[format,1,0,0,0,0],
+            (2,1,_)=>[format,2,0,0,0,slices],
+            (3,1,1)=>[format,3,0,0,0,0],
+            (3,1,_)=>[format,4,0,0,0,slices],
+            (3,_,1)=>[format,5,0,0,0,0],
+            (3,_,_)=>[format,6,0,0,slices,0],
+            _=>return None,
+        })
+    } else {
+        Some(match (g.dimension,g.samples,slices) {
+            (2,1,1)=>[format,2,0,0,0,0],
+            (2,1,_)=>[format,3,0,0,slices,0],
+            (3,1,1)=>[format,4,0,0,0,0],
+            (3,1,_)=>[format,5,0,0,slices,0],
+            (3,_,1)=>[format,6,0,0,0,0],
+            (3,_,_)=>[format,7,0,slices,0,0],
+            (4,1,_)=>[format,8,0,0,slices,0],
+            _=>return None,
+        })
+    }
+}
+
+#[test]
+fn compat_implicit_typeless_target_preserves_native_array_and_msaa_dimension() {
+    use crate::resource::NativeCopyGeometry as G;
+    let g=G{width:32,height:16,depth_or_array:4,dimension:3,format:39,samples:1,sample_quality:0};
+    assert_eq!(implicit_target_words(40,g,true),Some([40,4,0,0,0,4]));
+    assert_eq!(implicit_target_words(40,G{samples:4,..g},true),Some([40,6,0,0,4,0]));
+    assert_eq!(implicit_target_words(40,G{samples:4,depth_or_array:1,..g},true),Some([40,5,0,0,0,0]));
+    assert_eq!(implicit_target_words(28,g,false),Some([28,5,0,0,4,0]));
+    assert_eq!(implicit_target_words(28,G{samples:4,..g},false),Some([28,7,0,4,0,0]));
+    assert_eq!(implicit_target_words(28,G{dimension:4,..g},false),Some([28,8,0,0,4,0]));
+    assert_eq!(implicit_target_words(40,G{dimension:4,..g},true),None);
+    assert_eq!(implicit_target_words(28,G{dimension:2,samples:4,..g},false),None);
+    assert_eq!(implicit_target_words(28,G{depth_or_array:0,..g},false),None);
 }
 
 /// Device method: records the view at `handle` (descriptor memory).
@@ -823,11 +899,10 @@ fn view_alive(i: u32, generation: u32) -> bool {
 struct Views {
     live: Option<&'static LivePages>,
     /// Each entry's view and generation.
-    list: Vec<(View, u32)>,
+    list: entries::Entries,
     index: std::collections::BTreeMap<View, u32>,
     /// Entries naming each resource.
-    by_resource: std::collections::BTreeMap<usize, Vec<u32>>,
-    free: Vec<u32>,
+    by_resource: std::collections::BTreeMap<usize, std::collections::BTreeSet<u32>>,
     /// How many shapes of views of placed memory there are
     /// ([`SHAPE_PAGES`]; the number of each: [`SHAPE_INDEX`]).
     shapes: usize,
@@ -842,14 +917,20 @@ const fn ownerless_cap() -> usize {
 
 static VIEWS: std::sync::Mutex<Views> = std::sync::Mutex::new(Views {
     live: Some(&LIVE_VIEWS),
-    list: Vec::new(),
+    list: entries::Entries::new(),
     index: std::collections::BTreeMap::new(),
     by_resource: std::collections::BTreeMap::new(),
-    free: Vec::new(),
     shapes: 0,
     ownerless: std::collections::VecDeque::new(),
 });
 const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
+
+pub(crate) fn trim_empty_entries() {
+    let released = VIEWS.lock().unwrap_or_else(|e| e.into_inner()).list.trim_empty();
+    if released != 0 {
+        tracing::info!(pages = released, "descriptor table: released empty entry pages");
+    }
+}
 
 /// A record is the tag and two words, `i` and `generation` (the host keeps
 /// them as one 64-bit key per slot). The top two bits of `generation` say
@@ -1232,55 +1313,67 @@ impl Views {
     }
 
     fn entry_kept(&mut self, view: View, cap: usize) -> [u32; 2] {
-        let i = match self.index.get(&view) {
-            Some(&i) => i,
-            None => {
-                let i = match self.free.pop() {
-                    Some(i) => {
-                        self.list[i as usize].0 = view.clone();
-                        i
-                    }
-                    None => {
-                        self.list.push((view.clone(), 1));
-                        self.list.len() as u32 - 1
-                    }
-                };
-                for r in view.resources().into_iter().filter(|&r| r != 0) {
-                    self.by_resource.entry(r).or_default().push(i);
-                }
-                let ownerless = matches!(view, View::Constant(..) | View::Placed(..));
-                self.index.insert(view, i);
-                self.mark_live(i, self.list[i as usize].1);
-                if ownerless {
-                    self.ownerless.push_back((i, self.list[i as usize].1));
-                    if self.ownerless.len() > cap
-                        && let Some((old, generation)) = self.ownerless.pop_front()
-                    {
-                        self.free_ownerless(old, generation);
-                    }
-                }
-                i
+        let ownerless = view.resources() == [0, 0] && matches!(view, View::Constant(..) | View::Placed(..));
+        let (words, fresh) = self.entry_made(view);
+        if ownerless && fresh {
+            self.ownerless.push_back((words[0], words[1]));
+            while cap != 0 && self.ownerless.len() > cap {
+                let (i, generation) = self.ownerless.pop_front().expect("longer than cap");
+                self.free_ownerless(i, generation);
             }
-        };
-        [i, self.list[i as usize].1]
+        }
+        words
     }
 
+    /// Frees entry `i` if it still holds the view it had at `generation`
+    /// (it may have been freed and made again for another view since).
+    /// A slot still naming that generation reads as no view. The host
+    /// descriptor stays until the title writes the slot again: these are
+    /// the oldest of a million, and a placed view is rewritten within a
+    /// frame, so telling the heap pass to remake them would null a slot
+    /// the title has not replaced yet.
     fn free_ownerless(&mut self, i: u32, generation: u32) {
-        let (view, current) = &self.list[i as usize];
-        if *current != generation || self.index.get(view) != Some(&i) {
+        let Some((view, current)) = self.list.get(i).map(|(view, generation)| (view.clone(), generation)) else {
+            return;
+        };
+        if current != generation || self.index.get(&view) != Some(&i) {
             return;
         }
         self.revoke(i, generation);
-        self.index.remove(view);
-        self.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
-        self.free.push(i);
-        let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
-        if ended.len() == ENDED_LOG {
-            ended.pop_front();
-        }
-        ended.push_back((ENDED_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, i));
-        stage::forgot(i, generation);
+        self.index.remove(&view);
+        self.list.release(i, generation);
     }
+
+    fn entry_made(&mut self, view: View) -> ([u32; 2], bool) {
+        use std::collections::btree_map::Entry;
+        let (i, fresh) = match self.index.entry(view) {
+            Entry::Occupied(entry) => (*entry.get(), false),
+            Entry::Vacant(entry) => {
+                let view = entry.key();
+                let i = self.list.insert(view.clone());
+                for r in view.resources().into_iter().filter(|&r| r != 0) {
+                    self.by_resource.entry(r).or_default().insert(i);
+                }
+                entry.insert(i);
+                (i, true)
+            }
+        };
+        let generation = self.list.get(i).expect("live descriptor entry").1;
+        if fresh { self.mark_live(i, generation); }
+        ([i, generation], fresh)
+    }
+
+    fn unlink_other_resources(&mut self, i: u32, view: &View, released: usize) {
+        for r in view.resources().into_iter().filter(|&r| r != 0 && r != released) {
+            if let Some(entries) = self.by_resource.get_mut(&r) {
+                entries.remove(&i);
+                if entries.is_empty() {
+                    self.by_resource.remove(&r);
+                }
+            }
+        }
+    }
+
 }
 
 /// The two words that name `view` in a record: the view itself where its
@@ -1354,7 +1447,7 @@ pub(crate) fn views_kept() -> [u64; 8] {
     let each = size_of::<(View, u32)>() as u64;
     let shape = size_of::<Shape>() as u64;
     let (mut constants, mut placed) = (0, 0);
-    for (view, _) in &views.list {
+    for view in views.list.views() {
         match view {
             View::Constant(..) => constants += 1,
             View::Placed(..) => placed += 1,
@@ -1363,8 +1456,8 @@ pub(crate) fn views_kept() -> [u64; 8] {
     }
     [
         views.list.len() as u64,
-        views.free.len() as u64,
-        views.list.capacity() as u64 * each
+        views.list.free_len() as u64,
+        views.list.bytes()
             + views.index.len() as u64 * each * 3 / 2
             + views.shapes.next_multiple_of(SHAPE_PAGE) as u64 * shape
             // (The index: a page for each shape until all its pages are touched.)
@@ -1943,9 +2036,9 @@ impl Views {
             .into_iter()
             .flatten()
             .filter_map(|&i| {
-                let (view, generation) = &self.list[i as usize];
+                let (view, generation) = self.list.get(i)?;
                 (view.resources()[0] == resource && self.index.get(view) == Some(&i))
-                    .then_some(u64::from(*generation) << 32 | u64::from(i))
+                    .then_some(u64::from(generation) << 32 | u64::from(i))
             })
             .collect()
     }
@@ -1967,19 +2060,15 @@ pub(crate) fn forget(resource: usize) {
     let mut ended = ENDED.lock().unwrap_or_else(|e| e.into_inner());
     let mut staged = Vec::new();
     for i in entries {
-        let (view, generation) = views.list[i as usize].clone();
-        // Entries freed through a view's other resource may hold another
-        // view by now.
+        let Some((view, generation)) = views.list.get(i).map(|(view, generation)| (view.clone(), generation)) else { continue };
         if views.index.get(&view) != Some(&i) || !view.resources().contains(&resource) {
             continue;
         }
         views.revoke(i, generation);
         views.index.remove(&view);
         // (Below the bits that say a record is no table entry.)
-        views.list[i as usize].1 = ((generation + 1) & GENERATIONS).max(1);
-        // The view's other resource (a counter) keeps a stale entry, which
-        // `forget` of that resource skips.
-        views.free.push(i);
+        views.list.release(i, generation);
+        views.unlink_other_resources(i, &view, resource);
         if ended.len() == ENDED_LOG {
             ended.pop_front();
         }
@@ -2003,8 +2092,8 @@ fn view_at(i: u32, generation: u32) -> Option<View> {
     match generation >> KIND_SHIFT {
         0 => {
             let views = VIEWS.lock().unwrap_or_else(|e| e.into_inner());
-            let (view, current) = views.list.get(i as usize)?;
-            (*current == generation).then(|| view.clone())
+            let (view, current) = views.list.get(i)?;
+            (current == generation).then(|| view.clone())
         }
         CONSTANT => Some(constant_of(i, generation)),
         PLACED | MIP => placed_of(i, generation),
@@ -2666,9 +2755,57 @@ fn tagged_record(handle: u64, tag: u32) -> Option<RtvRecord> {
     if handle == 0 {
         return None;
     }
-    // SAFETY: the handle is a descriptor slot the title passes back.
-    let record = unsafe { (handle as *const RtvRecord).read_unaligned() };
-    (record.tag == tag).then_some(record)
+    let end=handle.checked_add(size_of::<RtvRecord>() as u64)?;
+    {
+        let ranges=OWNED_TARGET_HEAPS.read().unwrap_or_else(|e|e.into_inner());
+        if let Some(r)=ranges.iter().find(|r|(r.start..r.end).contains(&handle)) {
+            if end>r.end || (handle-r.start)%128!=0 || tag!=r.tag {return None;}
+            // SAFETY: owned registered heap memory is readable throughout
+            // this lock. Heap::drop removes it before freeing the allocation.
+            // Descriptor writes are externally synchronized by the title.
+            let record=unsafe{(handle as *const RtvRecord).read_unaligned()};
+            return (record.tag==tag).then_some(record);
+        }
+    }
+    // Title-placed descriptors or unusual external CPU slots do not have
+    // an owned-memory lifetime receipt. Read them through the established
+    // safe title-memory path; never raw-dereference an unknown address.
+    let mut bytes=[0u8;size_of::<RtvRecord>()];
+    if !crate::host::read_into(handle as *const u8,&mut bytes){return None;}
+    let record=unsafe{bytes.as_ptr().cast::<RtvRecord>().read_unaligned()};
+    (record.tag==tag).then_some(record)
+}
+
+#[test]
+fn compat_rtv_record_read_checks_owned_slot_kind_and_lifetime() {
+    #[repr(C)]
+    struct Request {desc:HeapDesc,placement:Placement}
+    let req=Request{desc:HeapDesc{kind:2,count:1,flags:0,nodes:0},placement:Placement{address:0,size:0}};
+    let mut out=std::ptr::null();
+    assert_eq!(create_heap(std::ptr::null(),&req.desc,&HEAP_IIDS[0],&mut out),0);
+    let handle=heap(out).start;
+    let owner=out as usize;
+    create_rtv(std::ptr::null(),std::ptr::null(),std::ptr::null(),handle);
+    assert!(rtv_record(handle).is_some_and(|r|r.resource.is_null()));
+    assert!(dsv_record(handle).is_none());
+    assert!(rtv_record(handle+4).is_none());
+    assert!(OWNED_TARGET_HEAPS.read().unwrap().iter().any(|r|r.owner==owner));
+    release(out);
+    assert!(!OWNED_TARGET_HEAPS.read().unwrap().iter().any(|r|r.owner==owner));
+}
+
+#[test]
+fn compat_rtv_record_read_refuses_inaccessible_unregistered_memory() {
+    use windows_sys::Win32::System::Memory::{VirtualAlloc,VirtualFree,MEM_COMMIT,MEM_RESERVE,MEM_RELEASE,PAGE_NOACCESS};
+    let page=unsafe{VirtualAlloc(std::ptr::null(),4096,MEM_COMMIT|MEM_RESERVE,PAGE_NOACCESS)};
+    assert!(!page.is_null());
+    assert!(rtv_record(page as u64).is_none());
+    assert!(dsv_record(page as u64).is_none());
+    assert_ne!(unsafe{VirtualFree(page,0,MEM_RELEASE)},0);
+    assert!(rtv_record(u64::MAX-8).is_none());
+    // Preserve valid non-owned records, including a title-placed null RTV.
+    let external=RtvRecord::unbound();
+    assert!(rtv_record(std::ptr::from_ref(&external) as u64).is_some_and(|r|r.resource.is_null()));
 }
 
 /// Device method.
@@ -2715,6 +2852,11 @@ pub(crate) extern "system" fn create_heap(
     if visible {
         let at = std::ptr::from_ref::<Heap>(&heap) as usize;
         SHADER_HEAPS.change(|heaps| heaps.push((start, start + size, at)));
+    }
+    if heap.memory.is_some() && let Some(tag)=target_heap_tag(desc.kind)
+        && let Some(end)=start.checked_add(size) {
+        let owner=std::ptr::from_ref::<Heap>(&heap) as usize;
+        OWNED_TARGET_HEAPS.write().unwrap_or_else(|e|e.into_inner()).push(TargetHeapRange{start,end,owner,tag});
     }
     object::hand_out(DESCRIPTOR_HEAP, heap, iid, &HEAP_IIDS, out)
 }
@@ -3592,10 +3734,9 @@ mod placed_view_tests {
     fn empty_views() -> Views {
         Views {
             live: None,
-            list: Default::default(),
+            list: entries::Entries::new(),
             index: Default::default(),
             by_resource: Default::default(),
-            free: Default::default(),
             shapes: 0,
             ownerless: Default::default(),
         }
@@ -3615,8 +3756,7 @@ mod placed_view_tests {
         // As in forget, an entry released through its counter remains in
         // the primary object's reverse index after the entry is reused.
         views.index.remove(&view);
-        views.list[index as usize].1 += 1;
-        views.free.push(index);
+        assert!(views.list.release(index, generation));
         let [reused, next] = views.entry(View::Shader(300, None));
         assert_eq!(index, reused);
         assert_ne!(generation, next);

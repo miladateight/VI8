@@ -15,7 +15,7 @@ fn built_on(words: &[u32], wave64: bool) -> Program {
     let mut words = words.to_vec();
     words.push(S_ENDPGM);
     let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-    build(&code, wave64, 16).expect("ir::build")
+    super::build_on(&code, wave64, 16, true).expect("ir::build")
 }
 
 fn branches_named(p: &Program, name: &str) -> usize {

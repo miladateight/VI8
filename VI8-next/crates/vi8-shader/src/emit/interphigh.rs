@@ -48,7 +48,7 @@ impl InterpHigh {
 /// the value when it is none of the known ones (then off).
 fn parse(v: Option<&str>) -> (InterpHigh, Option<String>) {
     let Some(v) = v else {
-        return (InterpHigh::Live, None);
+        return (InterpHigh::Off, None);
     };
     let v = v.trim().to_ascii_lowercase();
     match v.as_str() {
@@ -167,8 +167,8 @@ mod tests {
     use super::{InterpHigh, parse};
 
     #[test]
-    fn the_switch_parses_with_live_default() {
-        assert_eq!(parse(None).0, InterpHigh::Live);
+    fn the_switch_parses_with_off_default() {
+        assert_eq!(parse(None).0, InterpHigh::Off);
         assert_eq!(parse(Some("0")).0, InterpHigh::Off);
         assert_eq!(parse(Some("off")).0, InterpHigh::Off);
         assert_eq!(parse(Some(" Report ")).0, InterpHigh::Report);

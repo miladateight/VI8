@@ -329,6 +329,8 @@ pub(crate) struct Module {
     mds: Vec<MdDef>,
     named: Vec<(String, Vec<Md>)>,
     fast_fp: bool,
+    keep_first_lane: bool,
+    keep_non_uniform: bool,
     /// Output signature IDs whose arithmetic must stay strictly IEEE-exact
     /// (`SV_Position`, `SV_Depth*`, `SV_ClipDistance`, `SV_CullDistance`) so
     /// depth prepass and G-buffer passes match bit-for-bit (`DepthFunc = EQUAL`).
@@ -552,6 +554,11 @@ impl Module {
                 _ => return None,
             }
         }
+    }
+
+    pub fn preserve_heap_workarounds(&mut self, first_lane: bool, non_uniform: bool) {
+        self.keep_first_lane |= first_lane;
+        self.keep_non_uniform |= non_uniform;
     }
 
     /// Enables LLVM/DXIL `fast` math flags on non-position/non-depth f32 binary
@@ -1171,6 +1178,25 @@ impl Module {
 
     pub fn mark_whole_quad(&mut self, block: usize) {
         self.whole_quad.insert(block);
+    }
+
+    /// Each `cbufferLoadLegacy` on `handle`, before any clean-up: its constant row, and the
+    /// value added to that row if the row is `row + value` (`None` for a constant row).
+    #[cfg(test)]
+    pub(super) fn cbuffer_rows(&self, handle: V) -> Vec<(i64, Option<V>)> {
+        self.insts.iter().filter_map(|inst| {
+            let Op::Call(func, args) = &inst.op else { return None };
+            if !self.funcs[*func as usize].name.starts_with("dx.op.cbufferLoadLegacy.") || args.get(1) != Some(&handle) {
+                return None;
+            }
+            let row = *args.get(2)?;
+            if let Some(r) = self.int_value(row) {
+                return Some((r, None));
+            }
+            let V::Inst(i) = row else { return None };
+            let Op::Bin(Bin::Add, a, b) = self.insts[i as usize].op else { return None };
+            Some((self.int_value(a)?, Some(b)))
+        }).collect()
     }
 
     /// Gives constant `old` the content of `new` (both stay valid).
@@ -2285,12 +2311,10 @@ impl Module {
                 };
                 match &inst.op {
                     Op::Bin(op, a, b) => {
-                        // Emit LLVM 3.7 `fast` (`0x1f`) on non-position/non-depth f32
+                        // Emit LLVM 3.7 `nsz | arcp` (`0x0c`) on non-position/non-depth f32
                         // arithmetic so NVIDIA's DXIL->SASS backend can emit 1-inst
-                        // `MUFU.RCP` for `1.0 / x` and fuse `FFMA`, while keeping the
-                        // entire `SV_Position` / `SV_Depth*` / clip / cull backward cone,
-                        // `isSpecialFloat` / `ord` / `uno` inputs, and `fsub -0.0, x`
-                        // sign-bit negations strictly IEEE-exact.
+                        // `MUFU.RCP` for `1.0 / x` without assuming `nnan`/`ninf`
+                        // (which breaks NaN/Inf guards on bright cloth/skin shaders).
                         let is_fneg = *op == Bin::Sub && self.f32_value(*a) == Some(0.0);
                         if self.fast_fp
                             && !strict_fp[i as usize]
@@ -2298,7 +2322,7 @@ impl Module {
                             && matches!(self.types[inst.ty.0 as usize], TypeDef::Float)
                             && matches!(op, Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv)
                         {
-                            w.record(2, &[rel(*a), rel(*b), op.code(), 0x1f]);
+                            w.record(2, &[rel(*a), rel(*b), op.code(), 0x0c]);
                         } else {
                             w.record(2, &[rel(*a), rel(*b), op.code()]);
                         }

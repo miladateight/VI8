@@ -9,6 +9,10 @@ use windows::core::Interface;
 // the process-wide cache used by the real presenter.
 #[test]
 fn color_filter_sdr_and_hdr10_pixels() -> windows::core::Result<()> {
+    // Isolate the WARP device from other tests that initialize or remove devices.
+    if crate::descriptor::stage::run_isolated("planes::tests::color_filter_sdr_and_hdr10_pixels") {
+        return Ok(());
+    }
     // SAFETY: all command resources live through the blocking fence wait.
     unsafe {
         let adapter = CreateDXGIFactory1::<IDXGIFactory4>()?.EnumWarpAdapter::<IDXGIAdapter>()?;
@@ -33,7 +37,7 @@ fn color_filter_sdr_and_hdr10_pixels() -> windows::core::Result<()> {
             let mut texture = None;
             device.CreateCommittedResource(
                 &D3D12_HEAP_PROPERTIES {
-                    Type: D3D12_HEAP_TYPE_DEFAULT,
+                    Type: D3D12_HEAP_TYPE_DEFAULT, CreationNodeMask: 1, VisibleNodeMask: 1,
                     ..Default::default()
                 },
                 D3D12_HEAP_FLAG_NONE,
@@ -105,7 +109,7 @@ fn color_filter_sdr_and_hdr10_pixels() -> windows::core::Result<()> {
                 let mut readback: Option<ID3D12Resource> = None;
                 device.CreateCommittedResource(
                     &D3D12_HEAP_PROPERTIES {
-                        Type: D3D12_HEAP_TYPE_READBACK,
+                        Type: D3D12_HEAP_TYPE_READBACK, CreationNodeMask: 1, VisibleNodeMask: 1,
                         ..Default::default()
                     },
                     D3D12_HEAP_FLAG_NONE,

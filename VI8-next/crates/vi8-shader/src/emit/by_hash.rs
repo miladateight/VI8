@@ -166,17 +166,25 @@ fn wide_tile_rules(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> 
 }
 
 const S_NOP: u32 = 0xBF80_0000;
+const PHONE_LUX_FNV: u64 = 0x9d88_3fda_e7bb_eed0;
 
 /// The rules for a program's GFX10 code as stored, on this host, in the table's
 /// order: a program may have several, each a stretch of its own.
 pub(super) fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
-    code_rules_for(code.len(), code_key(code))
+    let (len, fnv) = (code.len(), code_key(code));
+    let clean_miss = fnv == PHONE_LUX_FNV && super::sites::missed();
+    code_rules_for_key(len, fnv, super::host_uses_wave32(), clean_miss)
+}
+
+fn code_rules_for_key(len: usize, fnv: u64, wave32: bool, clean_miss: bool) -> impl Iterator<Item = &'static Code> {
+    code_rules_with(len, fnv, sun_tile_pack).chain(water_tap_rules(len, fnv, water_taps_enabled)).chain(wide_tile_rules(len, fnv))
+        .filter(move |r| r.len == len && r.fnv == fnv)
+        .filter(move |r| r.every_host || wave32)
+        .filter(move |r| r.fnv != PHONE_LUX_FNV || clean_miss)
 }
 
 fn code_rules_for(len: usize, fnv: u64) -> impl Iterator<Item = &'static Code> {
-    code_rules_with(len, fnv, sun_tile_pack)
-        .chain(water_tap_rules(len, fnv, water_taps_enabled))
-        .chain(wide_tile_rules(len, fnv))
+    code_rules_for_key(len, fnv, super::host_uses_wave32(), fnv == PHONE_LUX_FNV && super::sites::missed())
 }
 
 fn code_rules_with(
@@ -191,7 +199,6 @@ fn code_rules_with(
     CODE.iter()
         .filter(matches)
         .chain(sun)
-        .filter(|r| r.every_host || super::host_uses_wave32())
 }
 
 /// Apply the active rules to the program's GFX10 code as stored.
@@ -717,6 +724,61 @@ const EXCHANGED_ADDS: &[u64] = include!("by_hash/exchanged_adds.rs");
 /// start but not its end. What the program reads past its view: with the entries.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
+const SHORE_MUL: &[u64] = &[
+    0x0cab_2df5_2637_00b8,
+    0x1bc3_0d0e_a256_7f45,
+    0x2910_93ba_fc87_37b0,
+    0x45b3_0d12_7989_d5b6,
+    0x4929_4915_0c83_ef8c,
+    0x49fb_3780_1c72_7142,
+    0x4a61_ecb2_d9d2_b19e,
+    0x4f84_1264_02d1_c93f,
+    0x56c0_a384_01e1_508f,
+    0x5f2c_4cfa_8e5d_40d3,
+    0x773a_fa98_1cc5_2a18,
+    0x81fa_fbc3_c8d7_bb76,
+    0x9181_6a72_91f9_f729,
+    0xa677_9788_7582_45e1,
+    0xaad8_a460_9fc0_a232,
+    0xab7d_f883_c07b_9149,
+    0xb36b_ceb4_2bc1_8359,
+    0xbb59_2eba_b15e_2c4b,
+    0xc7e8_d210_5d2a_5e58,
+    0xc951_05cd_c67c_2fb3,
+    0xd413_8679_ab98_6ea5,
+    0xdcb7_b180_1047_743b,
+    0xe73f_844e_996f_e0ac,
+    0xf932_66e6_1e93_cce5,
+    0x1a00_e721_4715_d63f,
+    0x4333_d210_0726_278a,
+    0x8499_c4cb_1eeb_f469,
+    0x8d4d_7e1a_9864_297a,
+    0xa13e_f017_13ce_966a,
+    0xb158_a04b_f23a_fd41,
+    0xbf9c_2008_bdfa_6b72,
+    0xd6c7_2a00_e360_8824,
+    0xf50c_6134_ea7d_e2fb,
+    0xf7d3_c925_005c_47a3,
+    0xf84e_b5eb_f24e_71dc,
+];
+
+pub(super) fn shore_mul(hash: u64) -> bool {
+    super::shore_mul_enabled() && SHORE_MUL.contains(&hash)
+}
+
+#[test]
+fn shore_mul_is_limited_to_the_terrain_and_cascade_programs() {
+    assert_eq!(SHORE_MUL.len(), 35);
+    for (i, hash) in SHORE_MUL.iter().enumerate() {
+        assert!(!SHORE_MUL[..i].contains(hash));
+    }
+    assert!(SHORE_MUL.contains(&0x4a61_ecb2_d9d2_b19e));
+    assert!(SHORE_MUL.contains(&0xf7d3_c925_005c_47a3));
+    assert!(!SHORE_MUL.contains(&0x6ecc_8880_790c_1716));
+    assert!(!SHORE_MUL.contains(&0xd5f0_11b1_4549_7918));
+    assert!(!SHORE_MUL.contains(&0x5e7c_d6d3_557a_6c35));
+}
+
 /// Programs whose samples of the console's 2D array dimension read a cube array: the code works
 /// out a face (`v_cubeid`) and adds 8 times the slice, and the title binds a cube array view
 /// (`lower`, `array_kind`). As a 2D array such a read gets nothing: the host gives a program
@@ -811,10 +873,27 @@ fn lowering_of(h: u64) -> Lowering {
 /// tiled shadows on RTX 5060, so only AMD uses it by default.
 pub fn classifier_uint() -> bool {
     static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-    let asked = ASKED.get_or_init(|| {
-        super::lighting_override(std::env::var("LARP_CLASSIFIER_UINT").ok().as_deref())
+    let asked = *ASKED.get_or_init(|| {
+        classifier_override(std::env::var("LARP_CLASSIFIER_UINT").ok().as_deref())
     });
     asked.unwrap_or_else(super::host_is_amd)
+}
+
+fn classifier_override(raw: Option<&str>) -> Option<bool> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" | "yes" => Some(true),
+        "0" | "off" | "false" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn classifier_defaults_follow_the_adapter() {
+    assert!(classifier_override(None).unwrap_or(true));
+    assert!(!classifier_override(None).unwrap_or(false));
+    assert_eq!(classifier_override(Some(" OFF ")), Some(false));
+    assert_eq!(classifier_override(Some("1")), Some(true));
+    assert_eq!(classifier_override(Some("auto")), None);
 }
 
 fn classifier_flags(hash: u64, enabled: bool) -> Option<(u8, u32)> {
@@ -1023,7 +1102,6 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     };
     let h = hash(&c);
     let mut f = Feed(blake3::Hasher::new());
-    // Hash the stored code once for both the replacements and their LDS allocation.
     let mut any = super::translated_program(&c)
         .is_ok_and(|p| feed_code(&mut f, p.code.len(), code_key(&p.code)));
     // [`TABLE`], by the code's key
@@ -1121,6 +1199,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     // rr-raw:begin
     any |= raw_sites::feed_rr_raw(h, &mut f);
     // rr-raw:end
+    if shore_mul(h) {
+        f.u64(17);
+        any = true;
+    }
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
 }
 
@@ -1316,6 +1398,44 @@ mod loops_open_tests {
     }
 
     #[test]
+    fn phone_lux_only_on_clean_miss_path() {
+        for host in [false, true] {
+            assert_eq!(code_rules_for_key(7040, PHONE_LUX_FNV, host, false).count(), 0);
+            assert_eq!(code_rules_for_key(7040, PHONE_LUX_FNV, host, true).count(), 3);
+            assert_eq!(code_rules_for_key(7036, PHONE_LUX_FNV, host, true).count(), 0);
+        }
+        let rules: Vec<_> = code_rules_for_key(7040, PHONE_LUX_FNV, true, true).collect();
+        assert_eq!(rules.iter().map(|r| (r.from, r.to)).collect::<Vec<_>>(),
+                   [(0x1638, 0x166c), (0x172c, 0x1734), (0x176c, 0x1798)]);
+        for r in &rules {
+            assert_eq!((r.to - r.from) / 4, r.words.len());
+            let bytes: Vec<_> = r.words.iter().copied().chain([0xbf81_0000]).flat_map(u32::to_le_bytes).collect();
+            let decoded = crate::gfx10::decode(&bytes).unwrap();
+            assert_eq!(decoded.last().unwrap().offset, r.to - r.from);
+        }
+        let scalar = &rules[0].words[4..10];
+        assert_eq!(scalar, &rules[2].words[1..7]);
+        assert_eq!(scalar, &[0x8186_ff06, 0x4140_0000, 0x8406_8006,
+                            0x8306_ff06, 0x0100_0000, 0x8006_0607]);
+        let factor = |lux: f32| {
+            let delta = (lux.to_bits() as i32).wrapping_sub(scalar[1] as i32)
+                .clamp(0, scalar[4] as i32) as u32;
+            f32::from_bits(lux.recip().to_bits() + delta)
+        };
+        for lux in [0.01_f32, 0.1, 1.0, 2.0, 4.0, 8.0, 10.7, 12.0] {
+            assert_eq!(factor(lux), lux.recip());
+        }
+        assert_eq!(factor(24.0), 2.0 / 24.0);
+        assert_eq!(factor(48.0), 4.0 / 48.0);
+        assert_eq!(factor(256.0), 4.0 / 256.0);
+        for i in 1..=65536 {
+            let lux = i as f32 / 16.0;
+            let gain = factor(lux) / lux.recip();
+            assert!((1.0..=4.0).contains(&gain), "{lux}: {gain}");
+        }
+    }
+
+    #[test]
     fn cube_array_programs_reach_the_lowering() {
         assert_eq!(CUBE_ARRAYS.len(), 6);
         for &(h, offset) in CUBE_ARRAYS {
@@ -1351,7 +1471,6 @@ mod loops_open_tests {
         let tables: [(&str, Vec<u64>); 18] = [
             ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
             ("LOCAL_WAVE_BODY", LOCAL_WAVE_BODY.iter().map(|e| e.0).collect()),
-            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("PROFILES", PROFILES.iter().map(|e| e.0).collect()),
@@ -1365,6 +1484,7 @@ mod loops_open_tests {
             ("ORDERED_VIEWS", ORDERED_VIEWS.to_vec()),
             ("EXCHANGED_ADDS", EXCHANGED_ADDS.to_vec()),
             ("BOUNDED_SCALAR_READS", BOUNDED_SCALAR_READS.to_vec()),
+            ("ROUNDED_POINT_SAMPLES", ROUNDED_POINT_SAMPLES.to_vec()),
             ("STRIPPED_GONE", STRIPPED_GONE.to_vec()),
             ("LOOPS_OPEN", LOOPS_OPEN.to_vec()),
         ];
@@ -1500,5 +1620,34 @@ mod wide_tiles_audit {
         };
         super::super::lower::with_forced_wave32(check);
         super::super::lower::with_lane_pairs(check);
+    }
+}
+
+#[cfg(test)]
+mod vodka_tiled_shadow_tests {
+    use super::stripped_gone_of;
+
+    /// The nine tiled shadow programs this test names: a stripped form of any of them keeps its
+    /// marks. On a 32-lane host three (`d7db57731ada919b`, `b4b0427232707598`,
+    /// `abd7a22106898c66`) take lane pairs first (`Rule::LanePairs` in `WHOLE`), so for them a
+    /// stripped form, and the whole stall guard in it, runs only if lane pairs refuse the
+    /// program.
+    const SHADOWS: [u64; 9] = [
+        0xd7db57731ada919b,
+        0xb4b0427232707598,
+        0xabd7a22106898c66,
+        0xf133e35efed2a48a,
+        0x20b78ee12ecdb57d,
+        0xce79e9eba7ae0348,
+        0xfa0bd10a35bfef3c,
+        0x922e1d0ee1e19a85,
+        0xbe6ce5d849d51127,
+    ];
+
+    #[test]
+    fn every_shadow_program_is_stripped_gone() {
+        for h in SHADOWS {
+            assert!(stripped_gone_of(h), "{h:#018x}");
+        }
     }
 }

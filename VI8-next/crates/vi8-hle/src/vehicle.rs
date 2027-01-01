@@ -484,6 +484,10 @@ pub(crate) unsafe fn wanted_stars(base: usize) -> Option<u8> {
 }
 
 /// Where the local player sits (`None` on foot, out of play, or unhooked).
+pub unsafe fn know_image(base: usize) { BASE.store(base, Ordering::Release); }
+
+pub fn playing() -> bool { let base = BASE.load(Ordering::Acquire); base != 0 && in_play(base) }
+
 pub fn seat() -> Seat {
     static LAST: AtomicU8 = AtomicU8::new(0);
     static LAST_WHEELCHAIR: AtomicBool = AtomicBool::new(false);

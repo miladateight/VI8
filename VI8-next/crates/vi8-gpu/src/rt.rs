@@ -214,20 +214,26 @@ static FIRST_REQUEST: OnceLock<std::time::Instant> = OnceLock::new();
 pub(crate) enum Lighting {
     Pending,
     Healthy,
+    Fallback,
     Warning(&'static str),
 }
 
 pub(crate) fn lighting() -> Lighting {
     lighting_status(
         off(),
+        vi8_shader::emit::sites::missed(),
         matches!(READY.get(), Some(None)),
         FIRST_REQUEST.get().map(std::time::Instant::elapsed),
         RECORDED_BUILD.load(Ordering::Relaxed),
     )
 }
 
-fn lighting_status(off: bool, failed: bool, requested: Option<std::time::Duration>, recorded: bool) -> Lighting {
-    if off {
+fn lighting_status(off: bool, missed: bool, failed: bool, requested: Option<std::time::Duration>, recorded: bool) -> Lighting {
+    if missed {
+        // Legacy deliberately lowers ray queries to misses on unsupported
+        // hardware, or by explicit request. No hardware build is expected.
+        Lighting::Fallback
+    } else if off {
         Lighting::Warning("Ray tracing is turned off")
     } else if recorded {
         Lighting::Healthy
@@ -243,12 +249,16 @@ fn lighting_needs_setup_failure_or_unanswered_work() {
     use std::time::Duration;
     let early = Some(Duration::from_secs(4));
     let late = Some(Duration::from_secs(5));
-    assert_eq!(lighting_status(false, false, None, false), Lighting::Pending);
-    assert_eq!(lighting_status(false, false, early, false), Lighting::Pending);
-    assert_eq!(lighting_status(false, false, late, true), Lighting::Healthy);
-    assert_eq!(lighting_status(true, false, None, false), Lighting::Warning("Ray tracing is turned off"));
+    assert_eq!(lighting_status(false, false, false, None, false), Lighting::Pending);
+    assert_eq!(lighting_status(false, false, false, early, false), Lighting::Pending);
+    assert_eq!(lighting_status(false, false, false, late, true), Lighting::Healthy);
+    assert_eq!(lighting_status(true, false, false, None, false), Lighting::Warning("Ray tracing is turned off"));
+    for off in [false, true] {
+        assert_eq!(lighting_status(off, true, true, late, false), Lighting::Fallback);
+        assert_eq!(lighting_status(off, true, false, None, false), Lighting::Fallback);
+    }
     for (failed, request) in [(true, None), (false, late)] {
-        assert_eq!(lighting_status(false, failed, request, false), Lighting::Warning("Ray tracing has not started"));
+        assert_eq!(lighting_status(false, false, failed, request, false), Lighting::Warning("Ray tracing has not started"));
     }
 }
 
@@ -301,6 +311,11 @@ fn made() -> Option<&'static Ready> {
     READY.get().and_then(Option::as_ref)
 }
 
+/// Whether host ray tracing is active (tier 1.1+ and initialized).
+pub(crate) fn on() -> bool {
+    made().is_some()
+}
+
 fn raytracing_support(query: windows::core::Result<D3D12_RAYTRACING_TIER>) -> windows::core::Result<bool> {
     query.map(|tier| tier.0 >= D3D12_RAYTRACING_TIER_1_1.0)
 }
@@ -344,6 +359,10 @@ fn make_ready() -> Option<Ready> {
     tracing::info!(tier = format_args!("{}.{}", tier / 10, tier % 10), "host ray tracing: the device's ray-tracing tier");
     if !supported {
         tracing::warn!("host ray tracing: needs tier 1.1 (inline ray queries, the tier-1.1 vertex formats)");
+        return None;
+    }
+    if vi8_shader::emit::sites::missed() {
+        tracing::info!("host ray tracing: intentionally disabled by LARP_RT_MISS; using the non-RT path");
         return None;
     }
     let device = host.device.cast::<ID3D12Device5>().ok()?;
@@ -1030,6 +1049,9 @@ static DECLARED: Mutex<Vec<(String, [u64; 3])>> = Mutex::new(Vec::new());
 /// table, else (diagnostics builds) in [`DECLARED`]: a structure slot outside the table is
 /// one a replacement declares.
 fn count(hash: &str, what: usize) {
+    if !cfg!(feature = "diagnostics") {
+        return;
+    }
     if let Some(k) = u64::from_str_radix(hash, 16).ok().and_then(vi8_shader::emit::sites::program) {
         P[k][what].fetch_add(1, Ordering::Relaxed);
         #[cfg(feature = "diagnostics")]
@@ -2671,9 +2693,14 @@ fn instance_table<T>(
 
 fn upload_instance_table(list: &HostList, live: &Live) -> Option<[u64; 2]> {
     if let Some(gpu) = &live.gpu
-        && let Some(res) = &gpu.slab.resource
+        && gpu.slab.resource.is_some()
     {
-        list.keep(res);
+        // Keep the owning slab, not just a separate COM reference. Its
+        // mapping and byte charge then have the same lifetime as recordings
+        // that read it, even after the table cache advances to a new slab.
+        if list.first(Arc::as_ptr(&gpu.slab) as usize) {
+            list.hold(Box::new(gpu.slab.clone()));
+        }
         return Some([gpu.table_gpu, gpu.offsets_gpu]);
     }
     // Fallback when LiveSlab allocation failed: pack into per-list upload scratch.
@@ -2922,9 +2949,35 @@ fn in_structure_memory(at: u64) -> bool {
 
 /// Radeon can hang while tracing a top level that is still waiting
 /// for its first build (vodka-rdna 48c2cb4, SousaTrashBin 747eec1).
+/// Cards without inline ray queries also cannot safely walk console structures.
 /// Other adapters retain the existing empty-TLAS fallback by default.
 fn drop_unbuilt() -> bool {
-    crate::vendor::policy().drop_unbuilt_rt
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| drop_unbuilt_for(
+        vi8_shader::emit::host_is_amd(),
+        vi8_shader::emit::sites::host_no_rt(),
+        std::env::var("LARP_DROP_UNBUILT_RT").ok().as_deref(),
+    ))
+}
+
+fn drop_unbuilt_for(amd: bool, no_rt: bool, asked: Option<&str>) -> bool {
+    match asked.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => amd || no_rt,
+    }
+}
+
+#[test]
+fn unbuilt_rt_guard_defaults_to_radeon_and_no_inline_rt() {
+    assert!(drop_unbuilt_for(true, false, None));
+    assert!(drop_unbuilt_for(false, true, None));
+    assert!(drop_unbuilt_for(true, true, None));
+    assert!(!drop_unbuilt_for(false, false, None));
+    assert!(!drop_unbuilt_for(true, true, Some(" OFF ")));
+    assert!(drop_unbuilt_for(false, false, Some("1")));
+    assert!(drop_unbuilt_for(false, true, Some("invalid")));
+    assert!(!drop_unbuilt_for(false, false, Some("invalid")));
 }
 
 /// A dispatch of the program `hash` dropped by [`drop_unbuilt`]'s rule: said once per program.
@@ -3593,6 +3646,7 @@ fn heap_slots_mut() -> std::sync::MutexGuard<'static, Option<Slots>> {
 const H_RETIRED: usize = 0;
 const H_RUN: usize = 1;
 const H_UNREADY: usize = 2;
+#[cfg(feature = "diagnostics")]
 const H_DISPATCHES: usize = 3;
 const H_NONE_SHOWN: usize = 4;
 static H: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
@@ -3807,6 +3861,7 @@ pub(crate) fn heap_structures(list: &HostList, hash: &str) -> bool {
         return false;
     }
     list.note_rt_read();
+    #[cfg(feature = "diagnostics")]
     H[H_DISPATCHES].fetch_add(1, Ordering::Relaxed);
     // One lock for the slots: what each shows, and the epoch it was read at.
     let (mut slots, mut epoch) = slots_snapshot();
@@ -3893,9 +3948,28 @@ pub(crate) fn counters() -> Option<u64> {
     made().map(|r| r.counts_gpu)
 }
 
+fn said_here(which: usize, hash: &str) -> bool {
+    thread_local! {
+        static HERE: std::cell::RefCell<[std::collections::HashSet<String>; 2]> = Default::default();
+    }
+    HERE.with_borrow_mut(|here| {
+        let set = &mut here[which];
+        if set.contains(hash) {
+            return true;
+        }
+        if set.len() < 1024 {
+            set.insert(hash.to_owned());
+        }
+        false
+    })
+}
+
 /// A listed program bound with its walks (its translation without queries).
 pub(crate) fn walks_bound(hash: &str) {
     count(hash, P_WALKS_BOUND);
+    if said_here(0, hash) {
+        return;
+    }
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
     if !said.iter().any(|h| h == hash) {
@@ -5143,6 +5217,57 @@ fn fast_trace_flags(top: bool, flags: u32) -> u32 {
     }
 }
 
+fn rdna2_refit_probe_requested(rdna2: bool, no_rt: bool, value: Option<&str>) -> bool {
+    rdna2 && !no_rt && value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
+fn rdna2_refit_probe() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = rdna2_refit_probe_requested(
+            vi8_shader::emit::host_is_rdna2(),
+            vi8_shader::emit::sites::host_no_rt(),
+            std::env::var("LARP_AMD_RT_REBUILD").ok().as_deref(),
+        );
+        if on {
+            tracing::info!("RDNA2 RT experiment: rebuild compatible refits only when the existing result and scratch allocations fit");
+        }
+        on
+    })
+}
+
+fn refit_probe_flags(flags: u32, enabled: bool, full: u64, standing: Option<u64>, scratch: u64, full_scratch: u64) -> u32 {
+    if enabled && flags & PERFORM_UPDATE != 0 && full != 0
+        && standing.is_some_and(|size| full <= size)
+        && full_scratch != 0 && scratch >= full_scratch
+    {
+        flags & !PERFORM_UPDATE
+    } else {
+        flags
+    }
+}
+
+static REFIT_COMPATIBLE: AtomicU64 = AtomicU64::new(0);
+static REFIT_REBUILT: AtomicU64 = AtomicU64::new(0);
+static REFIT_NO_FIT: AtomicU64 = AtomicU64::new(0);
+static REFIT_INCOMPATIBLE: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn report_refit_probe(frames: f64) {
+    let compatible = REFIT_COMPATIBLE.swap(0, Ordering::Relaxed);
+    let rebuilt = REFIT_REBUILT.swap(0, Ordering::Relaxed);
+    let no_fit = REFIT_NO_FIT.swap(0, Ordering::Relaxed);
+    let incompatible = REFIT_INCOMPATIBLE.swap(0, Ordering::Relaxed);
+    if compatible != 0 || incompatible != 0 {
+        tracing::info!(
+            compatible_per_frame = compatible as f64 / frames,
+            incompatible_per_frame = incompatible as f64 / frames,
+            rebuild_decisions_per_frame = rebuilt as f64 / frames,
+            unchanged_for_capacity_per_frame = no_fit as f64 / frames,
+            "RT update decisions (before final recording checks)"
+        );
+    }
+}
+
 /// Adapted from iceboerg00/larp-amd 5414ec2 via VGLALALA/vodka-rdna 6b35050
 /// and VGLALALA's VODKA #1160.
 /// DXR forbids adding compaction to a source built without it. Dropping
@@ -5172,6 +5297,27 @@ fn resolved_build_flags(
     // Preserve the old policy elsewhere. NVIDIA can hang (Xid 109 /
     // CardWait) on the flag or its compacted-size query during an update.
     if keep_compaction { flags } else { flags & !ALLOW_COMPACTION }
+}
+
+#[test]
+fn rdna2_refit_probe_is_opt_in_and_requires_hardware_rt() {
+    assert!(!rdna2_refit_probe_requested(true, false, None));
+    assert!(!rdna2_refit_probe_requested(false, false, Some("1")));
+    assert!(!rdna2_refit_probe_requested(true, true, Some("1")));
+    assert!(rdna2_refit_probe_requested(true, false, Some("ON")));
+}
+
+#[test]
+fn refit_probe_never_expands_the_result_or_scratch_range() {
+    let base = ALLOW_UPDATE | ALLOW_COMPACTION;
+    let flags = base | PERFORM_UPDATE;
+    assert_eq!(refit_probe_flags(flags, true, 1024, Some(1024), 2048, 2048), base);
+    assert_eq!(refit_probe_flags(flags, false, 1024, Some(1024), 2048, 2048), flags);
+    assert_eq!(refit_probe_flags(flags, true, 1025, Some(1024), 2048, 2048), flags);
+    assert_eq!(refit_probe_flags(flags, true, 1024, Some(1024), 2047, 2048), flags);
+    assert_eq!(refit_probe_flags(flags, true, 1024, None, 2048, 2048), flags);
+    assert_eq!(refit_probe_flags(flags, true, 0, Some(1024), 2048, 2048), flags);
+    assert_eq!(refit_probe_flags(base, true, 1024, Some(1024), 2048, 2048), base);
 }
 
 /// An update inherits eligibility for a later COMPACT copy (#66), even if
@@ -6266,6 +6412,8 @@ fn record_jobs(
     // An incompatible refit can revert to a full build, so count the original
     // flags for capacity but allocate only after resolving the effective flags.
     let max_slots = jobs.iter().filter(|j| j.flags & ALLOW_COMPACTION != 0).count() as u64;
+    let probe = rdna2_refit_probe();
+    let measure_updates = crate::cardzones::times();
     let post = std::cell::OnceCell::new();
     let mut slots = 0u32;
     let mut recording = Recordings::default();
@@ -6308,16 +6456,35 @@ fn record_jobs(
             let (source, was_compactable, old_lease) = previous.as_ref()
                 .map_or((None, false, None), |s| (Some(s.update_source()), s.compactable, s.lease.clone()));
             let geom_sig = job.geom_sig;
-            let mut flags = resolved_build_flags(job.flags, source, job.top, geom_sig, ready.rt_host);
-            if !job.reuse_slab && matches!(job.placement, Placement::Slab) {
-                // A later, updatable allocation can reuse this name before
-                // the old copy list resets. A fresh lease requires a full
-                // build, with its scratch rechecked below.
-                flags &= !PERFORM_UPDATE;
+            let ordinary = resolved_build_flags(job.flags, source, job.top, geom_sig, ready.rt_host);
+            let fresh_slab = !job.reuse_slab && matches!(job.placement, Placement::Slab);
+            let flags = if fresh_slab {
+                ordinary & !PERFORM_UPDATE
+            } else if probe && ordinary & PERFORM_UPDATE != 0 {
+                let fitting = previous.as_ref().and_then(|s| match &job.placement {
+                    Placement::Block { capacity, .. } if s.gpu == job.dest => Some(s.size.min(*capacity)),
+                    Placement::Slab => old_lease.as_ref().filter(|lease| lease.gpu == s.gpu)
+                        .map(|lease| s.size.min(lease.len)),
+                    _ => None,
+                });
+                refit_probe_flags(ordinary, true, job.info.ResultDataMaxSizeInBytes,
+                    fitting, job.scratch.as_ref().map_or(0, |(_, range, _)| *range), job.scratch_size(false))
+            } else {
+                ordinary
+            };
+            if measure_updates && job.flags & PERFORM_UPDATE != 0 {
+                if ordinary & PERFORM_UPDATE != 0 {
+                    REFIT_COMPATIBLE.fetch_add(1, Ordering::Relaxed);
+                    if !fresh_slab && flags & PERFORM_UPDATE == 0 {
+                        REFIT_REBUILT.fetch_add(1, Ordering::Relaxed);
+                    } else if probe {
+                        REFIT_NO_FIT.fetch_add(1, Ordering::Relaxed);
+                    }
+                } else {
+                    REFIT_INCOMPATIBLE.fetch_add(1, Ordering::Relaxed);
+                }
             }
             let updating = flags & PERFORM_UPDATE != 0;
-            // Count work already recorded even if scratch or placement later fails.
-            // Both source compatibility and a fresh slab can force a full build.
             #[cfg(feature = "diagnostics")]
             if !job.top {
                 decode_stats::TOTALS.record(updating, &job.decode_counts);
@@ -10307,6 +10474,95 @@ mod prebuilt_tests {
             drop(Landed(copies));
             assert_eq!(current(NAME).unwrap().build, from);
         });
+    }
+
+    #[test]
+    fn live_table_slab_and_its_charge_survive_recording_and_replay() {
+        if crate::descriptor::stage::run_isolated(
+            "rt::prebuilt_tests::live_table_slab_and_its_charge_survive_recording_and_replay",
+        ) {
+            return;
+        }
+        let host = crate::host::isolated_resource_test_host();
+        let baseline = LIVE_TABLES.load(Ordering::Relaxed);
+        let cap = LIVE_SLAB_MIN;
+        // Exercise both a cancelled recording and a completed/replayed one.
+        for submit in [false, true] {
+            let (resource, data) = host.upload_buffer(crate::hostmem::Pool::RayTracing, cap)
+                .expect("mapped WARP live table buffer");
+            // SAFETY: the mapped upload covers cap bytes. Fill the two
+            // table-sized regions differently so both addresses are tested.
+            let gpu = unsafe {
+                std::ptr::write_bytes(data, 0x35, 512);
+                std::ptr::write_bytes(data.add(512), 0xa7, 512);
+                resource.GetGPUVirtualAddress()
+            };
+            let slab = Arc::new(LiveSlab {
+                resource: Some(resource), data, gpu, cap,
+                bytes: Some(CountedBytes::new(&LIVE_TABLES, cap)),
+            });
+            let weak = Arc::downgrade(&slab);
+            let snapshot = |at| Live {
+                list: None, table: Vec::new(), offsets: Vec::new(), entries: 1,
+                gpu: Some(LiveGpu { slab: slab.clone(), table_gpu: gpu + at, offsets_gpu: gpu + at + 256 }),
+                holds: Arc::new(Holds { buffers: Vec::new(), leases: Vec::new(), spans: Vec::new() }),
+                ranges: Arc::new(Vec::new()), awaited: Vec::new(), settled: std::sync::Once::new(),
+            };
+            let first = snapshot(0);
+            let second = snapshot(512);
+            let list = host.new_list().expect("table reader list");
+            assert_eq!(Arc::strong_count(&slab), 3);
+            assert_eq!(upload_instance_table(&list, &first), Some([gpu, gpu + 256]));
+            assert_eq!(Arc::strong_count(&slab), 4);
+            assert_eq!(upload_instance_table(&list, &second), Some([gpu + 512, gpu + 768]));
+            assert_eq!(upload_instance_table(&list, &first), Some([gpu, gpu + 256]));
+            assert_eq!(Arc::strong_count(&slab), 4, "one hold per slab, not per slice");
+            let back = host.read_back_buffer(crate::hostmem::Pool::ReadBack, 1024)
+                .expect("table readback");
+            list.note_gpu_work();
+            // SAFETY: valid source and destination spans, and the recording
+            // owns the slab. The fixture does not keep a second COM clone.
+            unsafe { list.list.CopyBufferRegion(&back, 0, slab.resource.as_ref().unwrap(), 0, 1024) };
+            drop((first, second, slab));
+            assert_eq!(weak.strong_count(), 1, "only the recording owns the slab");
+            assert_eq!(LIVE_TABLES.load(Ordering::Relaxed), baseline + cap);
+            list.close();
+            if submit {
+                for again in [false, true] {
+                    if again {
+                        let (poison, mapped) = host.upload_buffer(crate::hostmem::Pool::Upload, 1024)
+                            .expect("readback poison");
+                        let prep = host.new_list().expect("poison list");
+                        prep.note_gpu_work();
+                        // SAFETY: both buffers cover the copy, and we wait for
+                        // the poison submission before dropping its source.
+                        unsafe {
+                            std::ptr::write_bytes(mapped, 0xdd, 1024);
+                            prep.list.CopyBufferRegion(&back, 0, &poison, 0, 1024);
+                        }
+                        prep.close();
+                        host.execute(&[&prep]);
+                    }
+                    list.mark(crate::host::Repeat { again, syncs: false, worked: true });
+                    host.execute(&[&list]);
+                    assert_eq!(weak.strong_count(), 1);
+                    assert_eq!(LIVE_TABLES.load(Ordering::Relaxed), baseline + cap);
+                    let mut mapped = std::ptr::null_mut();
+                    // SAFETY: synchronous execute waited for the readback.
+                    unsafe {
+                        back.Map(0, None, Some(&mut mapped)).expect("map table readback");
+                        let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), 1024);
+                        assert!(bytes[..512].iter().all(|&v| v == 0x35));
+                        assert!(bytes[512..].iter().all(|&v| v == 0xa7));
+                        back.Unmap(0, None);
+                    }
+                }
+            }
+            assert_eq!(crate::host::started(), crate::host::finished());
+            list.release();
+            assert!(weak.upgrade().is_none());
+            assert_eq!(LIVE_TABLES.load(Ordering::Relaxed), baseline);
+        }
     }
 
     #[test]

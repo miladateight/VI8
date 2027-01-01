@@ -100,6 +100,26 @@ pub(crate) fn class(pool: Pool) -> Class {
 /// The budget the launch asked for, in bytes; 0: the system's.
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
+/// Independently verified by #303/#237 on native legacy-barrier Vega 56.
+/// Match only the tested Vega 56/64 device family and 8 GiB class;
+/// other adapters and explicit --card-budget keep their existing policy.
+static VEGA_AUTO_CAP: AtomicU64 = AtomicU64::new(0);
+
+/// Called at real gameplay adapter selection, not an offline WARP probe.
+/// This avoids host() recursion in the budget's hot path.
+pub(crate) fn select_vega_budget(vendor: u32, device: u32, dedicated: u64, legacy: bool, wine: bool) {
+    let cap = crate::vendor::vega_auto_cap(vendor, device, dedicated, legacy, wine,
+        std::env::var("LARP_VRAM_AUTO_CAP_MB").ok().as_deref());
+    VEGA_AUTO_CAP.store(cap, Relaxed);
+    if cap != 0 {
+        tracing::info!(cap_mb = cap >> 20, "native Vega 8 GiB automatic VRAM cap; explicit --card-budget overrides");
+    }
+}
+
+fn selected_budget(asked: u64, auto: u64) -> u64 {
+    if asked != 0 { asked } else { auto }
+}
+
 /// The launch names a budget of the card's memory (`larp run
 /// --card-budget`), in bytes: it takes the place of the system's where it
 /// is lower. Call before the title runs.
@@ -262,6 +282,7 @@ fn refresh_look(l: &mut Look) {
     l.slabs = crate::ownedslab::stats().1;
     l.record(frame, fresh_figures());
     l.heaps = crate::texheap::bytes().map_or(0, |[heaps, _]| heaps);
+    publish_room(&ROOM_LOOK, l.figures.map(|f| f.target().saturating_sub(f.used)));
     l.placed = 0;
     l.at = Some(Instant::now());
     SAMPLE.fetch_add(1, Relaxed);
@@ -278,7 +299,7 @@ pub(crate) fn pressure_figures(card: Option<Figures>) -> Option<Figures> {
 
 /// The system's local-memory budget as limited by the launch setting.
 pub(crate) fn effective_budget(system: u64) -> u64 {
-    capped_budget(system, ASKED.load(Relaxed))
+    capped_budget(system, selected_budget(ASKED.load(Relaxed), VEGA_AUTO_CAP.load(Relaxed)))
 }
 
 fn capped_budget(system: u64, asked: u64) -> u64 {
@@ -448,6 +469,114 @@ pub(crate) const MOST_PRESSURE: u32 = 4;
 const CARD_OVER: u32 = 2;
 const EMERGENCY: u32 = 3;
 const SUSTAINED_FRAMES: u64 = 300;
+/// The most the card past its target but within budget asks for (the
+/// nearest band stays whole).
+const CARD_OVER_MOST: u32 = 2;
+const STREAM_MARGIN_DEFAULT: u64 = 5;
+
+fn stream_margin_pct_for(value: Option<&str>, dedicated: u64) -> u64 {
+    let default = if (5 * 1024_u64.pow(3)..=6 * 1024_u64.pow(3)).contains(&dedicated) {
+        2
+    } else {
+        STREAM_MARGIN_DEFAULT
+    };
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&v| v <= 20).unwrap_or(default)
+}
+
+fn stream_margin_pct() -> u64 {
+    static MARGIN: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *MARGIN.get_or_init(|| {
+        let dedicated = crate::host::host().map_or(0, |h| h.adapter_memory());
+        let pct = stream_margin_pct_for(std::env::var("LARP_STREAM_PRESSURE_MARGIN_PCT").ok().as_deref(), dedicated);
+        tracing::info!(pct, dedicated_mb = dedicated >> 20, "streaming pressure: VRAM headroom percentage");
+        pct
+    })
+}
+
+fn credit_texture_heap_room(f: Figures, pct: u64, nomesh: bool) -> bool {
+    !nomesh || f.budget == 0 || f.used < stream_target(f, pct)
+}
+
+fn stream_target(f: Figures, pct: u64) -> u64 {
+    let margin = (u128::from(f.budget) * u128::from(pct.min(20)) / 100) as u64;
+    f.target().min(f.budget.saturating_sub(margin))
+}
+
+fn card_pressure_limit(f: Figures, pct: u64) -> u32 {
+    if f.budget == 0 {
+        0
+    } else if pct == 0 {
+        if f.used > f.target() { CARD_OVER_MOST } else { 0 }
+    } else if f.used >= f.budget {
+        MOST_PRESSURE
+    } else if f.used >= stream_target(f, pct) {
+        3
+    } else {
+        0
+    }
+}
+
+static PEER_WAIT_US: AtomicU64 = AtomicU64::new(0);
+static PEER_SHARED_LEVEL: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn shared_pressure() -> u64 {
+    PEER_SHARED_LEVEL.load(Relaxed)
+}
+
+fn shared_level(previous: u64, budget: u64, used: u64) -> u64 {
+    if budget == 0 { return 0; }
+    let pct = u128::from(used) * 100 / u128::from(budget);
+    if pct >= 88 || (previous == 2 && pct >= 80) { 2 }
+    else if pct >= 80 || (previous != 0 && pct >= 70) { 1 }
+    else { 0 }
+}
+
+pub(crate) fn peer_shared_sample(budget: u64, used: u64) {
+    let old = PEER_SHARED_LEVEL.load(Relaxed);
+    let next = shared_level(old, budget, used);
+    if old != next && PEER_SHARED_LEVEL.compare_exchange(old, next, Relaxed, Relaxed).is_ok() {
+        tracing::info!(level = next, previous = old, budget_mb = budget >> 20, used_mb = used >> 20,
+            "WDDM non-local memory pressure (0 normal, 1 high, 2 critical)");
+    }
+}
+
+pub(crate) fn peer_waited(us: u64) {
+    PEER_WAIT_US.fetch_add(us, Relaxed);
+}
+
+fn near_paging(f: Figures, elapsed_us: u64, waited_us: u64) -> bool {
+    let margin = (384u64 << 20).min(f.system / 8);
+    f.system != 0 && elapsed_us >= 1_000_000 && elapsed_us <= 3_000_000
+        && f.used.saturating_add(margin) >= f.system
+        && waited_us >= elapsed_us / 4
+}
+
+fn stall_streak(previous: u8, hot: bool) -> u8 {
+    if hot { previous.saturating_add(1).min(2) } else { 0 }
+}
+
+fn paging_stall(card: Option<Figures>) -> bool {
+    static SAMPLE: Mutex<Option<(Instant, u8)>> = Mutex::new(None);
+    let mut state = SAMPLE.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    let Some((at, streak)) = *state else {
+        PEER_WAIT_US.swap(0, Relaxed);
+        *state = Some((now, 0));
+        return false;
+    };
+    let elapsed = now.duration_since(at);
+    if elapsed < Duration::from_secs(1) { return streak >= 2; }
+    let waited = PEER_WAIT_US.swap(0, Relaxed);
+    let hot = card.is_some_and(|f| near_paging(f, elapsed.as_micros() as u64, waited));
+    let next = stall_streak(streak, hot);
+    if next == 2 && streak != 2 {
+        tracing::warn!(waited_ms = waited / 1000, interval_ms = elapsed.as_millis() as u64,
+            "streaming: sustained GPU waits near the WDDM local budget; restraining elastic growth");
+    }
+    *state = Some((now, next));
+    next >= 2
+}
+
 const RAISE_FRAMES: u32 = 8;
 const LOWER_FRAMES: u32 = 150;
 const BOUNCE_FRAMES: u32 = 300;
@@ -602,8 +731,13 @@ pub(crate) fn pressure_tick(frame: u64) {
     let refused = delta.budget.saturating_add(delta.space);
     // Without a usable budget, keep the pool size and count real refusals.
     let valid_card = pressure_figures(card);
-    let (next_budget, held) = valid_card
-        .map_or((None, false), |f| crate::pager::elastic_tick(f.used, texture_heap_room(), f.target(), delta.budget));
+    let margin_pct = stream_margin_pct();
+    let stalled = paging_stall(valid_card) && margin_pct != 0 && vi8_shader::emit::mesh_emulation();
+    let (next_budget, held) = valid_card.map_or((None, false), |f| {
+        let room = if stalled || !credit_texture_heap_room(f, margin_pct, vi8_shader::emit::mesh_emulation()) { 0 } else { texture_heap_room() };
+        let target = stream_target(f, margin_pct);
+        crate::pager::elastic_tick(f.used, room, if stalled { target.min(f.used) } else { target }, delta.budget)
+    });
     // An allocation the arena has no space for needs the full relief.
     let ram_held = held && delta.space == 0;
     let pressure = sample.pressure();
@@ -695,10 +829,12 @@ fn pool_free_mb(pools: crate::texheap::PoolBytes) -> [u64; 5] {
 /// (LarpCity PR #5691.)
 fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, interval: BudgetWindow) {
     let mb = |b: u64| b >> 20;
-    let (heaps, taken, pool_free_mb) = crate::texheap::block_usage()
-        .map_or((0, 0, None), |([_, pooled, all, taken], pools)| {
-            (pooled, taken.saturating_sub(all.saturating_sub(pooled)), Some(pool_free_mb(pools)))
+    let (heap_count, heaps, taken, pool_free_mb) = crate::texheap::block_usage()
+        .map_or((0, 0, 0, None), |([count, pooled, all, taken], pools)| {
+            (count, pooled, taken.saturating_sub(all.saturating_sub(pooled)), Some(pool_free_mb(pools)))
         });
+    let [paged, paging_refused, views_waited, queue_waits] = crate::residency::async_counts();
+    let [made, loaded, compiling, waiting] = crate::pipeline::host_counts();
     let [moved, moved_bytes, dropped, no_room] = crate::mips::compacted();
     let a = crate::hostmem::now();
     let pools = a
@@ -712,6 +848,7 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         crate::heaps::card_free_mb();
     let (slab_live, slab_kept) = crate::ownedslab::stats();
     let rt = crate::rt::memory();
+    let [packed_copies, packed_heaps, packed_refused] = crate::copyheaps::counts();
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
@@ -733,6 +870,11 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         pc_ram_free_mb,
         pc_commit_free_mb,
         free_in_layer_heaps_mb = free,
+        slab_live_mb = mb(slab_live),
+        slab_kept_mb = mb(slab_kept),
+        packed_copies,
+        packed_heaps,
+        packed_refused,
         placed_card_free_mb,
         placed_fixed_tiles_free_mb,
         placed_geometry_tiles_free_mb,
@@ -741,6 +883,8 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         card_mb = mb(f.used),
         budget_mb = mb(f.budget),
         target_mb = mb(f.target()),
+        stream_target_mb = mb(stream_target(f, stream_margin_pct())),
+        card_floor = card_pressure_limit(f, stream_margin_pct()),
         budget_samples = interval.samples,
         over_target_samples = interval.over_target,
         at_budget_samples = interval.at_budget,
@@ -759,12 +903,11 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         level,
         // (Each host pipeline's code lies in the card's memory in no pool:
         // what the driver holds grows with them.)
-        pipelines = { let [made, loaded, ..] = crate::pipeline::host_counts(); made + loaded },
-        // Logical copies overlap their physical heaps. Never add these gauges.
-        copies_owned_mb = mb(crate::shadow::owned_copies()[1] + crate::shadow::uploaded_copies()[1]),
-        copies_mapped_win_mb = mb(crate::shadow::MAPPED[0].load(Relaxed)),
-        copies_slab_live_mb = mb(slab_live),
-        copies_slab_kept_mb = mb(slab_kept),
+        pipelines = made + loaded,
+        made, loaded, compiling, waiting,
+        heap_count, pooled_slack_mb = mb(heaps.saturating_sub(taken)),
+        over_budget_mb = mb(f.used.saturating_sub(f.budget)),
+        paged, paging_refused, views_waited, queue_waits,
         rt_slabs = mb(rt.slabs),
         rt_leased = mb(rt.leased),
         rt_slab_count = rt.slab_count,
@@ -998,7 +1141,11 @@ fn placement_cap(budget: u64, upscaler: bool) -> u64 {
 /// Whether Ray Reconstruction or frame generation is on, so takes card
 /// memory of its own ([`placement_cap`]).
 fn upscaler_on() -> bool {
-    crate::rr::ready() || crate::dlssfg::generated_each() > 0
+    needs_upscaler_room(crate::rr::ready(), crate::dlssfg::generated_each(), crate::xefg::presents())
+}
+
+fn needs_upscaler_room(rr: bool, dlss_frames: u32, xess_presents: bool) -> bool {
+    rr || dlss_frames > 0 || xess_presents
 }
 
 /// Start checking for stranded texture memory once sampled use passes the
@@ -1124,7 +1271,9 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
          placed {} on 4 KiB, {} MB less than at 64 KiB",
         mb(f.target()),
         mb(f.budget),
-        if f.budget < f.system { " (--card-budget)" } else { "" },
+        if f.budget >= f.system { "" }
+        else if ASKED.load(Relaxed) != 0 { " (--card-budget)" }
+        else { " (Vega auto-cap)" },
         if f.used > f.target() { "over" } else { "under" },
         mb(f.used.abs_diff(f.target())),
         c[LOOKS_OVER],
@@ -1171,6 +1320,24 @@ mod tests {
         assert_eq!(capped_budget(14 * GIB, 0), 14 * GIB);
         assert_eq!(capped_budget(14 * GIB, 7 * GIB), 7 * GIB);
         assert_eq!(capped_budget(7 * GIB, 14 * GIB), 7 * GIB);
+    }
+
+    #[test]
+    fn vega_auto_cap_is_narrow_and_explicit_budget_wins() {
+        let mib = 1 << 20;
+        let vega = |setting| crate::vendor::vega_auto_cap(0x1002, 0x687f, 8120*mib, true, false, setting);
+        assert_eq!(vega(None), 7000*mib);
+        assert_eq!(vega(Some("0")), 0);
+        assert_eq!(vega(Some(" 6800 ")), 6800*mib);
+        assert_eq!(vega(Some("bad")), 7000*mib);
+        assert_eq!(crate::vendor::vega_auto_cap(0x1002, 0x687f, 16*1024*mib, true, false, None), 0);
+        assert_eq!(crate::vendor::vega_auto_cap(0x1002, 0x731f, 8192*mib, true, false, None), 0);
+        assert_eq!(crate::vendor::vega_auto_cap(0x1002, 0x687f, 8192*mib, false, false, None), 0);
+        assert_eq!(crate::vendor::vega_auto_cap(0x1002, 0x687f, 8192*mib, true, true, None), 0);
+        assert_eq!(capped_budget(7352*mib, selected_budget(0, vega(None))), 7000*mib);
+        assert_eq!(capped_budget(6500*mib, selected_budget(0, vega(None))), 6500*mib);
+        assert_eq!(capped_budget(0, selected_budget(0, vega(None))), 0);
+        assert_eq!(capped_budget(7352*mib, selected_budget(7200*mib, vega(None))), 7200*mib);
     }
 
     #[test]
@@ -1373,6 +1540,18 @@ mod tests {
         let f = Figures { used: cap - (64 << 20), ..f };
         assert_eq!(look.room_under(f, cap, 48 << 20), 40 << 20);
         assert_eq!(look.room_under(f, cap, 16 << 20), 56 << 20);
+    }
+
+    #[test]
+    fn xess_frame_generation_reserves_the_same_small_card_headroom() {
+        assert!(!needs_upscaler_room(false, 0, false));
+        assert!(needs_upscaler_room(true, 0, false));
+        assert!(needs_upscaler_room(false, 1, false));
+        let xess = needs_upscaler_room(false, 0, true);
+        assert!(xess);
+        assert_eq!(placement_cap(EIGHT_GB_BUDGET, false) - placement_cap(EIGHT_GB_BUDGET, xess), UPSCALER_ROOM);
+        assert_eq!(placement_cap(16 * GIB, false), placement_cap(16 * GIB, xess));
+        assert_eq!(placement_cap(EIGHT_GB_BUDGET, xess), placement_cap(EIGHT_GB_BUDGET, needs_upscaler_room(true, 2, true)));
     }
 
     #[test]
@@ -1822,6 +2001,22 @@ mod tests {
     }
 
     #[test]
+    fn one_lowering_can_only_bounce_once() {
+        let mut p = Pressure { level: 1, since_lower: 0, ..Pressure::default() };
+        run(&mut p, PRESSED, RAISE_FRAMES * 2);
+        assert_eq!((p.level, p.bounces), (3, 1));
+        run(&mut p, CALM, LOWER_FRAMES * 2);
+        assert_eq!(p.level, 2);
+        // The previous lowering was 3 -> 2, so its emergency window
+        // applies even though level 2 itself is not emergency.
+        assert!(p.lowered_emergency);
+        run(&mut p, OVER_TARGET, BOUNCE_FRAMES + 1);
+        assert_eq!((p.level, p.bounces), (2, 1));
+        run(&mut p, OVER_TARGET, EMERGENCY_BOUNCE_FRAMES - BOUNCE_FRAMES);
+        assert_eq!((p.level, p.bounces), (2, 0));
+    }
+
+    #[test]
     fn a_lowering_undone_soon_after_asks_for_a_longer_calm() {
         let mut p = Pressure::default();
         run(&mut p, PRESSED, RAISE_FRAMES * 2);
@@ -1911,4 +2106,67 @@ mod tests {
         assert!(run(&mut p, PRESSED, 10_000).is_empty());
         assert_eq!(p.bounces, 1);
     }
+}
+
+static ROOM_LOOK: AtomicU64 = AtomicU64::new(NO_FIGURES as u64);
+const ROOM_UNIT: u64 = 64 << 10;
+const NO_FIGURES: u32 = u32::MAX;
+
+/// A look that gave `room` (`None`: no figures), published in `word` in one
+/// store with the next count of looks (wrapping at 32 bits; a count is only
+/// compared with another for change).
+fn publish_room(word: &AtomicU64, room: Option<u64>) {
+    let units = room.map_or(NO_FIGURES, |r| (r / ROOM_UNIT).min(u64::from(NO_FIGURES - 1)) as u32);
+    let _ = word.fetch_update(std::sync::atomic::Ordering::Release, Relaxed, |w| {
+        Some(((w >> 32).wrapping_add(1) & 0xFFFF_FFFF) << 32 | u64::from(units))
+    });
+}
+
+/// The count of looks and the room (`None`: no figures) in `word`, both of
+/// one look ([`publish_room`]).
+fn read_room(word: &AtomicU64) -> (u64, Option<u64>) {
+    let w = word.load(std::sync::atomic::Ordering::Acquire);
+    let units = w as u32;
+    (w >> 32, (units != NO_FIGURES).then(|| u64::from(units) * ROOM_UNIT))
+}
+
+/// The card's room under the target as of the last look ([`ROOM_LOOK`]),
+/// `None` where the system reports no figures, with the count of looks it
+/// is from: without a look, for a caller under a lock of the title's, which
+/// a look (this module's lock, the system's figures, the heaps' count)
+/// must not be taken under (`crate::pager`'s loan). The room is the card's
+/// free memory under the target past everything on it now, whoever's.
+pub(crate) fn room() -> (u64, Option<u64>) {
+    read_room(&ROOM_LOOK)
+}
+
+/// A look at the card that gave `room` (`None`: no figures), for tests.
+#[cfg(test)]
+pub(crate) fn set_room(room: Option<u64>) {
+    publish_room(&ROOM_LOOK, room);
+}
+
+
+pub(crate) fn pack_copies() -> bool {
+    static ASKED: std::sync::LazyLock<Option<bool>> =
+        std::sync::LazyLock::new(|| match std::env::var("LARP_PACK_COPIES").as_deref() {
+            Ok("1") => Some(true),
+            Ok("0") => Some(false),
+            _ => None,
+        });
+    // By the first figures there are, and then for the run, as
+    // [`share_pool`].
+    static BY_CARD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    ASKED.unwrap_or_else(|| match BY_CARD.get() {
+        Some(&pack) => pack,
+        None => figures().is_some_and(|f| {
+            *BY_CARD.get_or_init(|| {
+                packs_on(crate::host::host().is_some_and(|h| h.is_amd()), crate::host::on_wine(), f.budget)
+            })
+        }),
+    })
+}
+
+fn packs_on(amd: bool, wine: bool, budget: u64) -> bool {
+    amd && !wine && budget < SHARE_UNDER
 }

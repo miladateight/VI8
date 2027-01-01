@@ -522,6 +522,45 @@ fn validate_layout(
     (bytes <= u64::from(u32::MAX) && spec.2.div_ceil(RECORDS_PER_GROUP) <= PART).then_some(bytes)
 }
 
+/// A title range has to fit the copy that actually supplied its address,
+/// even if an earlier descriptor/alias lookup claimed it was present.
+/// Check before Shadow::offset, which assumes the address is in the copy.
+pub(crate) fn resolved_copy_covers((start,len):(u64,u64), at:u64, bytes:u64)->bool {
+    bytes!=0 && start.checked_add(len).is_some()
+        && at.checked_sub(start).and_then(|delta|delta.checked_add(bytes))
+            .is_some_and(|end|end<=len)
+}
+
+/// Resource-relative end of the actual shadow allocation (a slab slice
+/// may have a smaller end than the whole D3D12 buffer).
+pub(crate) fn resolved_native_covers(end:u64, at:u64, bytes:u64)->bool {
+    bytes!=0 && at.checked_add(bytes).is_some_and(|after|after<=end)
+}
+
+/// Validate the actual native buffer range before an unbounded root
+/// SRV/UAV load or store. Title resource-relative validation is separate.
+fn native_buffer_range(base:u64, width:u64, offset:u64, bytes:u64)->Option<u64> {
+    if base==0 || !base.is_multiple_of(4) || !offset.is_multiple_of(4) || bytes==0 {
+        return None;
+    }
+    let end=offset.checked_add(bytes)?;
+    if end>width {return None;}
+    base.checked_add(end)?;
+    base.checked_add(offset)
+}
+
+/// The buffer must really be a buffer, with a checked GPU-address interval.
+fn native_buffer_base(buffer:&ID3D12Resource, offset:u64, bytes:u64, writable:bool)->Option<u64> {
+    // SAFETY: the caller holds a live native resource.
+    let desc=unsafe {buffer.GetDesc()};
+    if desc.Dimension!=D3D12_RESOURCE_DIMENSION_BUFFER
+        || (writable && desc.Flags.0&D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0==0)
+        || (!writable && desc.Flags.0&D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE.0!=0) {return None;}
+    let base=unsafe {buffer.GetGPUVirtualAddress()};
+    native_buffer_range(base,desc.Width,offset,bytes)?;
+    Some(base)
+}
+
 /// A title buffer before a shadow lookup can widen it to an alias or an
 /// entire allocation. Offsets are relative to this particular resource.
 #[derive(Clone, Copy)]
@@ -566,6 +605,32 @@ pub(crate) fn records(
             None => None,
         },
     })
+}
+
+pub(crate) fn emulated_mesh_records(
+    stride: u32, max: u32, arguments: Buffer, count: Option<Buffer>,
+) -> Option<(Records, u32)> {
+    if !aligned_offsets(arguments.offset, count.map(|b| b.offset)) { return None; }
+    let available = arguments.width.checked_sub(arguments.offset)?;
+    let n = crate::mesh_emu::safe_indirect_count(available, stride, max, 12);
+    if n == 0 { return None; }
+    let bytes = u64::from(stride) * u64::from(n - 1) + 4;
+    Some((Records {
+        buffer_start: arguments.base,
+        address: arguments.address(bytes)?,
+        bytes,
+        counter: match count { Some(b) => Some(b.address(4)?), None => None },
+    }, n))
+}
+
+#[test]
+fn emulated_mesh_records_preserve_valid_tail_without_relaxing_native_bounds() {
+    let args = Buffer { base: 0x1000, width: 28, offset: 0 };
+    assert!(records((10, 12, 3), args, None).is_none());
+    let (r, n) = emulated_mesh_records(12, 3, args, None).unwrap();
+    assert_eq!((r.address, r.bytes, n), (0x1000, 28, 3));
+    assert!(emulated_mesh_records(12, 3, Buffer { offset: 2, ..args }, None).is_none());
+    assert!(emulated_mesh_records(12, 3, args, Some(Buffer { base: 0x2000, width: 3, offset: 0 })).is_none());
 }
 
 /// Shared by the clamp and the host's spending diagnostics (rinsrevenge,
@@ -957,7 +1022,7 @@ const BOUNDED: &[(&str, Bound)] = &[
     ("764ca63daec9c616", Bound::Cpu), // BatchCullMeshlets_ParaboloidShadows
     ("776d835da5ffa646", Bound::Writer), // Gather_Classified_18
     ("782e8e19cfa21ce1", Bound::Writer), // GatherRaymarchedLocalLightsClassified12
-    ("7a071f906f98311b", Bound::Writer), // GatherRaymarchedLocalLightsClassified20
+    (LOCAL_LIGHTS_20, Bound::Writer),
     ("7c1419b5888b6d38", Bound::Writer), // Gather_Classified_4
     ("7cd148448c6f5f5e", Bound::Screen), // ClearTileSingleRender
     ("84eafa50504bc9ef", Bound::Writer), // Gather_Classified_16
@@ -1008,6 +1073,10 @@ const BOUNDED: &[(&str, Bound)] = &[
     ("ff6fdf23ce0b9048", Bound::Screen), // SpatialFilter
 ];
 
+/// GatherRaymarchedLocalLightsClassified20. The breadcrumb in #1462
+/// identifies the command, not the contents of its argument buffer.
+pub(crate) const LOCAL_LIGHTS_20: &str = "7a071f906f98311b";
+
 /// RT lighting dispatches that normally bypass the clamp. Adapted from
 /// shadow9owo's iceboerg00/larp-amd#873 (82e580c). Keep sorted by hash.
 const GUARDED: &[&str] = &[
@@ -1023,6 +1092,7 @@ const GUARDED: &[&str] = &[
     "3d121c93c7f9a057", // GatherAlphaVBuffer
     "41d9434155880e8a", // RaytraceVBuffer_RayBinning_ShaderBinning_Mixed
     "6d7fe7745ab9c6d8", // RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar
+    LOCAL_LIGHTS_20,
     "8e5d070d8d4793ea", // RaytraceVBuffer_RayBinning_ShaderBinning_Shared_WithFar
     "9ac4b1d124bf5473", // ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning
     "a74a0746279f960d", // IrradianceCache_GatherVBuffer
@@ -1082,13 +1152,12 @@ pub(crate) fn bounded(hash: &str) -> Option<Bound> {
 pub(crate) fn record_check(list: &HostList, (src, src_offset): (&ID3D12Resource, u64), tag: u32) -> bool {
     let Some(bytes) = validate_layout((2, 12, 1), src_offset, None) else { return false };
     let (Some(c), Some(budget)) = (clamp(), list.budget()) else { return false };
-    // SAFETY: a live D3D12 buffer resource.
-    let base = unsafe { src.GetGPUVirtualAddress() };
+    let Some(base)=native_buffer_base(src,src_offset,bytes,false) else {return false;};
     let (src_gpu, args_offset) = match src_offset.checked_add(bytes).filter(|&end| end <= u64::from(u32::MAX)) {
         Some(_) => (base, src_offset as u32),
         None => (base + src_offset, 0),
     };
-    if !src_gpu.is_multiple_of(4) || !budget.is_multiple_of(4) {
+    if !src_gpu.is_multiple_of(4) || budget==0 || !budget.is_multiple_of(4) {
         return false;
     }
     list.note_op(|| "check (ours, the group counts of a record executed as made by its count's bound)".to_owned());
@@ -1138,12 +1207,39 @@ fn clamp_into_at(
 ) -> bool {
     // The clamp reads GPU-written arguments and counts before note_gpu_work below.
     list.flush_pending_barriers();
+    list.legacy_buffer_use(dst, crate::askwhy::Who::RootUav);
     let recorded = record_clamp_at(c, &list.list, (dst, at), budget, src, count, spec, how);
     if recorded {
         list.note_gpu_work();
         crate::barriers::clamp_after(list, dst);
     }
     recorded
+}
+
+/// Maximum native output interval of the actual clamp mode. Split and
+/// repeat are deliberately limited to the one-dispatch ABI used by their
+/// callers. The private repeated count can grow to RUN only.
+fn clamp_output_bytes(spec:(u32,u32,u32), how:u32, has_count:bool)->Option<u64> {
+    let bytes=record_bytes(spec,0,None)?;
+    if bytes==0 {return None;}
+    // expand_rect_draw uses this same native clamp recorder. Its GPU
+    // kernel preserves DRAW stride or emits tightly packed 16-byte DRAW
+    // records for DRAW_INDEXED. Never combine expansion with compute modes.
+    if how&(RECT_EXPAND_DRAW|RECT_EXPAND_INDEXED)!=0 {
+        return match (how,spec.0) {
+            (RECT_EXPAND_DRAW,0)=>Some(bytes),
+            (RECT_EXPAND_INDEXED,1)=>16u64.checked_mul(u64::from(spec.2)),
+            _=>None,
+        };
+    }
+    if how & !(IN_PARTS|REPEAT_RECORD|FINAL_GATHER)!=0 {return None;}
+    let split=how&IN_PARTS!=0;
+    let repeat=how&REPEAT_RECORD!=0;
+    if (split||repeat) && spec!=(2,PART_BYTES as u32,1) {return None;}
+    if repeat && !has_count {return None;}
+    if how&FINAL_GATHER!=0 && !split {return None;}
+    let one=if split {SPLIT_BYTES} else {bytes};
+    one.checked_mul(if repeat {u64::from(RUN)} else {1})
 }
 
 /// Records the clamp, the records written from `dst_at` bytes into `dst`,
@@ -1169,9 +1265,10 @@ fn record_clamp_at(
     ) else {
         return false;
     };
-    // SAFETY: live D3D12 buffer resources.
-    let (src_base, dst_gpu) = unsafe { (src.GetGPUVirtualAddress(), dst.GetGPUVirtualAddress() + dst_at) };
-    if !src_base.is_multiple_of(4) || !dst_gpu.is_multiple_of(4) || !budget.is_multiple_of(4) {
+    let Some(output)=clamp_output_bytes((kind,stride,records),how,count.is_some()) else {return false;};
+    let Some(src_base)=native_buffer_base(src,src_offset,bytes,false) else {return false;};
+    let Some(dst_gpu)=native_buffer_base(dst,dst_at,output,true).and_then(|b| b.checked_add(dst_at)) else {return false;};
+    if budget==0 || !budget.is_multiple_of(4) {
         return false;
     }
     let (src_gpu, args_offset) = match src_offset
@@ -1188,11 +1285,7 @@ fn record_clamp_at(
     };
     let (count_gpu, has_count, count_offset) = match count {
         Some((buf, off)) => {
-            // SAFETY: a live D3D12 buffer resource.
-            let base = unsafe { buf.GetGPUVirtualAddress() };
-            if !base.is_multiple_of(4) {
-                return false;
-            }
+            let Some(base)=native_buffer_base(buf,off,4,false) else {return false;};
             match off.checked_add(4).filter(|&end| end <= u64::from(u32::MAX)) {
                 Some(_) => (base, 1u32, off as u32),
                 None => {
@@ -1250,6 +1343,51 @@ mod guarded_tests {
     use super::*;
 
     #[test]
+    fn indirect_resolved_copy_and_slab_bounds_do_not_widen_title_range() {
+        assert!(resolved_copy_covers((0x1000,72),0x103c,12));
+        assert!(!resolved_copy_covers((0x1000,72),0x103c,16));
+        assert!(!resolved_copy_covers((0x1000,72),0xffc,4));
+        assert!(!resolved_copy_covers((0x1000,72),0x1048,4));
+        assert!(!resolved_copy_covers((u64::MAX-3,16),u64::MAX-3,4));
+        assert!(!resolved_copy_covers((0x1000,72),0x1000,0));
+        assert!(resolved_native_covers(0x200,0x1f4,12));
+        // A 1KiB backing slab does not give this 512B slice more room.
+        assert!(!resolved_native_covers(0x200,0x1f8,12));
+        assert!(!resolved_native_covers(u64::MAX,u64::MAX-3,4));
+        assert!(!resolved_native_covers(0x200,0x1fc,0));
+        assert!(resolved_native_covers(0x200,0x1fc,4));
+    }
+
+    #[test]
+    fn clamp_native_ranges_and_full_split_repeat_outputs_are_checked() {
+        assert_eq!(native_buffer_range(0x1000,72,60,12),Some(0x103c));
+        assert_eq!(native_buffer_range(0x1000,72,64,12),None);
+        assert_eq!(native_buffer_range(0x1000,72,0,0),None);
+        assert_eq!(native_buffer_range(0,72,0,12),None);
+        assert_eq!(native_buffer_range(0x1001,72,0,12),None);
+        assert_eq!(native_buffer_range(0x1000,72,1,12),None);
+        assert_eq!(native_buffer_range(0x1000,u64::MAX,u64::MAX-3,12),None);
+        assert_eq!(native_buffer_range(u64::MAX-3,72,0,12),None);
+        let one=(2,12,1);
+        assert_eq!(clamp_output_bytes(one,0,false),Some(12));
+        assert_eq!(clamp_output_bytes(one,IN_PARTS,false),Some(72));
+        assert_eq!(clamp_output_bytes(one,REPEAT_RECORD,true),Some(48));
+        assert_eq!(clamp_output_bytes(one,IN_PARTS|REPEAT_RECORD,true),Some(288));
+        assert_eq!(clamp_output_bytes((2,16,7),0,true),Some(112));
+        assert_eq!(clamp_output_bytes(one,REPEAT_RECORD,false),None);
+        assert_eq!(clamp_output_bytes((2,12,2),IN_PARTS,false),None);
+        assert_eq!(clamp_output_bytes((2,16,1),IN_PARTS,false),None);
+        assert_eq!(clamp_output_bytes((1,20,1),IN_PARTS,false),None);
+        assert_eq!(clamp_output_bytes(one,8,false),None);
+        assert_eq!(clamp_output_bytes((0,24,4),RECT_EXPAND_DRAW,true),Some(96));
+        assert_eq!(clamp_output_bytes((1,28,4),RECT_EXPAND_INDEXED,false),Some(64));
+        assert_eq!(clamp_output_bytes((0,24,4),RECT_EXPAND_INDEXED,true),None);
+        assert_eq!(clamp_output_bytes((1,28,4),RECT_EXPAND_DRAW,false),None);
+        assert_eq!(clamp_output_bytes((0,24,4),RECT_EXPAND_DRAW|IN_PARTS,true),None);
+        assert_eq!(clamp_output_bytes((1,28,4),RECT_EXPAND_DRAW|RECT_EXPAND_INDEXED,true),None);
+    }
+
+    #[test]
     fn clamp_hoist_off_keeps_legacy_recording() {
         assert!(!hoist_setting(None));
         assert!(!hoist_setting(Some("unknown")));
@@ -1282,6 +1420,9 @@ mod guarded_tests {
 
     #[test]
     fn every_guarded_program_is_found() {
+        assert_eq!(bounded("7a071f906f98311b"), Some(Bound::Writer));
+        assert!(guarded("7a071f906f98311b"));
+        assert!(!guarded("7a071f906f98311c"));
         assert!(guarded("3592426e3e9142d8"));
         assert!(guarded("b58eb3ca6ee46427"));
         for h in GUARDED {
@@ -1659,6 +1800,27 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn clamp_native_range_readback_warp() -> windows::core::Result<()> {
+        if crate::descriptor::stage::run_isolated(
+            "indirect::tests::clamp_native_range_readback_warp",
+        ) {return Ok(());}
+        let host=crate::host::isolated_resource_test_host();
+        let clamp=make_for(&host.device)?;
+        let (single,_)=clamp_readback::<1>(&host.device,&clamp,123,0,0,None)?;
+        assert_eq!(single,[[123,1,1]]);
+        let (split,_)=clamp_readback::<{SPLIT as usize}>(&host.device,&clamp,PART+9,0,IN_PARTS,None)?;
+        assert_eq!(split[0],[PART,1,1]);assert_eq!(split[1],[9,1,1]);
+        let (repeated,_)=clamp_readback::<{(RUN*SPLIT) as usize}>(&host.device,&clamp,PART+9,0,IN_PARTS|REPEAT_RECORD,Some(2))?;
+        for lane in 0..2 {
+            assert_eq!(repeated[lane*SPLIT as usize],[PART,1,1]);
+            assert_eq!(repeated[lane*SPLIT as usize+1],[9,1,1]);
+        }
+        assert_eq!(repeated[(2*SPLIT) as usize],[u32::MAX;3]);
+        Ok(())
+    }
+
+    #[cfg(windows)]
     fn clamp_readback<const N: usize>(
         device: &ID3D12Device,
         clamp: &Clamp,
@@ -1749,6 +1911,18 @@ mod tests {
                 transition(&budget, D3D12_RESOURCE_STATE_COPY_DEST, uav),
                 transition(&dst, D3D12_RESOURCE_STATE_COPY_DEST, uav),
             ]);
+            // The native extent check must refuse without recording a
+            // dispatch. Each range is aligned but exceeds the real resource.
+            let spec=(2,PART_BYTES as u32,1);
+            assert!(!record_clamp_at(clamp,&list,(&dst,split_bytes),budget.GetGPUVirtualAddress(),(&upload,0),
+                lanes.map(|_|(&upload,COUNT_AT)),spec,flags));
+            // A native readback buffer has ample bytes but no UAV permission.
+            assert!(!record_clamp_at(clamp,&list,(&back,0),budget.GetGPUVirtualAddress(),(&upload,0),
+                lanes.map(|_|(&upload,COUNT_AT)),spec,flags));
+            assert!(!record_clamp_at(clamp,&list,(&dst,0),budget.GetGPUVirtualAddress(),(&upload,SENTINEL_AT+split_bytes),
+                lanes.map(|_|(&upload,COUNT_AT)),spec,flags));
+            assert!(!record_clamp_at(clamp,&list,(&dst,0),budget.GetGPUVirtualAddress(),(&upload,0),
+                Some((&upload,SENTINEL_AT+split_bytes)),spec,flags));
             // One clamp group only. The generated indirect records are never executed.
             assert!(record_clamp_at(
                 clamp,
@@ -1807,6 +1981,10 @@ mod tests {
     }
 
     fn split_on_card_for(hash: &str, given: [u32; 3]) -> [[u32; 3]; SPLIT as usize] {
+        clamp_on_card::<{ SPLIT as usize }>(hash, given)
+    }
+
+    fn clamp_on_card<const N: usize>(hash: &str, given: [u32; 3]) -> [[u32; 3]; N] {
         use crate::hostmem::Pool;
 
         let host = host().expect("D3D12 host");
@@ -1814,14 +1992,20 @@ mod tests {
         // SAFETY: the mapped upload buffer holds one dispatch record.
         unsafe { data.cast::<[u32; 3]>().write_unaligned(given) };
         let clamp = host.new_list().unwrap();
-        let (dst, at) = bound_split(&clamp, (&src, 0), split_flags(hash)).unwrap();
+        let (dst, at) = if N == 1 {
+            bound_guarded(&clamp, (&src, 0), PART_BYTES as u32, 1, None)
+        } else {
+            assert_eq!(N, SPLIT as usize);
+            bound_split(&clamp, (&src, 0), split_flags(hash))
+        }.unwrap();
         clamp.close();
         host.execute(&[&clamp]);
 
-        let back = host.read_back_buffer(Pool::ReadBack, SPLIT_BYTES).unwrap();
+        let bytes = PART_BYTES * N as u64;
+        let back = host.read_back_buffer(Pool::ReadBack, bytes).unwrap();
         let copy = host.new_list().unwrap();
-        // SAFETY: the clamp has completed and both ranges cover SPLIT records.
-        unsafe { copy.list.CopyBufferRegion(&back, 0, &dst, at, SPLIT_BYTES) };
+        // SAFETY: the clamp has completed and both ranges cover N records.
+        unsafe { copy.list.CopyBufferRegion(&back, 0, &dst, at, bytes) };
         copy.note_gpu_work();
         copy.close();
         host.execute(&[&copy]);
@@ -1829,13 +2013,27 @@ mod tests {
         let records = unsafe {
             let mut mapped = std::ptr::null_mut();
             back.Map(0, None, Some(&mut mapped)).unwrap();
-            let records = mapped.cast::<[[u32; 3]; SPLIT as usize]>().read_unaligned();
+            let records = mapped.cast::<[[u32; 3]; N]>().read_unaligned();
             back.Unmap(0, Some(&D3D12_RANGE::default()));
             records
         };
         clamp.release();
         copy.release();
         records
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 to read back guarded records without executing the indirect work"]
+    fn guarded_dispatch_keeps_valid_counts_and_limits_excess_work() {
+        for (request, expected) in [
+            ([9180, 1, 1], [9180, 1, 1]),
+            ([0, 1, 1], [0, 1, 1]),
+            ([u32::MAX, 1, 1], [PART, 1, 1]),
+            ([1, u32::MAX, 1], [1, PART, 1]),
+            ([PART, PART, PART], [0, 0, 0]),
+        ] {
+            assert_eq!(clamp_on_card::<1>(LOCAL_LIGHTS_20, request), [expected], "{request:?}");
+        }
     }
 
     #[test]

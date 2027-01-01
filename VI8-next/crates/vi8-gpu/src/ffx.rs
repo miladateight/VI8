@@ -264,11 +264,31 @@ pub struct Api {
     pub dispatch: Dispatch,
 }
 
-static API: OnceLock<Api> = OnceLock::new();
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Library {
+    Amd,
+    Ditto,
+}
+
+impl Library {
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The upscaler's name in lines and the menu.
+    pub fn name(self) -> &'static str {
+        match self {
+            Library::Amd => "FSR",
+            Library::Ditto => "DittoSR",
+        }
+    }
+}
+
+static API: [OnceLock<Api>; 2] = [const { OnceLock::new() }; 2];
 
 /// The runtime, once [`prepare`] loaded it.
-pub fn api() -> Option<&'static Api> {
-    API.get()
+pub fn api_for(library: Library) -> Option<&'static Api> {
+    API[library.index()].get()
 }
 
 /// Whether the host device is removed. The runtime is then not called: its
@@ -301,9 +321,8 @@ fn export(module: usize, name: &std::ffi::CStr) -> Result<usize, String> {
 
 /// The versions the runtime offers on the host device for an effect,
 /// newest first as the runtime lists them: (id, name).
-pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
-    let (Some(api), Some(host)) = (api(), crate::host::host()) else { return Vec::new() };
-    // Discovery enters the provider twice. Device loss can occur between queries.
+pub fn versions_for(library: Library, create_desc_type: u64) -> Vec<(u64, String)> {
+    let (Some(api), Some(host)) = (api_for(library), crate::host::host()) else { return Vec::new() };
     if device_removed() { return Vec::new() }
     let mut count = 0u64;
     let mut q = GetVersions {
@@ -342,8 +361,8 @@ pub fn versions(create_desc_type: u64) -> Vec<(u64, String)> {
 }
 
 /// The version a made context runs, as the runtime names it.
-pub fn provider(context: &mut Context) -> Option<String> {
-    let api = api()?;
+pub fn provider_for(library: Library, context: &mut Context) -> Option<String> {
+    let api = api_for(library)?;
     let mut q = ProviderVersion { header: Header::new(QUERY_GET_PROVIDER_VERSION), id: 0, name: std::ptr::null() };
     // SAFETY: a context the runtime made; it writes the name's pointer.
     if unsafe { (api.query)(context, &mut q.header) } != OK || q.name.is_null() {
@@ -353,28 +372,118 @@ pub fn provider(context: &mut Context) -> Option<String> {
     Some(unsafe { std::ffi::CStr::from_ptr(q.name.cast()) }.to_string_lossy().into_owned())
 }
 
-/// Loads the runtime from `LARP_FSR_PATH` once the host device is made.
-/// Ok: the line to print, with the versions offered on this device; Err:
-/// why FSR is not there. Calling again returns the first answer.
-pub fn prepare() -> Result<String, String> {
-    static ANSWER: OnceLock<Result<String, String>> = OnceLock::new();
-    ANSWER.get_or_init(load).clone()
+/// Loads a runtime once the host device is made: AMD's from
+/// `LARP_FSR_PATH`, DittoSR's from `LARP_DITTOSR_PATH` (else `dittosr\`
+/// beside `larp.exe`). Ok: the line to print, with the versions offered on
+/// this device; Err: why it is not there. Calling again returns the first
+/// answer.
+pub fn prepare_for(library: Library) -> Result<String, String> {
+    static ANSWER: [OnceLock<Result<String, String>>; 2] = [const { OnceLock::new() }; 2];
+    ANSWER[library.index()].get_or_init(|| load(library)).clone()
 }
 
-fn load() -> Result<String, String> {
+/// Resolves `<exe_dir>\<dir_name>` as a fallback folder beside `larp.exe`.
+fn beside_exe(dir_name: &str) -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| format!("the executable's folder is not known ({e})"))?;
+    let beside = exe.parent().map(|d| d.join(dir_name)).ok_or("the executable has no folder")?;
+    Ok(beside.display().to_string())
+}
+
+/// The DLL to load for `library`, or why there is none to look for.
+fn library_path(library: Library) -> Result<String, String> {
+    let named = |var: &str| std::env::var(var).ok().filter(|p| !p.trim().is_empty());
+    match library {
+        Library::Amd => {
+            let folder = match named("LARP_FSR_PATH") {
+                Some(folder) => folder,
+                None => beside_exe("fsr")?,
+            };
+            let dll = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
+            if named("LARP_FSR_PATH").is_none() && !std::path::Path::new(&dll).is_file() {
+                return Err("LARP_FSR_PATH unset (and no fsr\\ folder beside the executable)".to_owned());
+            }
+            Ok(dll)
+        }
+        Library::Ditto => {
+            let folder = match named("LARP_DITTOSR_PATH") {
+                Some(folder) => folder,
+                None => beside_exe("dittosr")?,
+            };
+            Ok(format!(r"{}\amd_fidelityfx_dx12.dll", folder.trim_end_matches(['\\', '/'])))
+        }
+    }
+}
+
+fn ditto_flag(text: &str, key: &str, default: bool) -> bool {
+    let mut active = false;
+    for line in text.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            active = line[1..line.len() - 1].trim().eq_ignore_ascii_case("dittosr");
+        } else if active && !line.starts_with(';') && !line.starts_with('#')
+            && let Some((name, value)) = line.split_once('=')
+            && name.trim().eq_ignore_ascii_case(key)
+        {
+            let value = value.split(';').next().unwrap_or("").trim().trim_matches('"').trim();
+            return value.parse::<i32>().map(|v| v != 0).unwrap_or(default);
+        }
+    }
+    default
+}
+
+fn ditto_ini_text(bytes: &[u8]) -> String {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        return String::from_utf16_lossy(&bytes[2..].chunks_exact(2)
+            .map(|b| u16::from_le_bytes([b[0], b[1]])).collect::<Vec<_>>());
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+pub(crate) fn ditto_frame_generation_configured() -> Result<(), String> {
+    let dll = library_path(Library::Ditto)?;
+    let ini = std::path::Path::new(&dll).with_file_name("dittosr.ini");
+    let bytes = std::fs::read(&ini).map_err(|e| format!(
+        "DittoSR: cannot read {} ({e}); enable frame_gen=1 under [dittosr] and restart", ini.display()
+    ))?;
+    let text = ditto_ini_text(&bytes);
+    if !ditto_flag(&text, "enabled", true) || !ditto_flag(&text, "frame_gen", false) {
+        return Err(format!("DittoSR: set enabled=1 and frame_gen=1 under [dittosr] in {} and restart", ini.display()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod ditto_tests {
+    use super::{ditto_flag, ditto_ini_text};
+
+    #[test]
+    fn ditto_ini_requires_explicit_frame_generator() {
+        for text in ["", "[debug]\nframe_gen=1", "[dittosr]\nframe_gen=0", "[dittosr]\n;frame_gen=1"] {
+            assert!(!ditto_flag(text, "frame_gen", false));
+        }
+        assert!(ditto_flag("\u{feff}[DITTOSR]\r\nFrame_Gen = 1 ; native\r\n", "frame_gen", false));
+        assert!(!ditto_flag("[dittosr]\nenabled=0\n[debug]\nenabled=1", "enabled", true));
+        assert!(ditto_flag("[debug]\nenabled=0", "enabled", true));
+        let mut bytes = vec![0xff, 0xfe];
+        bytes.extend("[dittosr]\nframe_gen=1".encode_utf16().flat_map(u16::to_le_bytes));
+        assert!(ditto_flag(&ditto_ini_text(&bytes), "frame_gen", false));
+    }
+}
+
+fn load(library: Library) -> Result<String, String> {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW};
     crate::host::host().ok_or("no host D3D12 device")?;
-    let folder = std::env::var("LARP_FSR_PATH")
-        .ok()
-        .filter(|p| !p.trim().is_empty())
-        .ok_or("LARP_FSR_PATH unset (the folder of amd_fidelityfx_loader_dx12.dll)")?;
-    let path = format!(r"{}\amd_fidelityfx_loader_dx12.dll", folder.trim_end_matches(['\\', '/']));
-    let w = wide(&path);
+    let path = library_path(library)?;
+    if !std::path::Path::new(&path).is_file() {
+        return Err(format!("no {path}"));
+    }
+    let absolute = std::fs::canonicalize(&path).map_err(|e| format!("{path}: {e}"))?;
+    let w = wide(&absolute.to_string_lossy());
     // SAFETY: a terminated path. The altered search finds the effect
     // libraries the loader loads from its own folder.
     let module = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
     if module.is_null() {
-        return Err(format!("no FidelityFX loader at {path}"));
+        return Err(format!("{path} could not be loaded: {}", std::io::Error::last_os_error()));
     }
     let module = module as usize;
     let (create, destroy, configure, query, dispatch) = (
@@ -394,12 +503,24 @@ fn load() -> Result<String, String> {
             dispatch: std::mem::transmute::<usize, Dispatch>(dispatch),
         }
     };
-    let _ = API.set(api);
+    let _ = API[library.index()].set(api);
     let names = |kind| {
-        let v: Vec<String> = versions(kind).into_iter().map(|(_, name)| name).collect();
+        let v: Vec<String> = versions_for(library, kind).into_iter().map(|(_, name)| name).collect();
         if v.is_empty() { "none".to_owned() } else { v.join(", ") }
     };
     let upscaler = names(CREATE_UPSCALE);
-    let framegeneration = names(CREATE_FRAMEGENERATION);
-    Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
+    match library {
+        Library::Amd => {
+            let framegeneration = names(CREATE_FRAMEGENERATION);
+            Ok(format!("FidelityFX loader {path}; upscaler versions {upscaler}; frame generation versions {framegeneration}"))
+        }
+        // (DittoSR lists no frame generation versions: its own context is
+        // made where its ini has `frame_gen=1`.)
+        Library::Ditto => Ok(format!("DittoSR {path}; upscaler versions {upscaler}")),
+    }
 }
+
+pub fn api() -> Option<&'static Api> { api_for(Library::Amd) }
+pub fn versions(kind: u64) -> Vec<(u64, String)> { versions_for(Library::Amd, kind) }
+pub fn provider(context: &mut Context) -> Option<String> { provider_for(Library::Amd, context) }
+pub fn prepare() -> Result<String, String> { prepare_for(Library::Amd) }

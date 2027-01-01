@@ -21,6 +21,9 @@ pub const SAMPLER_SPACE: u32 = 0;
 /// Where root CBVs and SRVs are bound: `b<root parameter index>` and
 /// `t<root parameter index>` in this space.
 pub const ROOT_CBV_SPACE: u32 = 1;
+/// Where an emulated mesh shader's raw buffer is bound: `u0`/`t0` and
+/// `b0` (its root constants) in this space.
+pub const MESH_EMU_SPACE: u32 = 3;
 /// Where Tier-3 promoted 1-DWORD root descriptor table SRVs (dynamic-offset raw
 /// buffers and static-table textures/typed buffers) are bound: `t0..` in this space.
 pub const PROMOTED_TABLE_SRV_SPACE: u32 = 2;
@@ -416,11 +419,22 @@ pub(crate) struct Shader {
     pub threads: Option<[u32; 3]>,
     /// The wave size a compute shader requires (`WaveSize`).
     pub wave_size: Option<u32>,
+    pub wave32_on_64: bool,
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
     lds: Option<V>,
     main: V,
     pub entry: usize,
+    /// The emulated mesh shader's raw UAV handle (`u0` in [`MESH_EMU_SPACE`]).
+    pub emu_uav: Option<V>,
+    /// The emulated mesh shader's raw SRV handle (`t0` in [`MESH_EMU_SPACE`]).
+    pub emu_srv: Option<V>,
+    /// The emulated mesh shader's root-constant CBV handle (`b0` in [`MESH_EMU_SPACE`]).
+    pub emu_cbv: Option<V>,
+    emu_srv1: Option<V>,
+    emu_uav1: Option<V>,
+    pub vertex_lanes: bool,
+    pub refused: Option<&'static str>,
 }
 
 impl Shader {
@@ -429,7 +443,11 @@ impl Shader {
     pub fn flat_group(&self) -> bool {
         match (self.threads, self.wave_size, self.mesh) {
             (Some(t), Some(wave), None) => {
-                wave != 0 && t[0] % wave != 0 && t.iter().product::<u32>() % wave == 0
+                if self.wave32_on_64 {
+                    t[1] != 1 || t[2] != 1
+                } else {
+                    wave != 0 && t[0] % wave != 0 && t.iter().product::<u32>() % wave == 0
+                }
             }
             _ => false,
         }
@@ -511,10 +529,18 @@ impl Shader {
             coherent_views: false,
             threads: None,
             wave_size: None,
+            wave32_on_64: false,
             lds_dwords: 0,
             lds: None,
             main,
             entry,
+            emu_uav: None,
+            emu_srv: None,
+            emu_cbv: None,
+            emu_srv1: None,
+            emu_uav1: None,
+            vertex_lanes: false,
+            refused: None,
         }
     }
 
@@ -563,6 +589,113 @@ impl Shader {
     }
 
     /// Calls `dx.op.<name>` (class and overload) with `opcode` and `args`.
+    pub fn uses_lds(&self) -> bool { self.lds.is_some() }
+
+    fn dxil_wave_size(&self) -> Option<u32> {
+        if self.wave32_on_64 { None } else { self.wave_size }
+    }
+
+    fn physical_half(&mut self, block: usize) -> V {
+        use super::bitcode::Bin;
+        let lane = self.raw_op(block, "waveGetLaneIndex", Attr::ReadOnly, self.t.i32, 111, &[]);
+        let mask = self.m.i32(32);
+        self.m.bin(block, Bin::And, lane, mask)
+    }
+
+    fn upper_half(&mut self, block: usize) -> V {
+        let half = self.physical_half(block);
+        let zero = self.m.i32(0);
+        self.m.cmp(block, super::bitcode::pred::NE, half, zero)
+    }
+
+    pub fn wave_ballot(&mut self, block: usize, bit: V) -> (V, V) {
+        self.flags |= flags::WAVE_OPS;
+        let four = self.m.named_struct("dx.types.fouri32", vec![self.t.i32; 4]);
+        let raw = self.raw_op(block, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
+        let lo = self.m.extract(block, raw, 0);
+        let hi = self.m.extract(block, raw, 1);
+        if self.wave32_on_64 {
+            let upper = self.upper_half(block);
+            let selected = self.m.select(block, upper, hi, lo);
+            (selected, self.m.i32(0))
+        } else {
+            (lo, hi)
+        }
+    }
+
+    fn wave32_op(&mut self, block: usize, name: &str, attr: Attr, ret: Ty, opcode: u32, args: &[V]) -> V {
+        use super::bitcode::{Bin, pred};
+        self.flags |= flags::WAVE_OPS;
+        match opcode {
+            111 => {
+                let lane = self.raw_op(block, name, attr, ret, opcode, args);
+                let mask = self.m.i32(31);
+                self.m.bin(block, Bin::And, lane, mask)
+            }
+            113 | 114 => {
+                let bit = if opcode == 114 {
+                    let yes = self.m.bool(true);
+                    self.m.bin(block, Bin::Xor, args[0], yes)
+                } else { args[0] };
+                let (mask, _) = self.wave_ballot(block, bit);
+                let zero = self.m.i32(0);
+                self.m.cmp(block, if opcode == 114 { pred::EQ } else { pred::NE }, mask, zero)
+            }
+            117 => {
+                let mask = self.m.i32(31);
+                let lane = self.m.bin(block, Bin::And, args[1], mask);
+                let half = self.physical_half(block);
+                let physical = self.m.bin(block, Bin::Or, lane, half);
+                self.raw_op(block, name, attr, ret, opcode, &[args[0], physical])
+            }
+            118 => {
+                let yes = self.m.bool(true);
+                let (mask, _) = self.wave_ballot(block, yes);
+                let first = self.raw_op(block, "unaryBits.i32", Attr::ReadNone, self.t.i32, 32, &[mask]);
+                let half = self.physical_half(block);
+                let physical = self.m.bin(block, Bin::Or, first, half);
+                self.raw_op(block, "waveReadLaneAt.i32", Attr::NoUnwind, ret, 117, &[args[0], physical])
+            }
+            119..=121 => {
+                let operation = self.m.int_value(args[1]).expect("constant wave operation");
+                let unsigned = opcode != 120 && self.m.int_value(args[2]) == Some(1);
+                let identity = if opcode == 120 {
+                    self.m.i32(if operation == 0 { u32::MAX } else { 0 })
+                } else if ret == self.t.i32 {
+                    self.m.i32(match (operation, unsigned) {
+                        (0, _) => 0,
+                        (2, true) => u32::MAX,
+                        (2, false) => i32::MAX as u32,
+                        (3, true) => 0,
+                        (3, false) => i32::MIN as u32,
+                        _ => unreachable!("unsupported wave reduction"),
+                    })
+                } else if ret == self.t.f32 {
+                    self.m.f32(match operation {
+                        0 => 0,
+                        2 => f32::INFINITY.to_bits(),
+                        3 => f32::NEG_INFINITY.to_bits(),
+                        _ => unreachable!("unsupported float wave reduction"),
+                    })
+                } else {
+                    assert_eq!(operation, 0);
+                    let zero = self.m.i32(0);
+                    self.raw_op(block, "makeDouble.f64", Attr::ReadNone, ret, 101, &[zero, zero])
+                };
+                let upper = self.upper_half(block);
+                let lo_arg = self.m.select(block, upper, identity, args[0]);
+                let hi_arg = self.m.select(block, upper, args[0], identity);
+                let mut masked = args.to_vec();
+                masked[0] = lo_arg;
+                let lo = self.raw_op(block, name, attr, ret, opcode, &masked);
+                masked[0] = hi_arg;
+                let hi = self.raw_op(block, name, attr, ret, opcode, &masked);
+                self.m.select(block, upper, hi, lo)
+            }
+            _ => unreachable!("unsupported logical wave operation"),
+        }
+    }
+
     pub fn op(
         &mut self,
         block: usize,
@@ -572,6 +705,24 @@ impl Shader {
         opcode: u32,
         args: &[V],
     ) -> V {
+        if self.wave32_on_64 && matches!(opcode, 111 | 113 | 114 | 117..=121) {
+            return self.wave32_op(block, name, attr, ret, opcode, args);
+        }
+        self.raw_op(block, name, attr, ret, opcode, args)
+    }
+
+    fn raw_op(
+        &mut self,
+        block: usize,
+        name: &str,
+        attr: Attr,
+        ret: Ty,
+        opcode: u32,
+        args: &[V],
+    ) -> V {
+        #[cfg(test)]
+        record(|| name.to_owned());
+        if self.vertex_lanes && self.refused.is_none() { self.refused = vertex_refusal(name); }
         // A buffer offset or element index stays below 2 GiB of bytes.
         // Offsets the title computes from data wrap to near 2^32 (a record
         // before the first, `(x - 1) * stride`); the console reads zeros
@@ -673,6 +824,109 @@ impl Shader {
         );
         let h = self.annotate(block, h, 13, 65536);
         self.root_cbvs.push((slot, h));
+        h
+    }
+
+    /// Raw UAV handle for emulated mesh output (`u0` in [`MESH_EMU_SPACE`]).
+    pub fn emu_uav_handle(&mut self) -> V {
+        if let Some(h) = self.emu_uav {
+            return h;
+        }
+        let r = self.m.i32(0);
+        let bind = [r, r, self.m.i32(MESH_EMU_SPACE), self.m.i8(1)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(block, "createHandleFromBinding", Attr::ReadNone, self.t.handle, 217, &[bind, r, f]);
+        let h = self.annotate(block, h, 11 | 0x1000, 0);
+        self.flags |= flags::RAW_BUFFERS;
+        self.emu_uav = Some(h);
+        h
+    }
+
+    pub fn emu_uav1_handle(&mut self) -> V {
+        if let Some(h) = self.emu_uav1 {
+            return h;
+        }
+        let r = self.m.i32(1);
+        let bind = [r, r, self.m.i32(MESH_EMU_SPACE), self.m.i8(1)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(block, "createHandleFromBinding", Attr::ReadNone, self.t.handle, 217, &[bind, r, f]);
+        let h = self.annotate(block, h, 11 | 0x1000, 0);
+        self.flags |= flags::RAW_BUFFERS;
+        self.emu_uav1 = Some(h);
+        h
+    }
+
+    /// Raw SRV handle for emulated mesh input / slot map (`t0` in [`MESH_EMU_SPACE`]).
+    pub fn emu_srv_handle(&mut self) -> V {
+        if let Some(h) = self.emu_srv {
+            return h;
+        }
+        let r = self.m.i32(0);
+        let bind = [r, r, self.m.i32(MESH_EMU_SPACE), self.m.i8(0)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        let h = self.annotate(block, h, 11, 0);
+        self.flags |= flags::RAW_BUFFERS;
+        self.emu_srv = Some(h);
+        h
+    }
+
+    pub fn emu_srv1_handle(&mut self) -> V {
+        if let Some(h) = self.emu_srv1 {
+            return h;
+        }
+        let r = self.m.i32(1);
+        let bind = [r, r, self.m.i32(MESH_EMU_SPACE), self.m.i8(0)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        let h = self.annotate(block, h, 11, 0);
+        self.flags |= flags::RAW_BUFFERS;
+        self.emu_srv1 = Some(h);
+        h
+    }
+
+    /// Root constants CBV handle for emulated mesh base group (`b0` in [`MESH_EMU_SPACE`]).
+    pub fn emu_cbv_handle(&mut self) -> V {
+        if let Some(h) = self.emu_cbv {
+            return h;
+        }
+        let r = self.m.i32(0);
+        let bind = [r, r, self.m.i32(MESH_EMU_SPACE), self.m.i8(2)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        let h = self.annotate(block, h, 13, 0);
+        self.emu_cbv = Some(h);
         h
     }
 
@@ -871,6 +1125,8 @@ impl Shader {
     }
 
     pub fn annotate(&mut self, block: usize, h: V, props0: u32, props1: u32) -> V {
+        #[cfg(test)]
+        record(|| format!("handle {props0:#x} {props1:#x}"));
         let p = [self.m.i32(props0), self.m.i32(props1)];
         let p = self.m.aggregate(self.t.props, &p);
         self.op(
@@ -893,17 +1149,56 @@ impl Shader {
         nonuniform: bool,
         props: (u32, u32),
     ) -> V {
-        // Decide before lane scalarization so the descriptor index survives on every lane.
+        let first_lane = if self.pixel {
+            super::lower::heap_first_lane_enabled()
+        } else {
+            self.emu_uav.is_some()
+                && std::env::var_os("LARP_MESH_EMU_HEAP_FIRST_LANE").is_some_and(|v| v == "1")
+        };
+        let nonuniform = nonuniform || (self.threads.is_some() && !self.pixel
+            && !matches!(index, V::Const(_)) && self.wave32_on_64);
         let nonuniform = nonuniform::for_index(index, nonuniform);
-        let index = if self.pixel
+        self.heap_handle_with_first_lane(
+            block,
+            index,
+            sampler,
+            nonuniform,
+            props,
+            first_lane,
+        )
+    }
+
+    fn heap_handle_with_first_lane(
+        &mut self,
+        block: usize,
+        index: V,
+        sampler: bool,
+        nonuniform: bool,
+        props: (u32, u32),
+        first_lane: bool,
+    ) -> V {
+        // On Windows AMD (`amdxc64.dll`, RDNA 2/3/4 — #151, #636): table-backed
+        // descriptor indices come from `rawBufferLoad` (VGPR). Scalarizing a
+        // non-constant, uniform pixel-shader index ahead of the clamp keeps the
+        // handle load scalar and prevents out-of-bounds view-heap page faults.
+        // Limited to pixel shaders so compute shaders keep per-lane values intact
+        // (iceboerg00/larp-amd `5d7f95f`).
+        let is_raw_buffer = !sampler && (props.0 & 0xFF) == 11;
+        let forced_uniform = super::lower::ps_keep_waterfall_enabled()
+            && self.pixel
+            && nonuniform
+            && !is_raw_buffer
+            && !nonuniform::for_index(index, false);
+        let nonuniform = nonuniform && !forced_uniform;
+        self.m.preserve_heap_workarounds(first_lane || forced_uniform, first_lane || forced_uniform);
+        let index = if (first_lane || forced_uniform)
+            && (self.pixel || self.emu_uav.is_some())
             && !nonuniform
             && !matches!(index, V::Const(_))
             && !super::lower::in_lane_pairs()
-            && super::lower::heap_first_lane_enabled()
         {
             self.flags |= flags::WAVE_OPS;
-            let i32t = self.t.i32;
-            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[index])
+            self.op(block, "waveReadLaneFirst.i32", Attr::NoUnwind, self.t.i32, 118, &[index])
         } else {
             index
         };
@@ -1025,14 +1320,26 @@ impl Shader {
     }
 
     /// The finished container.
-    pub fn finish(mut self) -> Vec<u8> {
+    pub fn finish(self) -> Vec<u8> {
+        self.finish_parts().0
+    }
+
+    /// The finished module before container wrapping, for tests that check
+    /// what the optimiser left.
+    #[cfg(test)]
+    pub(crate) fn finish_module(self) -> super::bitcode::Module {
+        self.finish_parts().1
+    }
+
+    fn finish_parts(mut self) -> (Vec<u8>, super::bitcode::Module) {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
         self.fix_user_data_size(ud_size);
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
         let fast_fp = super::shader_opt() & super::FAST_FP != 0;
-        self.m.set_fast_fp(fast_fp);
+        self.m.set_fast_fp(false);
+        self.m.preserve_heap_workarounds(false, super::lower::heap_first_lane_enabled());
         let strict_outputs: Vec<u32> = self
             .outputs
             .iter()
@@ -1105,6 +1412,11 @@ impl Shader {
             || !self.table_samplers.is_empty()
             || !self.table_uavs.is_empty()
             || !self.root_uavs.is_empty()
+            || self.emu_uav.is_some()
+            || self.emu_uav1.is_some()
+            || self.emu_srv.is_some()
+            || self.emu_srv1.is_some()
+            || self.emu_cbv.is_some()
         {
             let empty = self.m.md_str("");
             let mut cbvs = None;
@@ -1155,11 +1467,34 @@ impl Shader {
                     dxil_kind: 13,
                 });
             }
+            if self.emu_cbv.is_some() {
+                let blob = self.m.array(4, self.t.i32);
+                let ty = self.m.named_struct("MeshEmuCbv", vec![blob]);
+                let p = self.m.ptr(ty);
+                let u = self.m.undef(p);
+                let ops = vec![
+                    Some(i32c(&mut self, cbv_list.len() as u32)),
+                    Some(self.m.md_value(u)),
+                    Some(empty),
+                    Some(i32c(&mut self, MESH_EMU_SPACE)),
+                    Some(i32c(&mut self, 0)),
+                    Some(i32c(&mut self, 1)),
+                    Some(i32c(&mut self, 16)),
+                    None,
+                ];
+                cbv_list.push(Some(self.m.md_node(ops)));
+                bindings.push(Binding {
+                    kind: 2,
+                    space: MESH_EMU_SPACE,
+                    register: 0,
+                    dxil_kind: 13,
+                });
+            }
             if !cbv_list.is_empty() {
                 cbvs = Some(self.m.md_node(cbv_list));
             }
             let mut srvs = None;
-            if !self.root_srvs.is_empty() || !self.table_srvs.is_empty() {
+            if !self.root_srvs.is_empty() || !self.table_srvs.is_empty() || self.emu_srv.is_some() || self.emu_srv1.is_some() {
                 let raw_ty = self
                     .m
                     .named_struct("struct.ByteAddressBuffer", vec![self.t.i32]);
@@ -1248,10 +1583,21 @@ impl Shader {
                         dxil_kind: u32::from(shape),
                     });
                 }
+                for (reg, active) in [(0, self.emu_srv.is_some()), (1, self.emu_srv1.is_some())] {
+                    if !active { continue; }
+                    let id = list.len() as u32;
+                    let ops = vec![
+                        Some(i32c(&mut self, id)), Some(self.m.md_value(raw_u)), Some(empty),
+                        Some(i32c(&mut self, MESH_EMU_SPACE)), Some(i32c(&mut self, reg)),
+                        Some(i32c(&mut self, 1)), Some(i32c(&mut self, 11)), Some(i32c(&mut self, 0)), None,
+                    ];
+                    list.push(Some(self.m.md_node(ops)));
+                    bindings.push(Binding { kind: 4, space: MESH_EMU_SPACE, register: reg, dxil_kind: 11 });
+                }
                 srvs = Some(self.m.md_node(list));
             }
             let mut uavs = None;
-            if !self.root_uavs.is_empty() || !self.table_uavs.is_empty() {
+            if !self.root_uavs.is_empty() || !self.table_uavs.is_empty() || self.emu_uav.is_some() || self.emu_uav1.is_some() {
                 let no = self.m.bool(false);
                 let no = self.m.md_value(no);
                 let mut list = Vec::new();
@@ -1335,6 +1681,52 @@ impl Shader {
                         kind: 7,
                         space: ROOT_CBV_SPACE,
                         register: u32::from(slot),
+                        dxil_kind: 11,
+                    });
+                }
+                if self.emu_uav.is_some() {
+                    let id = list.len() as u32;
+                    let ops = vec![
+                        Some(i32c(&mut self, id)),
+                        Some(self.m.md_value(u)),
+                        Some(empty),
+                        Some(i32c(&mut self, MESH_EMU_SPACE)),
+                        Some(i32c(&mut self, 0)),
+                        Some(i32c(&mut self, 1)),
+                        Some(i32c(&mut self, 11)),
+                        Some(no),
+                        Some(no),
+                        Some(no),
+                        None,
+                    ];
+                    list.push(Some(self.m.md_node(ops)));
+                    bindings.push(Binding {
+                        kind: 7,
+                        space: MESH_EMU_SPACE,
+                        register: 0,
+                        dxil_kind: 11,
+                    });
+                }
+                if self.emu_uav1.is_some() {
+                    let id = list.len() as u32;
+                    let ops = vec![
+                        Some(i32c(&mut self, id)),
+                        Some(self.m.md_value(u)),
+                        Some(empty),
+                        Some(i32c(&mut self, MESH_EMU_SPACE)),
+                        Some(i32c(&mut self, 1)),
+                        Some(i32c(&mut self, 1)),
+                        Some(i32c(&mut self, 11)),
+                        Some(no),
+                        Some(no),
+                        Some(no),
+                        None,
+                    ];
+                    list.push(Some(self.m.md_node(ops)));
+                    bindings.push(Binding {
+                        kind: 7,
+                        space: MESH_EMU_SPACE,
+                        register: 1,
                         dxil_kind: 11,
                     });
                 }
@@ -1504,7 +1896,7 @@ impl Shader {
                 }
             }
         }
-        if let Some(n) = self.wave_size {
+        if let Some(n) = self.dxil_wave_size() {
             props.push(i32c(&mut self, 11));
             let n = Some(i32c(&mut self, n));
             props.push(self.m.md_node(vec![n]));
@@ -1538,6 +1930,11 @@ impl Shader {
         self.m.named_md("dx.shaderModel", vec![sm]);
         self.m.named_md("dx.entryPoints", vec![entry]);
 
+        // (`LARP_JOIN_EDGES`: one exit block for a loop whose exits all lead
+        // to one join, as DXC writes them; before the latches are made one)
+        if super::join_edges() {
+            self.m.skip_empty_edges();
+        }
         // dxil-spirv's structurizer (vkd3d-proton v3.1-83 and later) takes
         // the module as the lowering made it, once every loop has one latch.
         if super::translator_facts().join_edges {
@@ -1613,7 +2010,7 @@ impl Shader {
             geometry: self.geometry.map(|g| g.max_vertices),
             bindings: &bindings,
             threads: self.host_threads().unwrap_or_default(),
-            wave_size: self.wave_size,
+            wave_size: self.dxil_wave_size(),
             deps: view_id_deps.as_deref(),
         });
         let hash = [0u8; 20];
@@ -1624,7 +2021,7 @@ impl Shader {
             parts.push((b"PSG1", &psg1));
         }
         parts.extend([(b"PSV0", &psv0[..]), (b"HASH", &hash), (b"DXIL", &dxil)]);
-        container::build(&parts)
+        (container::build(&parts), self.m)
     }
 
     /// The user-data buffer's annotation carries its size, known only now.
@@ -1748,6 +2145,7 @@ fn packed_signature_rows_follow_semantic_name_offsets() {
 mod tests {
     use super::*;
     use crate::emit::bitcode::{Bin, Term};
+    use crate::emit::lower::{heap_first_lane_for, with_lane_pairs};
 
     #[test]
     fn shared_values_only_for_radeon_compute() {
@@ -1867,6 +2265,103 @@ mod tests {
     }
 
     #[test]
+    fn wave64_only_logical_wave32_dxil() {
+        use crate::dxbc::{Container, FourCC, u32_at};
+        use crate::emit::bitcode::{Cast, pred};
+
+        let fixture = |virtual_wave32| {
+            let mut s = Shader::new(false);
+            s.threads = Some([8, 8, 1]);
+            s.wave_size = Some(32);
+            s.wave32_on_64 = virtual_wave32;
+            assert_eq!(s.host_threads(), Some([64, 1, 1]));
+            let b = s.entry;
+            let i32t = s.t.i32;
+            let i1t = s.t.i1;
+            let f32t = s.t.f32;
+            let voidt = s.t.void;
+            let flat = s.op(b, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+            let lane = s.op(b, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
+            let first = s.op(b, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[flat]);
+            let seven = s.m.i32(7);
+            let read = s.op(b, "waveReadLaneAt.i32", Attr::NoUnwind, i32t, 117, &[flat, seven]);
+            let bit = s.m.cmp(b, pred::IULT, lane, seven);
+            let (lo, hi) = s.wave_ballot(b, bit);
+            if virtual_wave32 {
+                assert_eq!(s.m.int_value(hi), Some(0));
+            }
+            let any = s.op(b, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[bit]);
+            let all = s.op(b, "waveAllTrue", Attr::NoUnwind, i1t, 114, &[bit]);
+            let any = s.m.cast(b, Cast::ZExt, any, i32t);
+            let all = s.m.cast(b, Cast::ZExt, all, i32t);
+            let mut results = vec![lane, first, read, lo, hi, any, all];
+            let zero = s.m.i8(0);
+            let one = s.m.i8(1);
+            for (code, unsigned) in [(0, 1), (2, 1), (2, 0), (3, 1), (3, 0)] {
+                let operation = s.m.i8(code);
+                let sign = s.m.i8(unsigned);
+                results.push(s.op(b, "waveActiveOp.i32", Attr::NoUnwind, i32t, 119, &[flat, operation, sign]));
+            }
+            for code in 0..3 {
+                let operation = s.m.i8(code);
+                results.push(s.op(b, "waveActiveBit.i32", Attr::NoUnwind, i32t, 120, &[flat, operation]));
+            }
+            results.push(s.op(b, "wavePrefixOp.i32", Attr::NoUnwind, i32t, 121, &[flat, zero, one]));
+            let float = s.m.cast(b, Cast::UiToFp, flat, f32t);
+            for code in [0, 2, 3] {
+                let operation = s.m.i8(code);
+                let r = s.op(b, "waveActiveOp.f32", Attr::NoUnwind, f32t, 119, &[float, operation, zero]);
+                results.push(s.m.cast(b, Cast::Bitcast, r, i32t));
+            }
+            let r = s.op(b, "wavePrefixOp.f32", Attr::NoUnwind, f32t, 121, &[float, zero, one]);
+            results.push(s.m.cast(b, Cast::Bitcast, r, i32t));
+            let h = s.root_uav_handle(0);
+            let stride = s.m.i32(results.len() as u32 * 4);
+            let base = s.m.bin(b, Bin::Mul, flat, stride);
+            let undef = s.m.undef(i32t);
+            let mask = s.m.i8(1);
+            let align = s.m.i32(4);
+            for (k, result) in results.into_iter().enumerate() {
+                let offset = s.m.i32(k as u32 * 4);
+                let address = s.m.bin(b, Bin::Add, base, offset);
+                s.op(b, "rawBufferStore.i32", Attr::NoUnwind, voidt, 140, &[h, address, undef, result, undef, undef, undef, mask, align]);
+            }
+            s.m.terminate(b, Term::Ret);
+            s.finish()
+        };
+
+        for virtual_wave32 in [false, true] {
+            let (dxil, ops) = super::recording(|| fixture(virtual_wave32));
+            let c = Container::parse(&dxil).expect("DXIL container");
+            let psv = c.part(FourCC::PSV0).expect("PSV metadata").data;
+            let expected = if virtual_wave32 { (0, u32::MAX) } else { (32, 32) };
+            assert_eq!((u32_at(psv, 20).unwrap(), u32_at(psv, 24).unwrap()), expected);
+            let count = |name: &str| ops.iter().filter(|op| op.as_str() == name).count();
+            assert_eq!(count("waveActiveOp.i32"), if virtual_wave32 { 10 } else { 5 });
+            assert_eq!(count("wavePrefixOp.i32"), if virtual_wave32 { 2 } else { 1 });
+            assert_eq!(count("waveReadLaneFirst.i32"), if virtual_wave32 { 0 } else { 1 });
+            assert_eq!(count("waveReadLaneAt.i32"), if virtual_wave32 { 2 } else { 1 });
+            #[cfg(windows)]
+            if let Ok(mut v) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
+                v.validate(&mut dxil.clone()).expect("logical Wave32 DXIL validation");
+            }
+        }
+    }
+
+    #[test]
+    fn logical_wave32_heap_indices_are_nonuniform() {
+        let mut s = Shader::new(false);
+        s.threads = Some([64, 1, 1]);
+        s.wave_size = Some(32);
+        s.wave32_on_64 = true;
+        let b = s.entry;
+        let index = s.op(b, "flattenedThreadIdInGroup.i32", Attr::ReadNone, s.t.i32, 96, &[]);
+        HEAP_HANDLES.with(|h| h.borrow_mut().clear());
+        let _ = s.heap_handle(b, index, false, false, (11, 0));
+        HEAP_HANDLES.with(|h| assert_eq!(&*h.borrow(), &[(false, true)]));
+    }
+
+    #[test]
     fn shader_op_fast_path_matches_slow_path_bit_exact() {
         assert_eq!(build_shader(true), build_shader(false));
     }
@@ -1958,4 +2453,194 @@ mod tests {
             assert!(!check(true, false, |_, _| {}, Some(kind)), "kind {kind} must reject EARLY_DEPTH");
         }
     }
+
+    #[test]
+    fn ps_keep_waterfall_override_table() {
+        use super::super::lower::ps_keep_waterfall_for;
+        assert!(!ps_keep_waterfall_for(false, None));
+        assert!(ps_keep_waterfall_for(true, None));
+        assert!(ps_keep_waterfall_for(false, Some("1")));
+        assert!(ps_keep_waterfall_for(false, Some(" on ")));
+        assert!(ps_keep_waterfall_for(false, Some("TRUE")));
+        assert!(!ps_keep_waterfall_for(true, Some("0")));
+        assert!(!ps_keep_waterfall_for(true, Some("off")));
+        assert!(!ps_keep_waterfall_for(true, Some("false")));
+        assert!(ps_keep_waterfall_for(true, Some("invalid")));
+    }
+
+    #[test]
+    fn ps_keep_waterfall_safety_net_targets_pixel_non_raw_handles_only() {
+        use super::super::lower::TEST_PS_KEEP_WATERFALL;
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                TEST_PS_KEEP_WATERFALL.set(None);
+            }
+        }
+        let _reset = Reset;
+
+        let run_case = |enabled: bool, pixel: bool, sampler: bool, props: (u32, u32)| {
+            TEST_PS_KEEP_WATERFALL.set(Some(enabled));
+            HEAP_HANDLES.with(|h| h.borrow_mut().clear());
+            let mut s = Shader::new(pixel);
+            let b = s.entry;
+            let zero = s.m.i32(0);
+            let i32t = s.t.i32;
+            let dyn_idx = s.op(b, "threadId.i32", Attr::ReadNone, i32t, 93, &[zero]);
+            let (_, ops) = recording(|| {
+                s.heap_handle(b, dyn_idx, sampler, true, props);
+            });
+            let handles = HEAP_HANDLES.with(|h| h.take());
+            (handles, ops, s.flags)
+        };
+
+        let (handles, ops, flags) = run_case(true, true, false, (2, 0));
+        assert_eq!(handles, vec![(false, false)]);
+        assert!(ops.iter().any(|op| op == "waveReadLaneFirst.i32"), "{ops:?}");
+        assert_ne!(flags & flags::WAVE_OPS, 0);
+
+        let (handles, ops, _) = run_case(true, true, true, (14, 0));
+        assert_eq!(handles, vec![(true, false)]);
+        assert!(ops.iter().any(|op| op == "waveReadLaneFirst.i32"), "{ops:?}");
+
+        let (handles, ops, flags) = run_case(true, true, false, (11, 0));
+        assert_eq!(handles, vec![(false, true)]);
+        assert!(!ops.iter().any(|op| op == "waveReadLaneFirst.i32"), "{ops:?}");
+        assert_eq!(flags & flags::WAVE_OPS, 0);
+
+        let (handles, ops, _) = run_case(true, false, false, (2, 0));
+        assert_eq!(handles, vec![(false, true)]);
+        assert!(!ops.iter().any(|op| op == "waveReadLaneFirst.i32"), "{ops:?}");
+
+        let (handles, ops, _) = run_case(false, true, false, (2, 0));
+        assert_eq!(handles, vec![(false, true)]);
+        assert!(!ops.iter().any(|op| op == "waveReadLaneFirst.i32"), "{ops:?}");
+    }
+
+    /// Pure decision table for `LARP_HEAP_FIRST_LANE`: on by default on Windows
+    /// AMD only, off on NVIDIA and under Wine, and explicitly overrideable.
+    #[test]
+    fn heap_first_lane_decision_table() {
+        let cases = [
+            // (is_amd, on_wine, env_override, expected)
+            (true, false, None, true),
+            (true, true, None, false),
+            (false, false, None, false),
+            (false, true, None, false),
+            (true, false, Some(""), true),
+            (true, false, Some("  "), true),
+            (true, false, Some("0"), false),
+            (true, false, Some(" 0 "), false),
+            (true, true, Some("1"), true),
+            (false, false, Some("1"), true),
+            (false, true, Some(" 1 "), true),
+            (false, false, Some("0"), false),
+        ];
+        for (is_amd, on_wine, override_val, expected) in cases {
+            assert_eq!(
+                heap_first_lane_for(is_amd, on_wine, override_val),
+                expected,
+                "is_amd={is_amd} on_wine={on_wine} override={override_val:?}"
+            );
+        }
+    }
+
+    /// `heap_handle_with_first_lane` scalarizes non-constant, uniform
+    /// pixel-shader heap indices with `WAVE_OPS` when enabled, while leaving
+    /// disabled, non-pixel, non-uniform, constant, and lane-paired calls alone.
+    /// Does not touch process-global `HOST_IS_AMD` or environment variables.
+    #[test]
+    fn heap_handle_first_lane_pixel_only() {
+        // 1. Enabled + pixel + dynamic + uniform -> sets WAVE_OPS.
+        let mut ps = Shader::new(true);
+        let entry = ps.entry;
+        let zero = ps.m.i32(0);
+        let dyn_idx = ps.op(entry, "threadId.i32", Attr::ReadNone, ps.t.i32, 93, &[zero]);
+        ps.heap_handle_with_first_lane(entry, dyn_idx, false, false, (11, 0), true);
+        assert_ne!(ps.flags & flags::WAVE_OPS, 0);
+
+        // 2. Disabled + pixel + dynamic + uniform -> never sets WAVE_OPS.
+        let mut ps_off = Shader::new(true);
+        let entry = ps_off.entry;
+        let zero = ps_off.m.i32(0);
+        let dyn_idx = ps_off.op(entry, "threadId.i32", Attr::ReadNone, ps_off.t.i32, 93, &[zero]);
+        ps_off.heap_handle_with_first_lane(entry, dyn_idx, false, false, (11, 0), false);
+        assert_eq!(ps_off.flags & flags::WAVE_OPS, 0);
+
+        // 3. Enabled + pixel + non-uniform -> never sets WAVE_OPS.
+        let mut ps_nu = Shader::new(true);
+        let entry = ps_nu.entry;
+        let zero = ps_nu.m.i32(0);
+        let dyn_idx = ps_nu.op(entry, "threadId.i32", Attr::ReadNone, ps_nu.t.i32, 93, &[zero]);
+        ps_nu.heap_handle_with_first_lane(entry, dyn_idx, false, true, (11, 0), true);
+        assert_eq!(ps_nu.flags & flags::WAVE_OPS, 0);
+
+        // 4. Enabled + pixel + constant index -> never sets WAVE_OPS.
+        let mut ps_const = Shader::new(true);
+        let entry = ps_const.entry;
+        let c_idx = ps_const.m.i32(42);
+        ps_const.heap_handle_with_first_lane(entry, c_idx, false, false, (11, 0), true);
+        assert_eq!(ps_const.flags & flags::WAVE_OPS, 0);
+
+        // 5. Enabled + non-pixel (compute/mesh) -> never sets WAVE_OPS.
+        let mut cs = Shader::new(false);
+        let entry = cs.entry;
+        let zero = cs.m.i32(0);
+        let dyn_idx = cs.op(entry, "threadId.i32", Attr::ReadNone, cs.t.i32, 93, &[zero]);
+        cs.heap_handle_with_first_lane(entry, dyn_idx, false, false, (11, 0), true);
+        assert_eq!(cs.flags & flags::WAVE_OPS, 0);
+
+        // 6. Enabled + pixel inside lane-paired execution -> never sets WAVE_OPS.
+        let mut ps_lp = Shader::new(true);
+        let entry = ps_lp.entry;
+        let zero = ps_lp.m.i32(0);
+        let dyn_idx = ps_lp.op(entry, "threadId.i32", Attr::ReadNone, ps_lp.t.i32, 93, &[zero]);
+        with_lane_pairs(|| {
+            ps_lp.heap_handle_with_first_lane(entry, dyn_idx, false, false, (11, 0), true);
+        });
+        assert_eq!(ps_lp.flags & flags::WAVE_OPS, 0);
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// While set ([`recording`]): the `dx.op` calls a translation on this
+    /// thread emits, by name, and its handles' properties, in order.
+    static RECORDED: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn record(what: impl FnOnce() -> String) {
+    RECORDED.with(|r| {
+        if let Some(all) = r.borrow_mut().as_mut() {
+            all.push(what());
+        }
+    });
+}
+
+/// Runs `f`, and gives what it emitted ([`RECORDED`]) with its result.
+#[cfg(test)]
+pub(crate) fn recording<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
+    RECORDED.with(|r| *r.borrow_mut() = Some(Vec::new()));
+    let out = f();
+    let all = RECORDED.with(|r| r.borrow_mut().take()).unwrap_or_default();
+    (out, all)
+}
+
+fn vertex_refusal(name: &str) -> Option<&'static str> {
+    const PREFIXES: [(&str, &str); 12] = [
+        ("wave", "mesh vertex mode: a wave operation"),
+        ("quad", "mesh vertex mode: a quad operation"),
+        ("barrier", "mesh vertex mode: a group barrier"),
+        ("atomic", "mesh vertex mode: an atomic"),
+        ("rawBufferStore", "mesh vertex mode: a buffer write"),
+        ("bufferStore", "mesh vertex mode: a buffer write"),
+        ("textureStore", "mesh vertex mode: a texture write"),
+        ("threadId", "mesh vertex mode: a compute id"),
+        ("groupId", "mesh vertex mode: a compute id"),
+        ("flattenedThreadIdInGroup", "mesh vertex mode: a compute id"),
+        ("emitIndices", "mesh vertex mode: a mesh operation"),
+        ("setMeshOutputCounts", "mesh vertex mode: a mesh operation"),
+    ];
+    PREFIXES.iter().find(|(p, _)| name.starts_with(p)).map(|&(_, why)| why)
 }

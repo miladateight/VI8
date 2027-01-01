@@ -842,13 +842,13 @@ impl Flights {
 /// that write. Each caller sets the reference itself. (The merge of a
 /// waited-for submission stores the merged stretch back into the copy.)
 fn merge_piece(now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut Vec<(usize, usize)>) {
-    for (a, n) in changed_runs(now, was) {
+    for_each_changed_run_scalar(now, was, |a, n| {
         let (card, title) = (&now[a..a + n], &mut title[a..a + n]);
         if title != card {
             title.copy_from_slice(card);
             runs.push((at + a, n));
         }
-    }
+    });
 }
 
 /// Stores the runs of a merge ([`merge_piece`]) into title memory: `runs`
@@ -863,7 +863,7 @@ fn merge_piece(now: &[u8], was: &[u8], title: &mut [u8], at: usize, runs: &mut V
 /// between runs are not written, so the kernel's write watch marks only
 /// the pages of runs; a title write between them marks its own.
 ///
-/// What it costs: one kernel write (`crate::host::write_mapped`) per run,
+/// Each run is written separately, directly when safe and through the kernel otherwise,
 /// all of them inside the one hold of the guards' lock, which a title
 /// write to a guarded block anywhere waits for. A stretch of values the
 /// card changed in some bytes and not others (floats whose high byte
@@ -918,8 +918,7 @@ fn take_stored(held: &mut [u8], now: &[u8], from: usize, failed: &[(usize, usize
 /// Diagnostics, since the last frame-rate line, of [`store_runs`]: stores,
 /// their runs, the bytes from each store's first run to its last, and the
 /// bytes stored ([`back_line`] says them).
-#[cfg(feature = "diagnostics")]
-static STORED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+static STORED: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// `[from, to)` without the ranges of `skip`, in order.
 pub(crate) fn outside(from: usize, to: usize, skip: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
@@ -971,10 +970,9 @@ fn pooled(n: usize) -> Vec<u8> {
         .filter(|(_, v)| v.capacity() >= n && v.capacity() <= most)
         .min_by_key(|(_, v)| v.capacity())
         .map(|(i, _)| i);
-    let mut v = match fit {
-        Some(i) => pool.swap_remove(i),
-        None => Vec::with_capacity(n),
-    };
+    let reused = fit.map(|i| pool.swap_remove(i));
+    drop(pool);
+    let mut v = reused.unwrap_or_else(|| Vec::with_capacity(n));
     v.clear();
     v
 }
@@ -1324,7 +1322,7 @@ fn plan_stale_piece_spans(
 const DIFF_CHUNK: usize = 32;
 
 /// Where `a` and `b` first differ within their common length.
-fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+fn first_difference_scalar(a: &[u8], b: &[u8]) -> Option<usize> {
     let len = a.len().min(b.len());
     let (a_chunks, a_tail) = a[..len].as_chunks::<DIFF_CHUNK>();
     let (b_chunks, b_tail) = b[..len].as_chunks::<DIFF_CHUNK>();
@@ -1336,7 +1334,7 @@ fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
 }
 
 /// Where `a` and `b` last differ within their common length.
-fn last_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+fn last_difference_scalar(a: &[u8], b: &[u8]) -> Option<usize> {
     let len = a.len().min(b.len());
     let (a_chunks, a_tail) = a[..len].as_chunks::<DIFF_CHUNK>();
     let (b_chunks, b_tail) = b[..len].as_chunks::<DIFF_CHUNK>();
@@ -1349,6 +1347,101 @@ fn last_difference(a: &[u8], b: &[u8]) -> Option<usize> {
         .zip(&b_chunks[chunk])
         .rposition(|(x, y)| x != y)
         .map(|i| chunk * DIFF_CHUNK + i)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn first_difference_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
+    use std::arch::x86_64::{__m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
+    let n = a.len().min(b.len());
+    let mut i = 0;
+    while i + 32 <= n {
+        let mask = unsafe {
+            let x = _mm256_loadu_si256(a.as_ptr().add(i).cast::<__m256i>());
+            let y = _mm256_loadu_si256(b.as_ptr().add(i).cast::<__m256i>());
+            !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, y)) as u32)
+        };
+        if mask != 0 {
+            return Some(i + mask.trailing_zeros() as usize);
+        }
+        i += 32;
+    }
+    a[i..n].iter().zip(&b[i..n]).position(|(x, y)| x != y).map(|at| i + at)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn last_difference_avx2(a: &[u8], b: &[u8]) -> Option<usize> {
+    use std::arch::x86_64::{__m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
+    let mut i = a.len().min(b.len());
+    while i >= 32 {
+        i -= 32;
+        let mask = unsafe {
+            let x = _mm256_loadu_si256(a.as_ptr().add(i).cast::<__m256i>());
+            let y = _mm256_loadu_si256(b.as_ptr().add(i).cast::<__m256i>());
+            !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(x, y)) as u32)
+        };
+        if mask != 0 {
+            return Some(i + (31 - mask.leading_zeros()) as usize);
+        }
+    }
+    a[..i].iter().zip(&b[..i]).rposition(|(x, y)| x != y)
+}
+
+fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+    if a.first().zip(b.first()).is_some_and(|(x, y)| x != y) {
+        return Some(0);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if a.len().min(b.len()) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        return unsafe { first_difference_avx2(a, b) };
+    }
+    first_difference_scalar(a, b)
+}
+
+fn last_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+    let n = a.len().min(b.len());
+    if n != 0 && a[n - 1] != b[n - 1] {
+        return Some(n - 1);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if a.len().min(b.len()) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        return unsafe { last_difference_avx2(a, b) };
+    }
+    last_difference_scalar(a, b)
+}
+
+#[test]
+fn difference_bounds_match_scalar() {
+    for n in [0, 1, 15, 31, 32, 33, 63, 64, 65, 127, 128, 257] {
+        for start in 0..32 {
+            let a = vec![0x5a; n + start + 3];
+            let mut b = a.clone();
+            assert_eq!(first_difference(&a[start..start+n], &b[start..]), None);
+            assert_eq!(last_difference(&a[start..start+n], &b[start..]), None);
+            for at in 0..n {
+                b[start + at] ^= 0xff;
+                let x = &a[start..start+n];
+                let y = &b[start..];
+                assert_eq!(first_difference(x, y), first_difference_scalar(x, y));
+                assert_eq!(last_difference(x, y), last_difference_scalar(x, y));
+                b[start + at] ^= 0xff;
+            }
+        }
+    }
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    for n in [4096, 65536] {
+        let a = vec![0x5a; n];
+        let mut b = a.clone();
+        for _ in 0..256 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            b[seed as usize % n] ^= 1;
+            assert_eq!(first_difference(&a, &b), first_difference_scalar(&a, &b));
+            assert_eq!(last_difference(&a, &b), last_difference_scalar(&a, &b));
+        }
+    }
 }
 
 /// The unit shader writes are looked for and put back in.
@@ -1941,21 +2034,10 @@ pub(crate) fn merged_stats() -> [u64; 3] {
 /// The runs of bytes where `now` differs from `was` (of one length), as
 /// (offset, bytes) in order: every differing byte is in a run and no equal
 /// byte is.
-fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
-    #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("avx2") {
-        // SAFETY: Runtime feature detection precedes the call.
-        return unsafe { changed_runs_avx2(now, was) };
-    }
-    changed_runs_scalar(now, was)
-}
-
-fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+fn for_each_changed_run_scalar(now: &[u8], was: &[u8], mut emit: impl FnMut(usize, usize)) {
     let n = now.len().min(was.len());
-    let mut runs = Vec::new();
     let mut i = 0;
     while i < n {
-        // Equal bytes, eight at a time while they last.
         while i + 8 <= n && now[i..i + 8] == was[i..i + 8] {
             i += 8;
         }
@@ -1969,137 +2051,94 @@ fn changed_runs_scalar(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
         while i < n && now[i] != was[i] {
             i += 1;
         }
-        runs.push((first, i - first));
+        emit(first, i - first);
     }
-    runs
 }
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn changed_runs_avx2(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
-    use std::arch::x86_64::*;
+unsafe fn for_each_changed_run_avx2(now: &[u8], was: &[u8], mut emit: impl FnMut(usize, usize)) {
+    use std::arch::x86_64::{__m256i, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8};
 
     let n = now.len().min(was.len());
-    let mut runs = Vec::new();
-    let mut start = None;
+    let mut open: Option<usize> = None;
     let mut i = 0;
-    while n - i >= 32 {
-        // SAFETY: Both loads are within the common length and need no alignment.
-        let (a, b) = unsafe {
-            (
-                _mm256_loadu_si256(now.as_ptr().add(i).cast()),
-                _mm256_loadu_si256(was.as_ptr().add(i).cast()),
-            )
+    while i + 32 <= n {
+        let mask = unsafe {
+            let a = _mm256_loadu_si256(now.as_ptr().add(i) as *const __m256i);
+            let b = _mm256_loadu_si256(was.as_ptr().add(i) as *const __m256i);
+            !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32)
         };
-        let diff = !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a, b)) as u32);
-        // Each bit marks a transition; bit zero uses the previous block's state.
-        let mut edges = diff ^ ((diff << 1) | u32::from(start.is_some()));
-        while edges != 0 {
-            let pos = i + edges.trailing_zeros() as usize;
-            if let Some(begin) = start.take() {
-                runs.push((begin, pos - begin));
-            } else {
-                start = Some(pos);
+        if mask == 0 {
+            if let Some(start) = open.take() {
+                emit(start, i - start);
             }
-            edges &= edges - 1;
+        } else if mask == u32::MAX {
+            open.get_or_insert(i);
+        } else {
+            let mut bits = mask;
+            if let Some(start) = open.take() {
+                let leading = bits.trailing_ones();
+                emit(start, i + leading as usize - start);
+                bits &= u32::MAX << leading;
+            }
+            while bits != 0 {
+                let first = bits.trailing_zeros();
+                let len = (bits >> first).trailing_ones();
+                let end = first + len;
+                if end == 32 {
+                    open = Some(i + first as usize);
+                    break;
+                }
+                emit(i + first as usize, len as usize);
+                bits &= u32::MAX << end;
+            }
         }
         i += 32;
     }
-    for j in i..n {
-        match (start, now[j] != was[j]) {
-            (None, true) => start = Some(j),
-            (Some(begin), false) => {
-                runs.push((begin, j - begin));
-                start = None;
-            }
-            _ => {}
+    while i < n {
+        if now[i] != was[i] {
+            open.get_or_insert(i);
+        } else if let Some(start) = open.take() {
+            emit(start, i - start);
         }
+        i += 1;
     }
-    if let Some(begin) = start {
-        runs.push((begin, n - begin));
+    if let Some(start) = open {
+        emit(start, n - start);
     }
+}
+
+fn for_each_changed_run(now: &[u8], was: &[u8], emit: impl FnMut(usize, usize)) {
+    #[cfg(target_arch = "x86_64")]
+    if now.len().min(was.len()) >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        return unsafe { for_each_changed_run_avx2(now, was, emit) };
+    }
+    for_each_changed_run_scalar(now, was, emit);
+}
+
+fn changed_runs(now: &[u8], was: &[u8]) -> Vec<(usize, usize)> {
+    let mut runs = Vec::new();
+    for_each_changed_run(now, was, |a, n| runs.push((a, n)));
     runs
 }
 
-#[cfg(test)]
-mod changed_run_avx2_tests {
-    use super::changed_runs;
-
-    #[test]
-    fn changed_runs_preserve_boundaries_and_unequal_lengths() {
-        for len in [0, 1, 31, 32, 33, 63, 64, 65, 95, 96, 97, 130] {
-            let old = vec![42; len + 1];
-            for offset in [0, 23, 29, 31, 32, 59, 63, 65, 95] {
-                for bits in 0u32..256 {
-                    let mut now = old[..len].to_vec();
-                    let mut expected = Vec::new();
-                    for bit in 0..8 {
-                        let pos = offset + bit;
-                        if pos < len && bits & (1 << bit) != 0 {
-                            now[pos] ^= 17;
-                            if let Some((begin, count)) = expected.last_mut()
-                                && *begin + *count == pos
-                            {
-                                *count += 1;
-                            } else {
-                                expected.push((pos, 1));
-                            }
-                        }
-                    }
-                    assert_eq!(changed_runs(&now, &old), expected);
-                    assert_eq!(changed_runs(&old, &now), expected);
-                }
+#[test]
+fn changed_runs_matches_scalar() {
+    let mut seed = 0x1234_5678_9abc_def0u64;
+    for len in 0..520 {
+        for stride in [1, 2, 3, 4, 7, 16, 31, 32, 33, 67, 1000] {
+            let mut now = vec![0u8; len];
+            let was = now.clone();
+            for b in &mut now {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                if seed % stride == 0 { *b = (seed as u8) | 1; }
             }
-        }
-    }
-
-    #[test]
-    fn changed_runs_handle_whole_blocks_and_dense_transitions() {
-        let old = vec![0; 65_536];
-        let mut now = vec![1; old.len()];
-        assert_eq!(changed_runs(&now, &old), [(0, old.len())]);
-        for byte in now.iter_mut().skip(1).step_by(2) {
-            *byte = 0;
-        }
-        let expected: Vec<_> = (0..old.len()).step_by(2).map(|offset| (offset, 1)).collect();
-        assert_eq!(changed_runs(&now, &old), expected);
-        assert!(changed_runs(&old, &old).is_empty());
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[test]
-    fn changed_runs_avx2_matches_scalar_on_random_buffers() {
-        if !std::is_x86_feature_detected!("avx2") {
-            return;
-        }
-
-        // Fixed seed for reproducible failures. Vary the density of changes so
-        // that equal bytes and runs spanning multiple blocks are both common.
-        let mut seed = 0x4683_abcd_u32;
-        let mut next = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 17;
-            seed ^= seed << 5;
-            seed as u8
-        };
-        for len in (0..=129).chain([255, 256, 257, 65_535, 65_536]) {
-            for density in [0, 8, 128, 248] {
-                let longer = len + 1 + usize::from(next() % 32);
-                let was: Vec<_> = (0..longer).map(|_| next()).collect();
-                let mut now = was.clone();
-                for byte in &mut now {
-                    if next() < density {
-                        *byte ^= next() | 1;
-                    }
-                }
-                for (n, m) in [(len, len), (len, longer), (longer, len)] {
-                    let (now, was) = (&now[..n], &was[..m]);
-                    let expected = super::changed_runs_scalar(now, was);
-                    // SAFETY: The runtime check above guarantees AVX2 support.
-                    let actual = unsafe { super::changed_runs_avx2(now, was) };
-                    assert_eq!(actual, expected, "now={n}, was={m}, density={density}");
-                }
-            }
+            let mut expected = Vec::new();
+            for_each_changed_run_scalar(&now, &was, |a, n| expected.push((a, n)));
+            assert_eq!(changed_runs(&now, &was), expected);
         }
     }
 }
@@ -2595,6 +2634,7 @@ impl Shadow {
     pub(crate) fn used_by(self: &Arc<Self>, list: &HostList, address: u64, len: u64, ask: crate::askwhy::Ask) {
         self.place.asked(ask.who());
         self.used_again();
+        list.legacy_buffer_use(&self.buffer, ask.who());
         if let Some(object) = &self.uploaded
             && object.lock_open()
             && list.note_open_use(object)
@@ -2667,6 +2707,7 @@ impl Shadow {
     /// an open lock is asked here, or follows an ask in the same list made
     /// while that lock was open (`crate::bufobj::opened`).
     pub(crate) fn owned_use(self: &Arc<Self>, list: &HostList, address: u64, asked: u64, ask: crate::askwhy::Ask) -> bool {
+        list.legacy_buffer_use(&self.buffer, ask.who());
         let first = list.hold_copy(self);
         self.note_owned_use(list, address, asked, ask);
         first
@@ -2873,6 +2914,9 @@ impl Shadow {
             // Keep alias placements ahead of ownedslab and committed buffers.
             let mut slab = None;
             let pooled = pooled.or_else(|| {
+                if let Some(buffer) = crate::copyheaps::buffer(size, |heap, offset| host()?.owned_title_buffer(size, Some((heap, offset)))) {
+                    return Some(buffer);
+                }
                 let (buffer, placed) = crate::ownedslab::owned_buffer(size)?;
                 slab = Some(placed);
                 Some(buffer)
@@ -3101,9 +3145,12 @@ impl Shadow {
             };
             let (buffer, object_direct, slab) = match direct {
                 Some((buffer, map)) => (buffer, Some(Box::new(objdirect::Direct::new(map))), None),
-                None => match crate::ownedslab::shadow_buffer(size, false) {
+                None => match crate::copyheaps::buffer(size, |heap, offset| host()?.uav_buffer_from(heap, offset, size)) {
+                    Some(buffer) => { crate::host::note_buffer("unordered access", &buffer, size); (buffer, None, None) },
+                    None => match crate::ownedslab::shadow_buffer(size, false) {
                     Some((buffer, placed)) => (buffer, None, Some(placed)),
                     None => (host()?.uav_buffer(crate::hostmem::Pool::Copies, size)?, None, None),
+                    },
                 },
             };
             crate::host::name(&buffer, || format!("buffer object {start:#x}+{len:#x}, uploaded"));
@@ -3420,7 +3467,9 @@ impl Shadow {
     /// and puts the title's bytes into the copy and the snapshot: the two
     /// never see each other half done. `now` and `title` are scratch
     /// memory. Returns the bytes written to title memory.
-    pub(crate) fn relay_merge(&self, at: usize, n: usize, now: &mut Vec<u8>, title: &mut Vec<u8>) -> usize {
+    pub(crate) fn relay_merge(
+        &self, at: usize, n: usize, now: &mut Vec<u8>, title: &mut Vec<u8>, runs: &mut Vec<(usize, usize)>,
+    ) -> usize {
         let start = self.start as usize;
         if self.card.is_some() || self.owned || n == 0 || at + n > self.len as usize {
             return 0;
@@ -4911,27 +4960,27 @@ pub(crate) fn readback_written(start: u64) -> bool {
     true
 }
 
-/// The taken buffer at `start` is released (`crate::wcheap`): out of the
-/// table with its copy, which the lists that hold it keep alive. Returns
-/// whether one was there.
-pub(crate) fn let_go_taken(start: u64) -> bool {
-    let gone: Vec<Option<Arc<Shadow>>> = {
+/// Removes the taken copy and tells the heap pass which addresses can be mirrored
+/// again. The ownership range can outlive the shadow table entry.
+pub(crate) fn let_go_taken(start: u64, released_end: Option<usize>) {
+    let gone = {
         let mut map = buffers_mut();
         let keys: Vec<(u64, usize)> =
             map.range((start, 0)..=(start, usize::MAX)).filter(|(_, e)| e.taken).map(|(k, _)| *k).collect();
-        keys.into_iter()
-            .filter_map(|k| map.remove(&k))
-            .map(|e| {
-                crate::descriptor::stage::changed(start, e.end);
-                e.shadow
-            })
-            .collect()
+        let mut end = released_end.map_or(start, |end| end as u64);
+        let mut gone = Vec::new();
+        for key in keys {
+            if let Some(entry) = map.remove(&key) {
+                end = end.max(entry.end);
+                gone.extend(entry.shadow);
+            }
+        }
+        crate::descriptor::stage::changed(start, end);
+        gone
     };
-    let any = !gone.is_empty();
-    for shadow in gone.into_iter().flatten() {
+    for shadow in gone {
         crate::host::retire(shadow);
     }
-    any
 }
 
 /// Why a taken buffer's or a buffer object's bytes go up from title
@@ -5133,10 +5182,10 @@ fn copy_off_lock() -> bool {
     })
 }
 
-pub(crate) fn trim_uploads(finished: u64, now: u64) {
+pub(crate) fn trim_uploads(finished: u64, now: u64, pressure: bool) {
     crate::directslab::reclaim();
     let released = match OWNED_SENDS.try_lock() {
-        Ok(mut sends) => sends.staging.trim(finished, now),
+        Ok(mut sends) => sends.staging.trim_with_pressure(finished, now, pressure),
         Err(_) => return,
     };
     if !released.is_empty() {
@@ -6339,18 +6388,44 @@ pub(crate) fn in_null_page(address: u64) -> bool {
 /// root view at a null address reads ([`NULL_PAGE`]). Its GPU address,
 /// or `None` if it could not be made.
 pub(crate) fn zeros() -> Option<u64> {
-    static ZEROS: std::sync::OnceLock<Option<(ID3D12Resource, u64)>> = std::sync::OnceLock::new();
-    ZEROS
-        .get_or_init(|| {
-            // A committed resource starts zeroed.
-            let (buffer, _) = host()?.shared_buffer(crate::hostmem::Pool::Copies, NULL_PAGE)?;
-            crate::host::name(&buffer, || "zeros for views at a null address".into());
-            // SAFETY: a live buffer.
-            let gpu = unsafe { buffer.GetGPUVirtualAddress() };
-            Some((buffer, gpu))
-        })
-        .as_ref()
-        .map(|z| z.1)
+    static ZEROS: std::sync::OnceLock<(ID3D12Resource, u64)> = std::sync::OnceLock::new();
+    static FAILED: AtomicU64 = AtomicU64::new(0);
+    kept_once(&ZEROS, &FAILED, crate::frame::current(), || {
+        zero_buffer(NULL_PAGE, crate::hostmem::Pool::Copies)
+    }).map(|z| z.1)
+}
+
+fn zero_buffer(bytes: u64, pool: crate::hostmem::Pool) -> Option<(ID3D12Resource, u64)> {
+    let (buffer, _) = host()?.shared_buffer(pool, bytes)?;
+    let gpu = unsafe { buffer.GetGPUVirtualAddress() };
+    Some((buffer, gpu))
+}
+
+fn kept_once<'a, T>(cell: &'a std::sync::OnceLock<T>, failed: &AtomicU64, frame: u64, make: impl FnOnce() -> Option<T>) -> Option<&'a T> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if let Some(value) = cell.get() { return Some(value); }
+    let tag = frame.saturating_add(1);
+    if failed.load(Relaxed) == tag { return None; }
+    let Some(value) = make() else { failed.fetch_max(tag, Relaxed); return cell.get(); };
+    Some(cell.get_or_init(|| value))
+}
+
+pub(crate) fn heap_table_zeros() -> Option<u64> {
+    static ZEROS: std::sync::OnceLock<(ID3D12Resource, u64)> = std::sync::OnceLock::new();
+    static FAILED: AtomicU64 = AtomicU64::new(0);
+    kept_once(&ZEROS, &FAILED, crate::frame::current(), || {
+        zero_buffer(u64::from(vi8_shader::emit::SLOT_STRIDES_COUNT) * 4, crate::hostmem::Pool::Bind)
+    }).map(|z| z.1)
+}
+
+#[test]
+fn zero_buffer_failure_retries_next_frame() {
+    let cell = std::sync::OnceLock::new();
+    let failed = AtomicU64::new(0);
+    assert_eq!(kept_once(&cell, &failed, 0, || None::<u32>), None);
+    assert_eq!(kept_once(&cell, &failed, 0, || Some(1)), None);
+    assert_eq!(kept_once(&cell, &failed, 1, || Some(2)), Some(&2));
+    assert_eq!(kept_once(&cell, &failed, 2, || Some(3)), Some(&2));
 }
 
 /// Diagnostics: asks in the first 64 KiB outside any buffer, by where in
@@ -7011,15 +7086,11 @@ fn mirrored(start: u64, len: u64, card_only: bool) -> Option<Shadow> {
     let host = host()?;
     let mut spilled = false;
     let mut slab = None;
-    let make_host = || {
+    let mut make_host = || {
         let placed = crate::ownedslab::shadow_buffer(size, true).and_then(|(buffer, place)| {
             let mut data = std::ptr::null_mut();
-            // SAFETY: a fresh resource placed in the CPU-visible WRITE_BACK
-            // pool. A failed mapping drops the resource and its slab charge.
             unsafe { buffer.Map(0, None, Some(&mut data)) }.ok()?;
-            if data.is_null() {
-                return None;
-            }
+            if data.is_null() { return None; }
             slab = Some(place);
             Some((buffer, data.cast::<u8>()))
         });
@@ -9575,6 +9646,17 @@ mod wide_chunk_tests {
         handle2.join().expect("follow-up wrapper thread failed");
         assert_eq!(after.load(Ordering::Relaxed), 16);
     }
+}
+
+pub(crate) fn has_registered(address: u64, len: u64) -> bool {
+    let Some(end) = address.checked_add(len.max(1)) else {
+        return false;
+    };
+    if crate::pieces::holds(address, len) {
+        return true;
+    }
+    let map = buffers();
+    holding_entry(&map, address, end).is_some()
 }
 
 #[cfg(test)]

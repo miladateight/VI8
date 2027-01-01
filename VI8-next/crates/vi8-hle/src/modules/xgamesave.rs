@@ -13,9 +13,12 @@
 //! Names are exact: a version's `manifest` holds the container's name, its
 //! display name and the blob names (blob `i` is the file `i`), so case,
 //! characters the host forbids, reserved device names and length never
-//! reach a file name. A container's folder is its name made safe (and
-//! shortened) plus a hash of the exact name, so names differing only in
-//! case get different folders. Offline there is no cloud copy, so nothing
+//! reach a file name. Beside it, `blobs` holds the number of blob names
+//! (u32 LE): a manifest that lost its tail can still parse, with fewer
+//! names, and the count tells it from a whole one. Versions written before
+//! the count have no `blobs` file and are read as before. A container's
+//! folder is its name made safe (and shortened) plus a hash of the exact
+//! name, so names differing only in case get different folders. Offline there is no cloud copy, so nothing
 //! ever needs a sync.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
@@ -421,7 +424,9 @@ impl Provider {
             NO_ACCESS
         })?;
         let _saves = saves_lock();
-        summaries(&root); // converts old containers now
+        let available = summaries(&root);
+        tracing::info!(containers = available.len(), game_slots = available.iter().filter(|v| v.name.starts_with("SARC")).count(),
+            blobs = available.iter().map(|v| u64::from(v.count)).sum::<u64>(), "game save: provider inventory (metadata is not a gameplay save)");
         Ok(Provider { root })
     }
 
@@ -516,6 +521,7 @@ impl Update {
         }
         if current.as_ref().is_some_and(|v| v.name != self.name) {
             // Another container's name hashes alike: never mix the two.
+            tracing::warn!(dir = %self.dir.display(), "game save: container name mismatch");
             return NO_ACCESS;
         }
         // The blobs after the update: name → new data or the kept file.
@@ -556,6 +562,7 @@ impl Update {
         if let Err(e) = commit(&self.dir, number, &self.name, display.unwrap_or(""), &blobs) {
             return io_error!("commit_update", e);
         }
+        tracing::debug!(game_slot = self.name.starts_with("SARC"), version = number, blob_count = blobs.len(), "game save: committed container");
         // The old version is garbage now; a crash here leaves it for later.
         if let Some(old) = &current {
             let _ = std::fs::remove_dir_all(&old.dir);
@@ -1217,6 +1224,7 @@ fn report(root: &Path, keep: impl Fn(&str) -> bool, context: *mut c_void, callba
             })
             .collect()
     };
+    tracing::debug!(matching = infos.len(), blobs = infos.iter().map(|v| u64::from(v.2)).sum::<u64>(), "game save: container enumeration");
     for (name, display, blob_count, total_size, last_modified) in &infos {
         let info = ContainerInfo {
             name: name.as_ptr(),

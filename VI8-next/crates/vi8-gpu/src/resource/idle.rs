@@ -207,6 +207,7 @@ mod tests {
         ) {
             return;
         }
+        crate::host::isolated_resource_test_host();
         assert!(!idle_low());
         let memory = Box::new([0u8; 256]);
         let owner = super::super::placed_unmap_tests::anchor(memory.as_ptr() as u64);
@@ -228,6 +229,7 @@ mod tests {
         ) {
             return;
         }
+        crate::host::isolated_resource_test_host();
         let memory = Box::new([0u8; 256]);
         let at = memory.as_ptr() as u64;
         let owner = super::super::placed_unmap_tests::anchor(at);

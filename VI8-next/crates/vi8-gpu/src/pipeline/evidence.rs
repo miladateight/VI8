@@ -163,12 +163,13 @@ impl Session {
             return (false, false);
         };
         // A warm manifest can skip the entire creation. Probe a real entry
-        // from the shared startup containers, outside the registry lock.
+        // from the shared startup containers, outside the shard locks.
         let shaders: Vec<_> = super::SHADERS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .flat_map(|map| map.values().cloned())
+            .flat_map(|shard| {
+                let shard = shard.lock().unwrap_or_else(|e| e.into_inner());
+                shard.iter().flat_map(|map| map.values().cloned()).collect::<Vec<_>>()
+            })
             .collect();
         for shader in shaders {
             if let Some((digest, dxil)) = profile.read(&shader.container) {

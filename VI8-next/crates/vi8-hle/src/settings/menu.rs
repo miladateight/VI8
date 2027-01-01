@@ -55,7 +55,7 @@ const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
 /// Bound the wait for neutral input after closing (#1078, @oVolkra's #1118).
-const SWALLOW_MAX: Duration = Duration::from_secs(2);
+const SWALLOW_MAX: Duration = Duration::from_millis(350);
 
 /// Listening for the controller button an action row is to be done with.
 #[derive(Debug)]

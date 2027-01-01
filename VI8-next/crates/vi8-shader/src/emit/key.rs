@@ -11,6 +11,24 @@ pub mod translation_format;
 pub use translation_format::*;
 
 pub const SOURCES_DIGEST: &str = env!("LARP_SHADER_SOURCES_DIGEST");
+pub const CACHE_MODE_MARKER: &str = env!("LARP_SHADER_CACHE_MODE");
+pub fn source_only_build() -> bool {
+    env!("LARP_SHADER_SOURCE_ONLY_BUILD") == "1"
+}
+pub fn embedded_manifest_empty() -> bool {
+    include_str!(concat!(env!("OUT_DIR"), "/translation-manifest.txt")).is_empty()
+        && include_bytes!(concat!(env!("OUT_DIR"), "/translation-digests.bin")).is_empty()
+        && include_bytes!(concat!(env!("OUT_DIR"), "/translation-ids.bin")).is_empty()
+}
+
+#[test]
+fn an_explicit_source_only_build_contains_no_translation_table() {
+    if source_only_build() {
+        assert!(embedded_manifest_empty());
+        assert!(manifest().is_none());
+    }
+}
+
 pub fn release_build() -> bool {
     env!("LARP_SHADER_RELEASE") == "1" && !cfg!(debug_assertions)
 }
@@ -33,6 +51,7 @@ pub fn manifest() -> Option<&'static Manifest> {
 
 pub const LATER_SWITCHES: &[&str] = &[
     "LARP_HOST_FLOAT",
+    "LARP_GCN_FLOAT",
     "LARP_AMD_FAST_FP",
     "LARP_KILLS_GO_ON",
     "LARP_HELPER_AT_ENTRY",
@@ -55,6 +74,7 @@ pub const EMULATION: &[&str] = &[
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TranslatorFacts {
+    pub allow_gcn_float: bool,
     pub wine: bool,
     pub rdna3: bool,
     pub join_edges: bool,
@@ -64,6 +84,7 @@ pub struct TranslatorFacts {
     pub promoted_cbv_shift: bool,
 }
 static FACTS: RwLock<TranslatorFacts> = RwLock::new(TranslatorFacts {
+    allow_gcn_float: false,
     wine: false,
     rdna3: false,
     join_edges: false,
@@ -111,6 +132,7 @@ pub struct EffectiveSettings {
     pub promote_bindings: bool,
     pub root_budget_guard: bool,
     pub no_live_quads: bool,
+    pub selective_live_quad_exit: Option<String>,
     pub kills: Option<String>,
     pub switches: Vec<(&'static str, Option<OsString>)>,
     pub later: Vec<(&'static str, OsString)>,
@@ -121,6 +143,7 @@ pub fn effective_settings() -> EffectiveSettings {
     loop {
         let generation = settings_generation();
         let max_wave = host_max_wave();
+        let quad_policy = no_live_quads_key();
         let s = EffectiveSettings {
             diagnostics: cfg!(feature = "diagnostics"),
             max_wave,
@@ -143,7 +166,8 @@ pub fn effective_settings() -> EffectiveSettings {
             heap_first_lane: heap_first_lane_enabled(),
             promote_bindings: lower::global_promote_bindings_enabled(),
             root_budget_guard: root_budget_guard(),
-            no_live_quads: no_live_quads(),
+            no_live_quads: quad_policy.as_deref() == Some("all"),
+            selective_live_quad_exit: quad_policy.filter(|policy| policy != "all"),
             kills: kills_go_on_key(),
             switches: crate::SWITCHES
                 .iter()
@@ -167,7 +191,8 @@ fn bytes(out: &mut Vec<u8>, v: &[u8]) {
 }
 impl EffectiveSettings {
     pub fn custom(&self) -> bool {
-        self.switches.iter().any(|(_, v)| v.is_some())
+        self.selective_live_quad_exit.is_some()
+            || self.switches.iter().any(|(_, v)| v.is_some())
             || !self.later.is_empty()
             || self.profile_file.is_some()
             || EMULATION.iter().any(|name| std::env::var_os(name).is_some())
@@ -196,12 +221,14 @@ impl EffectiveSettings {
             promote_bindings,
             root_budget_guard,
             no_live_quads,
+            selective_live_quad_exit,
             kills,
             switches,
             later,
             profile_file,
         } = self;
         let TranslatorFacts {
+            allow_gcn_float: _, // effective choice is already encoded by float_bits
             wine,
             rdna3,
             join_edges,
@@ -269,6 +296,10 @@ impl EffectiveSettings {
         if *rdna3 != (*amd && !*rdna2 && !*rx9000) {
             out.extend(b"rdna3-override");
         }
+        if let Some(policy) = selective_live_quad_exit {
+            bytes(&mut out, b"legacy live-quad hash policy");
+            bytes(&mut out, policy.as_bytes());
+        }
         out
     }
     pub fn text(&self) -> String {
@@ -285,6 +316,24 @@ pub fn signature_of(s: &EffectiveSettings) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selective_live_quad_exit_never_aliases_all_or_none() {
+        let mut settings = effective_settings();
+        settings.no_live_quads = false;
+        settings.selective_live_quad_exit = None;
+        let none = signature_of(&settings);
+        settings.selective_live_quad_exit = Some("1111111111111111".into());
+        assert!(settings.custom());
+        let a = signature_of(&settings);
+        settings.selective_live_quad_exit = Some("2222222222222222".into());
+        let b = signature_of(&settings);
+        settings.selective_live_quad_exit = None;
+        settings.no_live_quads = true;
+        let all = signature_of(&settings);
+        let keys = [none, a, b, all];
+        assert!(keys.iter().enumerate().all(|(i, key)| !keys[i + 1..].contains(key)));
+    }
 
     #[test]
     fn forced_wave_and_lean_scopes_never_enter_the_snapshot() {

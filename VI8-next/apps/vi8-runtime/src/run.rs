@@ -140,7 +140,7 @@ pub fn run(
     vi8_hle::modules::d3d12x::use_shader_cache(shaders.clone());
     crate::translate::install_startup_journal(shaders, crate::BUILD_ID);
     // Our replacement shaders, before the title starts.
-    vi8_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
+    vi8_hle::modules::d3d12x::shader_replace::open_gameplay().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     vi8_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
     let image = vi8_loader::load(&prepared, &images)?;
@@ -375,6 +375,9 @@ pub fn run(
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
     crate::subrender::recording_threads(&hash, image.base());
     bvh_builder(&image, &hash)?;
+    if std::env::var("LARP_RECORD_SET_GUARD").as_deref() == Ok("1") {
+        crate::hooks::record_set_guard(&hash, image.base(), image.info().size_of_image as usize);
+    }
     crate::hooks::constant_uploads(&hash, image.base());
     crate::hooks::fence_wait(&hash, image.base());
     crate::hooks::queue_turn(image.base(), image.info().size_of_image as usize);
@@ -433,6 +436,7 @@ pub fn run(
     crate::hooks::install_instance_list_guard(&hash, image.base(), image.info().size_of_image as usize);
     crate::record_room::install(&hash, image.base());
     crate::weather::install(&hash, image.base());
+    unsafe { vi8_hle::fov::install(&hash, image.base()) };
     crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, crate::weather::installed());
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::mip_counts(&hash, image.base());
@@ -523,6 +527,9 @@ fn bvh_builder(image: &vi8_loader::LoadedImage, hash: &str) -> Result<()> {
 fn dlss(hash: &str, image: &vi8_loader::LoadedImage) -> Result<bool> {
     use vi8_hle::dlss;
     let mode = vi8_game::hooks::hooks(hash).and_then(|h| h.upscaler_mode);
+    if let Some(mode) = mode {
+        crate::hooks::own_upscaler_sizes(image.base(), &mode);
+    }
     if !dlss::wanted() {
         if let Some(mode) = mode {
             crate::hooks::upscaler_fallback(image.base(), &mode);
@@ -568,7 +575,7 @@ fn dlss(hash: &str, image: &vi8_loader::LoadedImage) -> Result<bool> {
     }
     if !ready {
         crate::hooks::upscaler_fallback(image.base(), &mode);
-        not_used("none of DLSS, FSR and XeSS is there");
+        not_used("none of DLSS, FSR, XeSS and DittoSR is there");
         return Ok(false);
     }
     // The imports first: only the FidelityFX path calls them, and it is not

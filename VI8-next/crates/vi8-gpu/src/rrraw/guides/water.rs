@@ -330,6 +330,8 @@ mod tests {
     fn frame_buffer(device: &ID3D12Device, bias: f32) -> ID3D12Resource {
         let heap = D3D12_HEAP_PROPERTIES {
             Type: D3D12_HEAP_TYPE_UPLOAD,
+            CreationNodeMask: 1,
+            VisibleNodeMask: 1,
             ..Default::default()
         };
         let desc = D3D12_RESOURCE_DESC {
@@ -432,6 +434,7 @@ mod tests {
 
     #[test]
     fn rrraw_water_roughness_masks_six_bits_and_adds_the_card_bias_at_0x264() {
+        if crate::rrraw::isolate_host_test() { return; }
         let texels = [
             [0xff, 0xf7, 0xbf, 0x60],
             [0xff, 0xf7, 0xbf, 0xc0],

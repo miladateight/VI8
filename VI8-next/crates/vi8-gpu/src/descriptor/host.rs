@@ -61,7 +61,7 @@ pub(crate) fn has_registered_depth_plane_uav(resource: usize) -> bool {
     let views = super::VIEWS.lock().unwrap_or_else(|e| e.into_inner());
     views.by_resource.get(&resource).is_some_and(|indices| {
         indices.iter().any(|&i| {
-            let view = &views.list[i as usize].0;
+            let Some((view, _)) = views.list.get(i) else { return false };
             let View::Unordered(r, _, desc) = view else { return false };
             *r == resource
                 && views.index.get(view) == Some(&i)
@@ -80,6 +80,7 @@ pub(crate) struct HostHeap {
     step: u32,
     /// Slots mirroring the title's.
     count: u32,
+    overflow: [TitleSlotOverflow; 4],
     /// Dynamic slots from `dynamic_base` on: [`SINGLES`] in view heaps,
     /// none in sampler heaps.
     dynamic: u32,
@@ -140,6 +141,9 @@ pub(crate) struct HostHeap {
     /// `stage::REGION` never outlive its mapping; larp #5488). Every slot of
     /// the heap lies below that count.
     shifts: Option<(u64, std::sync::Arc<Shifts>)>,
+    /// A completed bindless-buffer sweep belongs to this heap, not to any
+    /// other heap used in the same frame. The gate dies with the host heap.
+    pub(crate) buffer_pass: crate::draw::HeapPassGate,
     /// Title slots holding buffer views (lock-free atomic bitset, `larpcity/larp#888`).
     /// Such a view gets its host slot (and its memory a host copy) only when
     /// something reads it: a draw through a table, or [`HostHeap::buffer_slots`]
@@ -205,6 +209,47 @@ pub(crate) enum By {
     /// A submission's drain, after the fills it sends ahead of its lists
     /// (`super::mirror_now`).
     Drain,
+}
+
+impl By {
+    fn overflow_index(self) -> usize {
+        match self {
+            Self::Write => 0,
+            Self::Draw => 1,
+            Self::HeapPass => 2,
+            Self::Drain => 3,
+        }
+    }
+}
+
+/// Per host heap, per caller. Counts failed CPU mirror attempts, not
+/// distinct slots, live views, or shader-side samples of clamped indices.
+#[derive(Default)]
+struct TitleSlotOverflow {
+    attempts: std::sync::atomic::AtomicU64,
+    highest: std::sync::atomic::AtomicU32,
+}
+
+impl TitleSlotOverflow {
+    fn record(&self, index: u32) -> (u64, u32, bool) {
+        use std::sync::atomic::Ordering::Relaxed;
+        let highest = self.highest.fetch_max(index, Relaxed).max(index);
+        let attempts = self.attempts.fetch_add(1, Relaxed) + 1;
+        (attempts, highest, attempts.is_power_of_two())
+    }
+}
+
+#[test]
+fn title_slot_overflow_counts_attempts_and_bounds_reporting() {
+    let phases: [TitleSlotOverflow; 4] = Default::default();
+    let writes = &phases[By::Write.overflow_index()];
+    assert_eq!(writes.record(900_000), (1, 900_000, true));
+    assert_eq!(writes.record(900_001), (2, 900_001, true));
+    assert_eq!(writes.record(900_000), (3, 900_001, false));
+    assert_eq!(writes.record(900_002), (4, 900_002, true));
+    let draw = &phases[By::Draw.overflow_index()];
+    assert_eq!(draw.record(850_000), (1, 850_000, true));
+    assert_ne!(By::HeapPass.overflow_index(), By::Drain.overflow_index());
 }
 
 /// An empty record on Radeon can still have a live descriptor while
@@ -675,16 +720,28 @@ pub(crate) fn probe_view_limit() {
                         NodeMask: 0,
                     })
             };
-            made.is_ok()
+            made.map(drop)
         };
         // The replacement lighting shaders use the portable heap's fixed slots.
         // On Radeon, translating for the larger heap also crashes amdxc64
         // on RT resolves (vodka-rdna 1e96b93). Other drivers keep the probe.
-        let probe = crate::vendor::policy().probe_large_heap;
-        let views = if probe && fits(UNCAPPED_VIEWS) {
-            UNCAPPED_VIEWS
-        } else {
+        let compact = crate::shader_replace::compact_views();
+        let policy_allows_probe = crate::vendor::policy().probe_large_heap;
+        let views = if compact || !policy_allows_probe {
+            tracing::info!(compact, policy_allows_probe, "large descriptor heap probe skipped");
             PORTABLE_VIEWS
+        } else {
+            match fits(UNCAPPED_VIEWS) {
+                Ok(()) => {
+                    tracing::info!(requested = UNCAPPED_VIEWS, "large descriptor heap probe succeeded");
+                    UNCAPPED_VIEWS
+                }
+                Err(e) => {
+                    tracing::info!(requested = UNCAPPED_VIEWS, error = %e, hresult = ?e.code(),
+                        "large descriptor heap probe failed; using portable capacity");
+                    PORTABLE_VIEWS
+                }
+            }
         };
         tracing::info!(
             views,
@@ -693,10 +750,11 @@ pub(crate) fn probe_view_limit() {
         );
         vi8_shader::emit::set_view_heap_limit(views - 1);
         let end = title_end(views);
-        tracing::debug!(
+        let (singles, staged) = view_reservations();
+        tracing::info!(
             title_slots = end,
-            "descriptor tables as lists of view slots: the title's slots end at {end}, a null slot; {SINGLES} single \
-             slots and {STAGED} staged views follow"
+            "descriptor tables as lists of view slots: the title's slots end at {end}, a null slot; {singles} single \
+             slots and {staged} staged views follow"
         );
         vi8_shader::emit::set_view_title_limit(end);
     });
@@ -733,7 +791,7 @@ static SINGLES_PEAK_EIGHTH: std::sync::atomic::AtomicU32 = std::sync::atomic::At
 
 /// The lifetime peak of single slots in use, and the capacity per heap.
 pub(crate) fn singles_peak() -> (u32, u32) {
-    (SINGLES_PEAK.load(std::sync::atomic::Ordering::Relaxed), SINGLES)
+    (SINGLES_PEAK.load(std::sync::atomic::Ordering::Relaxed), view_reservations().0)
 }
 
 /// A view heap reached a new peak of `used` of its `capacity` single slots.
@@ -742,7 +800,7 @@ pub(crate) fn singles_peak() -> (u32, u32) {
 #[cold]
 fn note_singles_peak(used: u32, capacity: u32) {
     use std::sync::atomic::Ordering::Relaxed;
-    if SINGLES_PEAK.fetch_max(used, Relaxed) >= used || capacity == 0 {
+    if capacity == 0 || SINGLES_PEAK.fetch_max(used, Relaxed) >= used {
         return;
     }
     let eighth = (u64::from(used) * 8 / u64::from(capacity)) as u32;
@@ -750,7 +808,7 @@ fn note_singles_peak(used: u32, capacity: u32) {
         tracing::info!(
             used,
             capacity,
-            staged = STAGED,
+            staged = view_reservations().1,
             "dynamic descriptor slots: new peak, {}% of the single slots in use",
             u64::from(used) * 100 / u64::from(capacity),
         );
@@ -762,8 +820,31 @@ fn note_singles_peak(used: u32, capacity: u32) {
 /// an index a shader computes into the heap past the title's reads
 /// (`vi8_shader::emit::set_view_title_limit`); the single slots and
 /// the staged views follow it.
+fn view_reservations_for(compact: bool) -> (u32, u32) {
+    if compact { (1 << 15, 1 << 16) } else { (SINGLES, STAGED) }
+}
+
+fn view_reservations() -> (u32, u32) {
+    view_reservations_for(crate::shader_replace::compact_views())
+}
+
+fn title_end_for(size: u32, compact: bool) -> u32 {
+    let (singles, staged) = view_reservations_for(compact);
+    size.saturating_sub(2 + singles + staged)
+}
+
 pub(super) fn title_end(size: u32) -> u32 {
-    size.saturating_sub(2 + LIST_SLOTS)
+    title_end_for(size, crate::shader_replace::compact_views())
+}
+
+#[test]
+fn compact_view_layout_keeps_distinct_null_and_dynamic_regions() {
+    assert_eq!(title_end_for(PORTABLE_VIEWS, false), 606_782);
+    assert_eq!(title_end_for(UNCAPPED_VIEWS, false), 1_703_934);
+    let end = title_end_for(PORTABLE_VIEWS, true);
+    let (singles, staged) = view_reservations_for(true);
+    assert_eq!((end, end + 1), (901_694, 901_695));
+    assert_eq!(end + 1 + singles + staged, PORTABLE_VIEWS - 1);
 }
 
 /// Diagnostics: the highest title slot a device call wrote (plus one; 0:
@@ -807,7 +888,8 @@ impl HostHeap {
         };
         // A view heap: a null slot, the single slots and the staged views
         // past the title's.
-        let extra = if sampler { 0 } else { 1 + SINGLES + STAGED };
+        let (singles, staged) = view_reservations();
+        let extra = if sampler { 0 } else { 1 + singles + staged };
         // A view heap ends at the null slot shaders clamp view indices to
         // (`probe_view_limit`), whatever the title's own count: the title's
         // slots, then the lists' ones, then null up to and with that slot.
@@ -850,6 +932,9 @@ impl HostHeap {
             let end = title_end(size);
             if count > end {
                 tracing::warn!(count, end, "host view heap: title slots past {end} read a null slot");
+                tracing::warn!(count, end, missing = count - end, host_slots = size,
+                    "requested title heap exceeds the directly mirrored slots; high shader indices clamp to null, but the allocation size alone does not establish actual high-slot use");
+
             }
             let fitted = count.min(end);
             match make(size) {
@@ -915,14 +1000,14 @@ impl HostHeap {
             (0, count)
         } else {
             let end = if null == 0 { count } else { title_end(size) };
-            (SINGLES, end + 1)
+            (singles, end + 1)
         };
         #[cfg(feature = "diagnostics")]
-        let slots_end = if sampler { count } else { dynamic_base + SINGLES + STAGED };
+        let slots_end = if sampler { count } else { dynamic_base + singles + staged };
         // `kept` covers title slots, `title_null`, and dynamic `SINGLES`; the
         // `STAGED` region holds its own resources in `super::stage::Staged`
         // and never touches `HostHeap::kept`.
-        let kept_len = if sampler { count } else { dynamic_base + SINGLES };
+        let kept_len = if sampler { count } else { dynamic_base + singles };
         // The dynamic slots that are never handed out.
         let fixed = if cfg!(feature = "diagnostics") && vi8_shader::emit::loop_report() { 2 } else { 1 };
         let h = HostHeap {
@@ -932,6 +1017,7 @@ impl HostHeap {
             gpu,
             step,
             count,
+            overflow: Default::default(),
             dynamic,
             dynamic_base,
             sampler,
@@ -969,6 +1055,7 @@ impl HostHeap {
                 .collect(),
             strides,
             shifts,
+            buffer_pass: crate::draw::HeapPassGate::new(),
             buffers: AtomicSlotSet::new(if sampler { 0 } else { count }),
             changed: AtomicChangeSet::new(if sampler { 0 } else { count }),
             #[cfg(feature = "diagnostics")]
@@ -1001,9 +1088,9 @@ impl HostHeap {
         tracing::debug!(ms = started.elapsed().as_millis(), "host descriptor heap: its slots made null");
         if let Some(shadow) = &h.shadow {
             let shifts = h.shifts.as_ref().map(|s| s.1.clone());
-            super::stage::use_region(&h.heap, h.cpu, h.step, dynamic_base + SINGLES, STAGED, shifts, shadow);
+            super::stage::use_region(&h.heap, h.cpu, h.step, dynamic_base + singles, staged, shifts, shadow);
             #[cfg(feature = "diagnostics")]
-            crate::shows::heap(h.cpu, h.step, [dynamic_base, dynamic_base + SINGLES, slots_end]);
+            crate::shows::heap(h.cpu, h.step, [dynamic_base, dynamic_base + singles, slots_end]);
             #[cfg(feature = "diagnostics")]
             crate::loopreport::show(&h, dynamic_base);
         }
@@ -1113,6 +1200,18 @@ fn fallback_sampler() -> D3D12_SAMPLER_DESC {
 }
 
 /// A plain point sampler at `at`.
+fn peer_heap_matches(sampler: bool, view: &View) -> bool {
+    sampler == matches!(view, View::Sampler(_) | View::ConsoleSampler(_))
+}
+
+fn peer_wrong_heap(sampler: bool) {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if count.is_power_of_two() {
+        tracing::warn!(sampler_heap = sampler, count, "descriptor record rejected: wrong heap type");
+    }
+}
+
 fn null_sampler(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
     let Some(host) = host() else { return };
     // SAFETY: a slot of a sampler heap of ours.
@@ -1567,11 +1666,7 @@ impl DynamicSlots {
         }
         let next = self.next as usize;
         let len = self.len as usize;
-        // The second search reaches `n - 1` past `next`: a run that lies
-        // across `next` starts before it and is missed by the first.
-        let first = self
-            .find_run_in(next, len, n)
-            .or_else(|| self.find_run_in(0, (next + n - 1).min(len), n))?;
+        let first = self.find_run_in(next, len, n).or_else(|| self.find_run_in(0, next.saturating_add(n - 1).min(len), n))?;
         self.set_range(first, n);
         self.next = ((first + n) % len) as u32;
         Some(first)
@@ -2123,11 +2218,16 @@ impl HostHeap {
             slot.store(0, std::sync::atomic::Ordering::Relaxed);
         }
         let at = self.write_cpu(index);
-        let (stand_in, shape) = match view_at(key as u32, (key >> 32) as u32) {
-            Some(view) => neutral_for(&view, at),
-            None => {
-                null_view(at);
-                (None, 2)
+        let (stand_in, shape) = if self.sampler {
+            self.null_sampler(index);
+            (None, 0)
+        } else {
+            match view_at(key as u32, (key >> 32) as u32) {
+                Some(view) if peer_heap_matches(false, &view) => neutral_for(&view, at),
+                _ => {
+                    null_view(at);
+                    (None, 2)
+                }
             }
         };
         self.publish_slot(index);
@@ -2329,6 +2429,11 @@ impl HostHeap {
     /// D3D12_BUFFER_UAV_FLAG_RAW`, `UAV_SHAPE | 11`) view so promoted
     /// `RWByteAddressBuffer` bindings never fall back to null.
     pub(crate) fn make_held_raw_uav(&self, index: u32, view: &View) -> Result<HeldView, UploadUnavailable> {
+        if self.sampler || !peer_heap_matches(false, view) {
+            peer_wrong_heap(self.sampler);
+            self.make_null(index, None, false);
+            return Ok((None, HeldViewKind::Placeholder));
+        }
         self.make_held_with(index, view, make_raw_uav)
     }
 
@@ -2338,6 +2443,11 @@ impl HostHeap {
         view: &View,
         make: impl FnOnce(&View, D3D12_CPU_DESCRIPTOR_HANDLE) -> MakeResult<(Kept, u32, u8)>,
     ) -> Result<HeldView, UploadUnavailable> {
+        if !peer_heap_matches(self.sampler, view) {
+            peer_wrong_heap(self.sampler);
+            self.make_null(index, None, false);
+            return Ok((None, HeldViewKind::Placeholder));
+        }
         #[cfg(feature = "diagnostics")]
         {
             crate::nullviews::clear();
@@ -2348,7 +2458,7 @@ impl HostHeap {
         let made = made?;
         let direct_lease = direct_lease.filter(|_| made.is_some());
         let (kind, (kept, shift, shape)) = HeldViewKind::resolve(view, made, || {
-            let (resource, shape) = neutral_for(view, at);
+            let (resource, shape) = if self.sampler { self.null_sampler(index); (None, 0) } else { neutral_for(view, at) };
             (resource, 0, shape)
         });
         self.publish_slot(index);
@@ -2366,6 +2476,17 @@ impl HostHeap {
     /// Makes slot `index` (as [`HostHeap::make_held`]) a null view of the
     /// kind `view` is.
     pub(crate) fn make_null_for(&self, index: u32, view: &View) {
+        if !peer_heap_matches(self.sampler, view) {
+            peer_wrong_heap(self.sampler);
+            self.make_null(index, None, false);
+            return;
+        }
+        if self.sampler {
+            self.null_sampler(index);
+            self.set_shift(index, 0);
+            self.set_slot_shape(index, 0);
+            return;
+        }
         let shape = null_for_shaped(view, self.write_cpu(index));
         self.publish_slot(index);
         self.set_shift(index, 0);
@@ -2938,17 +3059,7 @@ impl HostHeap {
             }
         }
         if index >= self.count {
-            // Diagnostic (NVIDIA heap cap): the highest title slot past the
-            // host heap seen so far.
-            static HIGHEST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            if HIGHEST.fetch_max(index, std::sync::atomic::Ordering::Relaxed) < index {
-                tracing::warn!(
-                    index,
-                    count = self.count,
-                    for_draw,
-                    "host view heap: a title slot past its end, not made"
-                );
-            }
+            self.note_title_slot_overflow(index, by);
             return (Mirrored::Resolved(None), None, false);
         }
         let write_ready = self.write_ready.get(index as usize);
@@ -2958,6 +3069,18 @@ impl HostHeap {
             return (Mirrored::Resolved(None), None, false);
         }
         self.resolve_slot(index, handle, by, again, batch, write_ready)
+    }
+
+    #[cold]
+    fn note_title_slot_overflow(&self, index: u32, by: By) {
+        let (attempts, highest, report) = self.overflow[by.overflow_index()].record(index);
+        if report {
+            tracing::warn!(
+                index, count = self.count, sampler = self.sampler, phase = ?by,
+                attempts, highest,
+                "host view heap: a title slot past its end, not made; CPU mirror attempts only"
+            );
+        }
     }
 
     // Keep matching descriptor writes out of the large view construction
@@ -2978,6 +3101,7 @@ impl HostHeap {
                 if key != 0
                     && self.made_ready[index as usize].load(std::sync::atomic::Ordering::Acquire) == key
                     && let Some(view) = view_at(i, generation)
+                    && peer_heap_matches(self.sampler, &view)
                     && let Ok(copy) = self.cached_copy_fast(index, key, by, &view)
                 {
                     let entry = (generation >> super::KIND_SHIFT == 0).then_some(i);
@@ -3012,6 +3136,12 @@ impl HostHeap {
         // Generations start at 1, so a made slot's key is never 0.
         let key = u64::from(generation) << 32 | u64::from(i);
         let view = (tag == VIEW_TAG).then(|| view_at(i, generation)).flatten();
+        if view.as_ref().is_some_and(|v| !peer_heap_matches(self.sampler, v)) {
+            peer_wrong_heap(self.sampler);
+            self.clear_stale(&mut made, index);
+            crate::texevents::not_shown(handle);
+            return (Mirrored::Resolved(None), None, false);
+        }
         // A slot the title freed while it showed a texture of
         // `crate::texevents`' registry keeps showing it until the title's
         // pool has it back, for the lists that may pick it by an index from
@@ -3293,7 +3423,10 @@ impl HostHeap {
                     }
                 }
             };
-            let (stand_in, fallback_shape) = if kept.is_none() && !self.sampler {
+            let (stand_in, fallback_shape) = if kept.is_none() && self.sampler {
+                self.null_sampler(index);
+                (None, 0)
+            } else if kept.is_none() {
                 neutral_for(&view, at)
             } else {
                 (None, 0)
@@ -4903,6 +5036,13 @@ fn format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
     }
 }
 
+/// Resolve support uses the same once-per-format capability cache as
+/// the texture/buffer view checks. Do not issue unsupported native MSAA
+/// operations merely because the resource descriptions have matching sizes.
+pub(crate) fn multisample_resolve_supported(format:DXGI_FORMAT)->bool {
+    format_support(format).contains(D3D12_FORMAT_SUPPORT1_MULTISAMPLE_RESOLVE)
+}
+
 /// Whether an unordered view in `format` can be made (any other view can):
 /// a host without typed stores to that format removes the device for one
 /// (NVIDIA and B5G5R5A1_UNORM: DXGI_ERROR_INVALID_CALL). Such a view is null
@@ -6052,6 +6192,21 @@ pub(super) fn null_view(at: D3D12_CPU_DESCRIPTOR_HANDLE) {
 
 #[cfg(test)]
 mod tests {
+
+
+    #[test]
+    fn peer_descriptor_heap_classes_are_disjoint() {
+        use super::{View, peer_heap_matches};
+        for resource in [View::Constant(0, 256), View::Shader(0, None), View::Unordered(0, 0, None)] {
+            assert!(peer_heap_matches(false, &resource));
+            assert!(!peer_heap_matches(true, &resource));
+        }
+        for sampler in [View::Sampler([0; 13]), View::ConsoleSampler([0; 27])] {
+            assert!(peer_heap_matches(true, &sampler));
+            assert!(!peer_heap_matches(false, &sampler));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -6790,11 +6945,11 @@ mod tests {
     fn singles_peak_only_rises() {
         // Process-wide: other tests may raise it concurrently, never lower it.
         let (before, capacity) = singles_peak();
-        assert_eq!(capacity, SINGLES);
-        note_singles_peak(before.saturating_sub(1), SINGLES);
+        assert_eq!(capacity, view_reservations().0);
+        note_singles_peak(before.saturating_sub(1), capacity);
         assert!(singles_peak().0 >= before);
-        note_singles_peak(SINGLES / 2 + 1, SINGLES);
-        assert!(singles_peak().0 >= SINGLES / 2 + 1);
+        note_singles_peak(capacity / 2 + 1, capacity);
+        assert!(singles_peak().0 >= capacity / 2 + 1);
         assert!(SINGLES_PEAK_EIGHTH.load(std::sync::atomic::Ordering::Relaxed) >= 4);
     }
 
@@ -6874,6 +7029,128 @@ mod tests {
         assert_eq!(s.take(1), None);
     }
 
+    #[test]
+    fn formats_without_buffer_support_fail_the_host_check() {
+        let Some(host) = host() else {
+            eprintln!("no host GPU; skipped");
+            return;
+        };
+        for format in [DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_D32_FLOAT] {
+            let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+                Format: format,
+                ..Default::default()
+            };
+            // SAFETY: a plain query into our own structure.
+            unsafe {
+                host.device.CheckFeatureSupport(
+                    D3D12_FEATURE_FORMAT_SUPPORT,
+                    (&raw mut support).cast(),
+                    size_of_val(&support) as u32,
+                )
+            }
+            .unwrap();
+            let supports_buffer = support.Support1.0 & D3D12_FORMAT_SUPPORT1_BUFFER.0 != 0;
+            if format == DXGI_FORMAT_D32_FLOAT || !crate::host::on_wine() {
+                assert!(!supports_buffer, "format {} unexpectedly supports buffers", format.0);
+            }
+            assert_eq!(
+                buffer_view_ok(format, 0, 16, 0, false, 4096, false),
+                supports_buffer,
+                "buffer validation disagrees with host format support for format {}",
+                format.0
+            );
+        }
+    }
+
+    #[test]
+    fn a_srv_buffer_format_is_not_necessarily_a_uav_format() {
+        let Some(host) = host() else {
+            eprintln!("no host GPU; skipped");
+            return;
+        };
+        let format = DXGI_FORMAT_R32G32B32_FLOAT;
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT {
+            Format: format,
+            ..Default::default()
+        };
+        // SAFETY: a plain query into our own structure.
+        unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut support).cast(),
+                size_of_val(&support) as u32,
+            )
+        }
+        .unwrap();
+        assert_ne!(support.Support1.0 & D3D12_FORMAT_SUPPORT1_BUFFER.0, 0);
+        let expected_uav =
+            crate::host::on_wine() || support.Support1.0 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW.0 != 0;
+        assert!(buffer_view_ok(format, 0, 16, 0, false, 4096, false));
+        assert_eq!(buffer_view_ok(format, 0, 16, 0, false, 4096, true), expected_uav);
+    }
+
+    #[test]
+    fn buffer_view_callers_validate_by_descriptor_type() {
+        let Some(_) = host() else {
+            eprintln!("no host GPU; skipped");
+            return;
+        };
+        let format = DXGI_FORMAT_R32G32B32_FLOAT;
+        let srv = D3D12_BUFFER_SRV { NumElements: 16, ..Default::default() };
+        let uav = D3D12_BUFFER_UAV { NumElements: 16, ..Default::default() };
+        assert!(buffer_view_ok(format, srv.FirstElement, srv.NumElements, srv.StructureByteStride, false, 4096, false));
+        assert_eq!(
+            buffer_view_ok(format, uav.FirstElement, uav.NumElements, uav.StructureByteStride, false, 4096, true),
+            buffer_view_ok(format, 0, 16, 0, false, 4096, true),
+        );
+    }
+
+    #[test]
+    fn supported_typed_buffer_views_stay_available() {
+        let Some(_) = host() else {
+            eprintln!("no host GPU; skipped");
+            return;
+        };
+        for format in [DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_UINT] {
+            for uav in [false, true] {
+                assert!(buffer_view_ok(format, 2, 16, 0, false, 4096, uav));
+                assert!(!buffer_view_ok(format, 1020, 16, 0, false, 4096, uav));
+                assert!(!buffer_view_ok(format, 0, 0, 0, false, 4096, uav));
+            }
+        }
+        for uav in [false, true] {
+            assert!(buffer_view_ok(DXGI_FORMAT_R32_TYPELESS, 0, 16, 0, true, 4096, uav));
+            assert!(buffer_view_ok(DXGI_FORMAT_UNKNOWN, 0, 16, 16, false, 4096, uav));
+        }
+    }
+}
+
+#[cfg(test)]
+mod free_run_tests {
+    use super::DynamicSlots;
+
+    #[test]
+    fn a_run_that_lies_across_next_is_found() {
+        let mut s = DynamicSlots::new(8, 0);
+        assert_eq!(s.take(4), Some(0));
+        s.set_range(6, 2);
+        s.clear_range_count(2, 4);
+        assert_eq!(s.take(4), Some(2));
+    }
+
+    #[test]
+    fn a_run_cannot_wrap_around_the_heap() {
+        let mut s = DynamicSlots::new(8, 0);
+        s.set_range(2, 4);
+        assert_eq!(s.take(4), None);
+        assert_eq!(s.take(2), Some(0));
+        assert_eq!(s.take(2), Some(6));
+    }
+}
+
+#[cfg(test)]
+mod upstream_dynamic_tests {
+    use super::*;
     #[test]
     fn dynamic_slots_find_a_run_across_next() {
         let mut s = DynamicSlots::new(128, 0);

@@ -514,6 +514,9 @@ options! {
             .slider().when(|v| v("hdr") > 0.0),
         "hdr_paper_white" => row("HUD brightness", "Brightness of the HUD, the menus and these overlays.")
             .slider().when(|v| v("hdr") > 0.0),
+        "hdr_peak_nits" => row("Display peak luminance",
+            "The display's peak brightness reported to HDR tone mapping. Default uses the display's own value.")
+            .slider().when(|v| v("hdr") > 0.0),
     }
     CAMERA("Camera") {
         "first_person" => row("First-person view",
@@ -522,6 +525,14 @@ options! {
         "first_person_fov" => row("First-person field of view",
             "How wide the view is, measured horizontally at 16:9. Zoom still works.")
             .slider().when(|v| v("first_person") > 0.0),
+        "fov_third_on_foot" => row("Third-person on-foot FOV",
+            "Horizontal view width at 16:9 when on foot. Game version 1.0.2.1 only.").slider(),
+        "fov_third_vehicle" => row("Third-person vehicle FOV",
+            "Horizontal view width at 16:9 behind a vehicle. Game version 1.0.2.1 only.").slider(),
+        "fov_first_on_foot" => row("First-person on-foot FOV",
+            "Horizontal view width at 16:9 in first person on foot. Game version 1.0.2.1 only.").slider(),
+        "fov_first_vehicle" => row("First-person vehicle FOV",
+            "Horizontal view width at 16:9 in first person in a vehicle. Game version 1.0.2.1 only.").slider(),
     }
     OVERLAYS("Overlays") {
         "menu_key" => row("Settings menu key", "Open or close settings. Reset to restore F10."),
@@ -741,11 +752,13 @@ pub(super) fn choice(key: &str, text: &'static str) -> Cow<'static, str> {
         ("controller_speaker", "on") => "Controller only",
         ("controller_speaker", "both") => "Controller and main output",
         ("resolution", _) => return text.replace('x', "×").into(),
-        ("hdr_peak_brightness" | "hdr_paper_white", _) => return format!("{text} nits").into(),
-        ("first_person_fov" | "frame_warp_reach", _) => return format!("{text}°").into(),
+        ("hdr_peak_brightness" | "hdr_paper_white" | "hdr_peak_nits", _) => return format!("{text} nits").into(),
+        ("first_person_fov" | "frame_warp_reach" | "fov_third_on_foot" | "fov_third_vehicle" | "fov_first_on_foot" | "fov_first_vehicle", _) => return format!("{text}°").into(),
         (_, "dlss") => "DLSS",
         (_, "fsr") => "FSR",
         (_, "xess") => "XeSS",
+        (_, "dittosr" | "ditto") => "DittoSR",
+        (_, "mvfg") => "MVFG",
         (_, "rcas") => "RCAS",
         (_, "cas") => "CAS",
         (_, "nis") => "NIS",

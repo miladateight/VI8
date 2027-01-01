@@ -202,7 +202,7 @@ struct Summary {
 }
 
 /// Resource keys only, collected across all title lists in the call.
-type TextureWrites = smallvec::SmallVec<[usize; 32]>;
+type TextureWrites = Vec<usize>;
 
 /// The summary of `hosts` (one title list's host lists). With `line` (the
 /// flights' writes in the air, joined, and by copy), what planning may take
@@ -261,7 +261,7 @@ fn summarize(
             }
         }
         s.writes.extend(d.writes.iter().map(|&(at, _, len)| (0, at, at.saturating_add(len))));
-        for &(_, at, [row, rows, pitch]) in d.backs.iter() {
+        for &(_, at, [row, rows, pitch, _]) in d.backs.iter() {
             if row > 0 && rows > 0 {
                 let span = rows.saturating_sub(1).saturating_mul(pitch).saturating_add(row);
                 s.writes.push((0, at, at.saturating_add(span)));
@@ -351,6 +351,7 @@ struct Plan {
 
 #[derive(Default)]
 struct PlanScratch {
+    textures: TextureWrites,
     seen: super::FastSet<This>,
     written: Vec<(usize, usize)>,
     by_copy: Vec<(usize, usize, usize)>,
@@ -360,6 +361,7 @@ struct PlanScratch {
 impl PlanScratch {
     fn clear(&mut self) {
         use super::Reuse;
+        self.textures.reuse();
         self.seen.reuse();
         self.written.reuse();
         self.by_copy.reuse();
@@ -429,7 +431,7 @@ fn plan_with(lists: &[This], threshold: u64) -> Plan {
 }
 
 fn plan_in(lists: &[This], threshold: u64, scratch: &mut PlanScratch) -> Plan {
-    let PlanScratch { seen, written, by_copy, summaries } = scratch;
+    let PlanScratch { seen, written, by_copy, summaries, textures } = scratch;
     if lists.iter().copied().filter(|list| !list.is_null()).any(|list| !seen.insert(list)) {
         add(CUT_TWICE, 1);
         return Plan {
@@ -450,13 +452,12 @@ fn plan_in(lists: &[This], threshold: u64, scratch: &mut PlanScratch) -> Plan {
         written.extend_from_slice(&line.written);
         by_copy.extend_from_slice(&line.by_copy);
     }
-    let mut textures = TextureWrites::new();
     if summaries.len() < lists.len() {
         summaries.resize_with(lists.len(), Summary::default);
     }
     let sums = &mut summaries[..lists.len()];
     for ((&list, hosts), summary) in lists.iter().zip(hosts).zip(sums.iter_mut()) {
-        summarize(summary, &hosts, Some((written, by_copy)), &mut textures);
+        summarize(summary, &hosts, Some((written, by_copy)), textures);
         // Keep setup syncs in the first group because they order the whole
         // submission behind earlier work on the other queue.
         summary.run |= crate::list::has_setup_sync(list);
@@ -464,7 +465,7 @@ fn plan_in(lists: &[This], threshold: u64, scratch: &mut PlanScratch) -> Plan {
     // Check at the last planning step under host.submitted, after releasing
     // line and every deferred lock. Never hold the registry across submit.
     let cuts = cut_bounds_with(sums, parts(), threshold, || {
-        crate::copyback::buffers::will_copy(&textures)
+        crate::copyback::buffers::will_copy(textures)
     });
     Plan {
         cuts,
@@ -612,7 +613,10 @@ pub(crate) fn execute(host: &super::Host, lists: &[This], queue: usize) -> bool 
     let planning = Instant::now();
     let _releases = super::ReleaseScope::enter();
     let mut submitted = Some(super::SubmissionGuard::lock(&host.submitted));
-    let plan = plan_with(lists, threshold);
+    let plan = {
+        let _cpu = crate::benchmark::cpu_zone(crate::benchmark::CpuPhase::SendPrep);
+        plan_with(lists, threshold)
+    };
     add(PLAN_US, planning.elapsed().as_micros() as u64);
     let bounds = match plan.cuts {
         Cuts::Fallback => return false,
@@ -987,10 +991,14 @@ mod tests {
             writes: vec![(0, 2, 3)],
             title_writes: vec![(3, 4)],
         });
+        scratch.textures.extend(0..96);
+        let capacity = scratch.textures.capacity();
         scratch.written.push((10, 20));
         scratch.by_copy.push((1, 10, 20));
         let capacities = (scratch.seen.capacity(), scratch.written.capacity(), scratch.by_copy.capacity());
         scratch.clear();
+        assert!(scratch.textures.is_empty());
+        assert_eq!(scratch.textures.capacity(), capacity);
         assert!(scratch.seen.is_empty() && scratch.written.is_empty() && scratch.by_copy.is_empty());
         assert_eq!(capacities, (scratch.seen.capacity(), scratch.written.capacity(), scratch.by_copy.capacity()));
         assert!(scratch.seen.insert(list));

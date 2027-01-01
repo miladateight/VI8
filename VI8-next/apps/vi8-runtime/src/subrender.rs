@@ -257,7 +257,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn split_and_fast_pop_defaults_have_independent_kill_switches() {
+    fn explicit_async_keeps_title_context_count_with_no_worker_override() {
+        for raw in [Some("1"), Some("on"), Some(" TRUE "), Some("yes")] {
+            assert!(explicit_async(raw));
+            assert_eq!(resolve_workers(None, 8, 16, explicit_async(raw)), None);
+            assert_eq!(resolve_workers(Some("bad"), 8, 16, explicit_async(raw)), None);
+        }
+        for raw in [None, Some("0"), Some("off"), Some("junk")] {
+            assert!(!explicit_async(raw));
+            assert_eq!(resolve_workers(None, 8, 16, explicit_async(raw)), Some(8));
+        }
+    }
+
+    #[test]
+    fn legacy_lighting_and_phase11_splits_are_opt_in() {
+        for v in [None, Some("0"), Some("off"), Some("unknown")] {
+            assert!(!parse_split_opt_in(v));
+        }
+        for v in ["1", " TrUe ", "on", "yes"] {
+            assert!(parse_split_opt_in(Some(v)));
+        }
+    }
+
+    #[test]
+    fn fast_pop_keeps_its_independent_default() {
         assert!(default_on(None));
         for v in ["1", " TrUe ", "on", "\tYES\n", "", "unknown"] {
             assert!(default_on(Some(v)));
@@ -316,13 +339,13 @@ mod tests {
         assert_eq!(default_workers(5, 16), None);
 
         // Explicit LARP_SUBRENDER_WORKERS always overrides the default scaling.
-        assert_eq!(resolve_workers(Some("8"), 8, 12), Some(8));
-        assert_eq!(resolve_workers(Some("7"), 8, 12), Some(7));
-        assert_eq!(resolve_workers(Some("5"), 8, 16), None);
-        assert_eq!(resolve_workers(Some("4"), 8, 16), None);
-        assert_eq!(resolve_workers(Some("12"), 8, 12), Some(8));
-        assert_eq!(resolve_workers(Some("bad"), 8, 12), Some(6));
-        assert_eq!(resolve_workers(None, 8, 12), Some(6));
+        assert_eq!(resolve_workers(Some("8"), 8, 12, false), Some(8));
+        assert_eq!(resolve_workers(Some("7"), 8, 12, false), Some(7));
+        assert_eq!(resolve_workers(Some("5"), 8, 16, false), None);
+        assert_eq!(resolve_workers(Some("4"), 8, 16, false), None);
+        assert_eq!(resolve_workers(Some("12"), 8, 12, false), Some(8));
+        assert_eq!(resolve_workers(Some("bad"), 8, 12, false), Some(6));
+        assert_eq!(resolve_workers(None, 8, 12, false), Some(6));
     }
 
     #[test]
@@ -1888,7 +1911,9 @@ mod tests {
         let ring = [at(&others[0]), at(&first), at(&others[1]), at(&dup), at(&others[2])];
 
         let list = FakeList::new(&ring);
-        assert_eq!(inject_lighting_split(list.addr(), base), (true, false, false));
+        assert_eq!(inject_lighting_split_with(list.addr(), base, false), (false, false, false));
+        assert_eq!(list.ring(), ring);
+        assert_eq!(inject_lighting_split_with(list.addr(), base, true), (true, false, false));
         assert_eq!(list.ring(), [ring[0], ring[1], PART_B_PHASE.addr(), ring[2], ring[3], ring[4]]);
         assert_eq!(LIGHT_SRC_PHASE.load(Ordering::Acquire), at(&first));
         assert_eq!(LIGHT_IN_FLIGHT.load(Ordering::Acquire), LIGHT_PART_A | LIGHT_PART_B);
@@ -1912,13 +1937,13 @@ mod tests {
         // and its ring is left alone.
         release_split_part(&LIGHT_IN_FLIGHT, LIGHT_PART_A);
         let next = FakeList::new(&ring);
-        assert_eq!(inject_lighting_split(next.addr(), base), (false, false, false));
+        assert_eq!(inject_lighting_split_with(next.addr(), base, true), (false, false, false));
         assert_eq!(next.ring(), ring);
         assert_eq!(LIGHT_SRC_PHASE.load(Ordering::Acquire), 0);
 
         // Drained: the next frame splits again.
         release_split_part(&LIGHT_IN_FLIGHT, LIGHT_PART_B);
-        assert_eq!(inject_lighting_split(next.addr(), base), (true, false, false));
+        assert_eq!(inject_lighting_split_with(next.addr(), base, true), (true, false, false));
         assert_eq!(LIGHT_SRC_PHASE.load(Ordering::Acquire), at(&first));
         assert!(take_split_source(&LIGHT_SRC_PHASE, at(&first)));
         LIGHT_IN_FLIGHT.store(0, Ordering::Release);
@@ -1935,7 +1960,9 @@ mod tests {
         let ring = [at(&others[0]), at(&first), at(&others[1]), at(&dup), at(&others[2])];
 
         let list = FakeList::new(&ring);
-        assert!(inject_p11_split(list.addr(), base));
+        assert_eq!(inject_p11_split_with(list.addr(), base, false), false);
+        assert_eq!(list.ring(), ring);
+        assert!(inject_p11_split_with(list.addr(), base, true));
         assert_eq!(list.ring(), [ring[0], ring[1], P11_B_PHASE.addr(), ring[2], ring[3], ring[4]]);
         assert_eq!(P11_SRC_PHASE.load(Ordering::Acquire), at(&first));
         assert_eq!(P11_IN_FLIGHT.load(Ordering::Acquire), P11_PART_A | P11_PART_B);
@@ -1948,11 +1975,11 @@ mod tests {
         // P11 Part B still in flight: no reuse of `P11_B_PHASE` this frame.
         release_split_part(&P11_IN_FLIGHT, P11_PART_A);
         let next = FakeList::new(&ring);
-        assert!(!inject_p11_split(next.addr(), base));
+        assert!(!inject_p11_split_with(next.addr(), base, true));
         assert_eq!(next.ring(), ring);
 
         release_split_part(&P11_IN_FLIGHT, P11_PART_B);
-        assert!(inject_p11_split(next.addr(), base));
+        assert!(inject_p11_split_with(next.addr(), base, true));
         assert!(take_split_source(&P11_SRC_PHASE, at(&first)));
         P11_IN_FLIGHT.store(0, Ordering::Release);
     }
@@ -4220,9 +4247,11 @@ fn subrender_defer_wake_enabled() -> bool {
     *ON.get_or_init(|| default_on(std::env::var("LARP_SUBRENDER_DEFER_WAKE").ok().as_deref()))
 }
 
+fn parse_split_opt_in(value: Option<&str>) -> bool { default_off(value) }
+
 fn lighting_split_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| default_on(std::env::var("LARP_LIGHTING_SPLIT").ok().as_deref()))
+    *ON.get_or_init(|| parse_split_opt_in(std::env::var("LARP_LIGHTING_SPLIT").ok().as_deref()))
 }
 
 fn allow_three_way(sync: ThreeWaySync, toggle: Option<&str>) -> bool {
@@ -4271,7 +4300,7 @@ fn rt_phase_boost_enabled() -> bool {
 
 fn p11_split_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| default_on(std::env::var("LARP_P11_SPLIT").ok().as_deref()))
+    *ON.get_or_init(|| parse_split_opt_in(std::env::var("LARP_P11_SPLIT").ok().as_deref()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -4958,7 +4987,11 @@ extern "system" fn safe_free_phase(mgr: usize, phase: usize) -> u64 {
 /// `phase=1` (`0x15b4aa0`, `dep_sem == 0`, parallel flag set).
 /// Returns `(split_active, three_way_active, four_way_active)`.
 fn inject_lighting_split(list: usize, base: usize) -> (bool, bool, bool) {
-    if list == 0 || !lighting_split_enabled() {
+    inject_lighting_split_with(list, base, list != 0 && lighting_split_enabled())
+}
+
+fn inject_lighting_split_with(list: usize, base: usize, enabled: bool) -> (bool, bool, bool) {
+    if list == 0 || !enabled {
         return (false, false, false);
     }
     let want_3way = SPLIT_3WAY_INSTALLED.load(Ordering::Acquire) && lighting_split_3way_enabled();
@@ -5095,7 +5128,11 @@ fn p11_wait_ready() {
 /// upon passing the semaphore wait (`lpt_exec_task` entry), while `P11-B`
 /// waits on `P11_READY` if `dep_sem` wasn't already signaled.
 fn inject_p11_split(list: usize, base: usize) -> bool {
-    if list == 0 || !p11_split_enabled() {
+    inject_p11_split_with(list, base, list != 0 && p11_split_enabled())
+}
+
+fn inject_p11_split_with(list: usize, base: usize, enabled: bool) -> bool {
+    if list == 0 || !enabled {
         return false;
     }
     // SAFETY: called on the single Render thread at entry of `run_phases(list)`.
@@ -6735,6 +6772,10 @@ fn tag_stub(s: &Subrender) -> Vec<u8> {
     stub
 }
 
+fn explicit_async(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
+}
+
 /// Default recording-thread count when `LARP_SUBRENDER_WORKERS` is unset.
 ///
 /// Scales with half the effective title/frame logical processors (`6` on 6C/12T
@@ -6751,10 +6792,13 @@ fn default_workers(most: usize, logical_frame_threads: usize) -> Option<usize> {
 }
 
 /// Parses `LARP_SUBRENDER_WORKERS` if set, otherwise returns [`default_workers`].
-fn resolve_workers(asked: Option<&str>, most: usize, logical_frame_threads: usize) -> Option<usize> {
+fn resolve_workers(asked: Option<&str>, most: usize, logical_frame_threads: usize, async_requested: bool) -> Option<usize> {
     let Some(text) = asked else {
-        return default_workers(most, logical_frame_threads);
+        return if async_requested { None } else { default_workers(most, logical_frame_threads) };
     };
+    if async_requested && text.trim().parse::<usize>().is_ok_and(|n| n > BUILT) {
+        tracing::warn!("recording threads: explicit worker expansion disables title async compute; host queue request remains separate");
+    }
     match text.trim().parse::<usize>() {
         Ok(n) if n <= BUILT => {
             if n < BUILT {
@@ -6768,7 +6812,7 @@ fn resolve_workers(asked: Option<&str>, most: usize, logical_frame_threads: usiz
         }
         Ok(n) => Some(n),
         Err(_) => {
-            let fallback = default_workers(most, logical_frame_threads);
+            let fallback = if async_requested { None } else { default_workers(most, logical_frame_threads) };
             let shown = fallback.unwrap_or(BUILT);
             tracing::warn!("recording threads: LARP_SUBRENDER_WORKERS={text} is not a number ({BUILT} to {most}); using {shown}");
             fallback
@@ -6781,7 +6825,9 @@ fn resolve_workers(asked: Option<&str>, most: usize, logical_frame_threads: usiz
 /// effective title/frame processor pool.
 fn asked(most: usize) -> Option<usize> {
     let logical = vi8_hle::modules::placement::effective_frame_threads();
-    resolve_workers(std::env::var("LARP_SUBRENDER_WORKERS").ok().as_deref(), most, logical)
+    let workers = std::env::var("LARP_SUBRENDER_WORKERS").ok();
+    let async_requested = explicit_async(std::env::var("LARP_ASYNC_COMPUTE").ok().as_deref());
+    resolve_workers(workers.as_deref(), most, logical, async_requested)
 }
 
 /// Gives the title in the image at `base` the recording threads

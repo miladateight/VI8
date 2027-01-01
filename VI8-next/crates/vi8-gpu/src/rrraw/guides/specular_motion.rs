@@ -286,7 +286,8 @@ float2 virtual_motion(uint2 texel, float hardware_depth, float distance, float2 
 groupshared uint tile_has_specular;
 groupshared float sm_d[144];
 groupshared float sm_z[144];
-groupshared float3 sm_n[144];
+// Explicit 16-byte shared normal stride avoids driver-specific float3 packing.
+groupshared float4 sm_n[144];
 
 float neighbourhood_distance(uint2 texel, uint2 local, float hardware_depth, float3 n, float distance) {
     float z = depth_scale / (hardware_depth + depth_bias);
@@ -311,7 +312,7 @@ float neighbourhood_distance(uint2 texel, uint2 local, float hardware_depth, flo
                 continue;
             }
             float zq = sm_z[ly * 12u + lx];
-            float3 nq = sm_n[ly * 12u + lx];
+            float3 nq = sm_n[ly * 12u + lx].xyz;
             if (!finite(zq) || abs(zq - z) > depth_tol || dot(n, nq) < 0.9 * sqrt(nn * dot(nq, nq))) {
                 continue;
             }
@@ -362,32 +363,30 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
     }
     GroupMemoryBarrierWithGroupSync();
 
-    if (tile_has_specular == 0u) {
-        if (in_bounds) {
-            motion_out[id.xy] = surface_mv;
-        }
-        return;
-    }
-
-    int2 tile_base = int2(gid.xy) * 8 - 2;
-    for (uint idx = flat; idx < 144u; idx += 64u) {
-        uint ty = idx / 12u;
-        uint tx = idx - ty * 12u;
-        int2 at = tile_base + int2(tx, ty);
-        if (at.x >= 0 && at.y >= 0 && at.x < int(size.x) && at.y < int(size.y)) {
-            float d = hit_distance_in.Load(int3(at, 0));
-            sm_d[ty * 12u + tx] = d;
-            if (d > 0.05) {
-                sm_z[ty * 12u + tx] = depth_scale / (depth_in.Load(int3(at, 0)) + depth_bias);
-                sm_n[ty * 12u + tx] = normal_in.Load(int3(at, 0)).xyz;
+    // All lanes must reach the final group-sync site. The shared decision
+    // still avoids fetching the halo when no pixel needs specular motion.
+    bool tile_needs_halo = tile_has_specular != 0u;
+    if (tile_needs_halo) {
+        int2 tile_base = int2(gid.xy) * 8 - 2;
+        for (uint idx = flat; idx < 144u; idx += 64u) {
+            uint ty = idx / 12u;
+            uint tx = idx - ty * 12u;
+            int2 at = tile_base + int2(tx, ty);
+            if (at.x >= 0 && at.y >= 0 && at.x < int(size.x) && at.y < int(size.y)) {
+                float d = hit_distance_in.Load(int3(at, 0));
+                sm_d[ty * 12u + tx] = d;
+                if (d > 0.05) {
+                    sm_z[ty * 12u + tx] = depth_scale / (depth_in.Load(int3(at, 0)) + depth_bias);
+                    sm_n[ty * 12u + tx] = float4(normal_in.Load(int3(at, 0)).xyz, 0.0);
+                } else {
+                    sm_z[ty * 12u + tx] = 0.0;
+                    sm_n[ty * 12u + tx] = 0.0;
+                }
             } else {
+                sm_d[ty * 12u + tx] = 0.0;
                 sm_z[ty * 12u + tx] = 0.0;
                 sm_n[ty * 12u + tx] = 0.0;
             }
-        } else {
-            sm_d[ty * 12u + tx] = 0.0;
-            sm_z[ty * 12u + tx] = 0.0;
-            sm_n[ty * 12u + tx] = 0.0;
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -395,7 +394,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
     if (!in_bounds) {
         return;
     }
-    if (!(surface < 1.0)) {
+    if (!tile_needs_halo || !(surface < 1.0)) {
         motion_out[id.xy] = surface_mv;
         return;
     }
@@ -414,11 +413,55 @@ mod tests {
     };
     use crate::rrraw::guides::tests::camera;
 
+    /// Bind the same five SRVs and output UAV without group-shared work.
+    #[test]
+    fn rrraw_specular_descriptor_control_without_shared_tile() {
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, "", r#"
+            cbuffer Constants : register(b0) { uint2 size; };
+            Texture2D<float> depth_in : register(t0);
+            Texture2D<float2> motion_in : register(t1);
+            Texture2D<float> hit_distance_in : register(t2);
+            Texture2D<float4> normal_in : register(t3);
+            Texture2D<float> scene_depth_in : register(t4);
+            RWTexture2D<float2> motion_out : register(u0);
+            [RootSignature(RS)]
+            [numthreads(8, 8, 1)]
+            void main(uint3 id : SV_DispatchThreadID) {
+                if (any(id.xy >= size)) return;
+                float sum = depth_in[id.xy] + scene_depth_in[id.xy]
+                    + hit_distance_in[id.xy] + normal_in[id.xy].z;
+                motion_out[id.xy] = motion_in[id.xy] + sum;
+            }
+        "#);
+        let size = [1, 1];
+        let depth = f.texture(size, DXGI_FORMAT_R32_FLOAT, 4,
+            &bytes_u32([0.5f32.to_bits()]), READ, false);
+        let motion = f.texture(size, FORMAT, 8,
+            &bytes_u32([0.25f32.to_bits(), (-0.125f32).to_bits()]), READ, false);
+        let hit = f.texture(size, DXGI_FORMAT_R16_FLOAT, 2, &bytes_u16([0x4000]), READ, false);
+        let normal = f.texture(size, NORMALS, 8, &bytes_u16([0, 0, 0x3c00, 0]), READ, false);
+        let output = f.texture(size, FORMAT, 8, &bytes_u32([0; 2]), GUIDES_READ, true);
+        let reads = [depth_view(&depth, size).unwrap(), ReadView::texture(&motion, FORMAT),
+            ReadView::texture(&hit, DXGI_FORMAT_R16_FLOAT), ReadView::texture(&normal, NORMALS),
+            depth_view(&depth, size).unwrap()];
+        let writes = [WriteView::texture(&output, size, FORMAT).unwrap()];
+        let current = camera();
+        let words = constants(size, &current, &current, [1.0; 2]).unwrap();
+        f.dispatch(&pass, &reads, &writes, &words, [1, 1], OutputState::Read);
+        let got = f.read(&output, 8, GUIDES_READ);
+        f.run();
+        assert_eq!(got.u32_words(), [4.25f32.to_bits(), 3.875f32.to_bits()]);
+    }
+
     #[test]
     fn rrraw_camera_motion_reprojects_reflector_and_keeps_rough_primary_motion() {
+        eprintln!("raw RR specular test: creating device and queue");
         let mut f = Fixture::new();
+        eprintln!("raw RR specular test: creating shader pipeline");
         let pass = f.pass(ROOT, "", SOURCE);
         let size = [3, 1];
+        eprintln!("raw RR specular test: creating input textures");
         let depth = f.texture(
             size,
             DXGI_FORMAT_R32_FLOAT,
@@ -451,7 +494,9 @@ mod tests {
             READ,
             false,
         );
+        eprintln!("raw RR specular test: creating output texture");
         let output = f.texture(size, FORMAT, 8, &bytes_u32([0; 6]), GUIDES_READ, true);
+        eprintln!("raw RR specular test: building texture views and constants");
         let reads = [
             depth_view(&depth, size).unwrap(),
             ReadView::texture(&primary, FORMAT),
@@ -466,6 +511,7 @@ mod tests {
         let static_words = constants(size, &current, &current, [1.0; 2]).unwrap();
         let moved_words = constants(size, &current, &previous, [1.0; 2]).unwrap();
         assert!(constants(size, &current, &previous, [0.0, 1.0]).is_err());
+        eprintln!("raw RR specular test: recording compute dispatch");
         f.dispatch(
             &pass,
             &reads,
@@ -474,7 +520,9 @@ mod tests {
             [1, 1],
             OutputState::Read,
         );
+        eprintln!("raw RR specular test: recording first readback");
         let still = f.read(&output, 8, GUIDES_READ);
+        eprintln!("raw RR specular test: recording compute dispatch");
         f.dispatch(
             &pass,
             &reads,
@@ -483,8 +531,11 @@ mod tests {
             [1, 1],
             OutputState::Read,
         );
+        eprintln!("raw RR specular test: recording second readback");
         let moved = f.read(&output, 8, GUIDES_READ);
+        eprintln!("raw RR specular test: submitting and waiting");
         f.run();
+        eprintln!("raw RR specular test: reading results");
         let still = still
             .u32_words()
             .into_iter()

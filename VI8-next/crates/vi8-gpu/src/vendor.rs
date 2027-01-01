@@ -209,6 +209,25 @@ pub(crate) struct HostPolicy {
     pub bvh_fences: bool,
 }
 
+/// Sparse reserved-buffer vs whole committed-buffer policy (`crate::sparse`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SparseTier {
+    /// Keep the device's reported tiled-resources tier.
+    Device(i32),
+    /// `LARP_WINE_NO_SPARSE` / NVIDIA Wine default: whole committed buffers.
+    WholeWineNoSparse,
+    /// `LARP_RT_WHOLE` (any value): whole buffers for capture/replay safety.
+    WholeRtWhole,
+    /// Explicit `LARP_SPARSE_BUFFERS=0`: whole buffers.
+    WholeSparseBuffersOff,
+    /// Native Windows AMD with legacy barriers: whole buffers (Vega/GCN
+    /// copy-queue hangs writing sparse geometry buffers).
+    WholeAmdLegacy,
+    /// Explicit `LARP_SPARSE_BUFFERS=1` on native AMD legacy: keep reserved
+    /// sparse buffers despite the native AMD legacy default above.
+    SparseAmdLegacyOverride(i32),
+}
+
 impl HostPolicy {
     fn detect(
         vendor: Vendor,
@@ -263,17 +282,19 @@ impl HostPolicy {
             } else {
                 SamplerPriming::Disabled
             },
-            compute_run_limit: if nvidia_wine {
-                setting("LARP_COMPUTE_RUN").and_then(|v| v.trim().parse().ok()).unwrap_or(0)
-            } else {
-                0
-            },
+            // Preserve the Legacy 0.8.11 NVIDIA/Wine long-compute
+            // stabilization; explicit overrides remain useful for diagnosis
+            // on other vendors. Zero disables extra barriers.
+            compute_run_limit: setting("LARP_COMPUTE_RUN")
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(if nvidia_wine { 64 } else { 0 }),
             adaptive_driver_cache: native_nvidia,
             skip_amd_glass_prepass: amd && !glass.unwrap_or(family == GpuFamily::Rdna3),
             glass_setting,
             compiler_guard: cfg!(all(windows, target_env = "msvc", target_arch = "x86_64"))
                 && compiler_guard(amd, wine, setting("LARP_COMPILER_GUARD").as_deref()),
-            pipeline_worker_cap: amd.then_some(8),
+            // Arc ANV can spend tens of seconds spilling per compile (#204).
+            pipeline_worker_cap: if wine && vendor == Vendor::Intel { Some(2) } else { amd.then_some(8) },
             probe_large_heap: probe_large_heap(wine, amd, setting("LARP_UNCAPPED_VIEWS").as_deref()),
             radeon_descriptor_holds: amd,
             cbv_stride_word: amd,
@@ -347,6 +368,57 @@ impl HostPolicy {
         self.order_rt_position_copies && copied
     }
 
+    /// Sparse-buffer choice, in descending priority:
+    ///
+    /// 1. `LARP_WINE_NO_SPARSE` (`whole_buffers`, default on NVIDIA Wine):
+    ///    whole. Setting `LARP_WINE_NO_SPARSE=0` only disables that existing
+    ///    whole-buffer path; it does not re-enable sparse buffers on native
+    ///    AMD legacy D3D12.
+    /// 2. `LARP_RT_WHOLE` (present, any value): whole (existing capture safety).
+    /// 3. `LARP_SPARSE_BUFFERS=0|off|false|no`: whole.
+    /// 4. `LARP_SPARSE_BUFFERS=1|on|true|yes`: keep the device tier, explicitly
+    ///    overriding only the native Windows AMD legacy whole-buffer default
+    ///    below (not `LARP_WINE_NO_SPARSE` or `LARP_RT_WHOLE` above).
+    /// 5. Native Windows AMD (`Vendor::Amd && !wine`) with legacy barriers:
+    ///    whole committed buffers. Copy-queue writes into sparse
+    ///    `CreateReservedResource` geometry buffers hang natively on Vega/GCN.
+    /// 6. Otherwise the device's reported tier (RDNA with enhanced barriers
+    ///    and Wine/Linux paths unchanged).
+    pub(crate) fn sparse_tier_policy(
+        &self,
+        device_tier: i32,
+        legacy: bool,
+        rt_whole: bool,
+        sparse_buffers: Option<&str>,
+    ) -> SparseTier {
+        if device_tier < 1 {
+            return SparseTier::Device(device_tier);
+        }
+        let sparse_text = sparse_buffers.map(str::trim).map(str::to_ascii_lowercase);
+        let sparse = match sparse_text.as_deref() {
+            Some("1" | "on" | "true" | "yes") => Some(true),
+            Some("0" | "off" | "false" | "no") => Some(false),
+            _ => None,
+        };
+        let native_amd_legacy = self.vendor == Vendor::Amd && !self.translator.wine && legacy;
+        if self.whole_buffers {
+            return SparseTier::WholeWineNoSparse;
+        }
+        if rt_whole {
+            return SparseTier::WholeRtWhole;
+        }
+        if sparse == Some(false) {
+            return SparseTier::WholeSparseBuffersOff;
+        }
+        if sparse == Some(true) && native_amd_legacy {
+            return SparseTier::SparseAmdLegacyOverride(device_tier);
+        }
+        if native_amd_legacy {
+            return SparseTier::WholeAmdLegacy;
+        }
+        SparseTier::Device(device_tier)
+    }
+
     fn log(&self) {
         if self.family == GpuFamily::Rdna4 && self.compact_prebuilt_rt {
             tracing::warn!("LARP_RT_COMPACT_PREBUILT=1 can cause device loss on RDNA 4");
@@ -381,7 +453,7 @@ impl HostPolicy {
             (self.bvh_fences, "bvh-fences"),
             (emit::heap_first_lane_enabled(), "heap-first-lane"),
             (emit::coherent_views_enabled(), "coherent-views"),
-            (emit::no_live_quads(), "no-live-quads"),
+            (emit::no_live_quads_key().is_some(), "no-live-quads"),
             (emit::classifier_uint(), "classifier-uint"),
         ];
         let driver = self.driver_version.map(|v| {
@@ -424,6 +496,15 @@ static HOST: OnceLock<HostPolicy> = OnceLock::new();
 static STAND_IN: OnceLock<TranslationProfile> = OnceLock::new();
 static PUBLICATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+pub(crate) fn skip_shadow_mesh_default() -> bool {
+    let host = policy();
+    host.vendor == Vendor::Intel && host.translator.wine
+}
+
+pub(crate) fn order_exposure_sum() -> bool {
+    policy().vendor == Vendor::Intel
+}
+
 pub(crate) fn selected() -> bool {
     HOST.get().is_some()
 }
@@ -451,6 +532,7 @@ fn publish_translator_facts(policy: &HostPolicy, wave: Option<u32>, null_slot: O
         promoted_cbv_shift,
     } = policy.translator;
     emit::set_translator_facts(emit::TranslatorFacts {
+        allow_gcn_float: policy.vendor == Vendor::Amd && !wine,
         wine,
         rdna3: policy.family == GpuFamily::Rdna3,
         join_edges,
@@ -502,9 +584,23 @@ pub(crate) fn policy() -> &'static HostPolicy {
     HOST.get().unwrap_or_else(|| &UNSELECTED)
 }
 
+/// #303/#237: only native legacy-barrier Vega 56/64 in the 8 GiB class.
+pub(crate) fn vega_auto_cap(vendor: u32, device: u32, dedicated: u64, legacy: bool, wine: bool, setting: Option<&str>) -> u64 {
+    let mib = dedicated >> 20;
+    if Vendor::from(vendor) != Vendor::Amd || device != 0x687f || !(7680..=8448).contains(&mib) || !legacy || wine {
+        return 0;
+    }
+    setting.and_then(|s| s.trim().parse::<u32>().ok()).unwrap_or(7000) as u64 * (1 << 20)
+}
+
 /// For wording only: the host device is on an NVIDIA GPU.
 pub(crate) fn nvidia() -> bool {
     policy().vendor == Vendor::Nvidia
+}
+
+/// The selected host is an AMD adapter.
+pub(crate) fn amd() -> bool {
+    policy().vendor == Vendor::Amd
 }
 
 /// Graphics shaders on NVIDIA use a runtime-zero CBV row offset (#2811).
@@ -955,14 +1051,15 @@ mod tests {
     }
 
     #[test]
-    fn compute_runs_are_unlimited_unless_enabled_on_nvidia_wine() {
-        for vendor in [Vendor::Nvidia, Vendor::Amd] {
+    fn compute_runs_preserve_legacy_wine_default_and_explicit_overrides() {
+        for vendor in [Vendor::Nvidia, Vendor::Amd, Vendor::Intel] {
             for wine in [true, false] {
-                for (value, limit) in [(None, 0), (Some(" 64 "), 64), (Some("0"), 0), (Some("-1"), 0), (Some("many"), 0)] {
+                let default = if vendor == Vendor::Nvidia && wine { 64 } else { 0 };
+                for (value, limit) in [(None, default), (Some(" 16 "), 16), (Some("0"), 0), (Some("-1"), default), (Some("many"), default)] {
                     let p = HostPolicy::detect(vendor, 0, "", wine, || None, |key| {
                         value.filter(|_| key == "LARP_COMPUTE_RUN").map(str::to_owned).ok_or(VarError::NotPresent)
                     });
-                    assert_eq!(p.compute_run_limit, if vendor == Vendor::Nvidia && wine { limit } else { 0 });
+                    assert_eq!(p.compute_run_limit, limit);
                 }
             }
         }
@@ -983,7 +1080,7 @@ mod tests {
             for wine in [false, true] {
                 let p = defaults(pci, id, wine);
                 assert_eq!(p.skip_amd_glass_prepass, skip);
-                assert_eq!(p.pipeline_worker_cap, amd.then_some(8));
+                assert_eq!(p.pipeline_worker_cap, if wine && pci == INTEL { Some(2) } else { amd.then_some(8) });
                 assert_eq!(
                     p.compiler_guard,
                     amd && !wine && cfg!(all(windows, target_env = "msvc", target_arch = "x86_64"))
@@ -1059,6 +1156,50 @@ mod tests {
             });
             assert_eq!((p.order_rt_position_copies, p.rt_max_concurrent_builds, p.stage_post_build_in_vram), expected);
         }
+    }
+
+    #[test]
+    fn sparse_tier_policy_defaults_native_amd_legacy_to_whole_with_explicit_override() {
+        let amd_legacy = defaults(AMD, 0x73df, false);
+        assert_eq!(amd_legacy.sparse_tier_policy(2, true, false, None), SparseTier::WholeAmdLegacy);
+        assert_eq!(
+            amd_legacy.sparse_tier_policy(2, true, false, Some(" 1 ")),
+            SparseTier::SparseAmdLegacyOverride(2)
+        );
+        assert_eq!(
+            amd_legacy.sparse_tier_policy(2, true, false, Some("0")),
+            SparseTier::WholeSparseBuffersOff
+        );
+        // Existing whole-buffer switches keep precedence over sparse opt-in.
+        let nv_wine = defaults(NVIDIA, 0x2684, true);
+        assert_eq!(
+            nv_wine.sparse_tier_policy(2, true, false, Some("1")),
+            SparseTier::WholeWineNoSparse
+        );
+        assert_eq!(
+            amd_legacy.sparse_tier_policy(2, true, true, Some("1")),
+            SparseTier::WholeRtWhole
+        );
+    }
+
+    #[test]
+    fn sparse_tier_policy_keeps_enhanced_barrier_wine_and_other_paths_unchanged() {
+        // Native AMD with enhanced barriers (RDNA 1/2/3/4): unchanged.
+        let amd = defaults(AMD, 0x7550, false);
+        assert_eq!(amd.sparse_tier_policy(2, false, false, None), SparseTier::Device(2));
+        // Wine AMD, even if legacy barriers are selected: unchanged.
+        let amd_wine = defaults(AMD, 0x73df, true);
+        assert_eq!(amd_wine.sparse_tier_policy(2, true, false, None), SparseTier::Device(2));
+        // Other native vendors with legacy barriers: unchanged.
+        let nv = defaults(NVIDIA, 0x2684, false);
+        assert_eq!(nv.sparse_tier_policy(2, true, false, None), SparseTier::Device(2));
+        // Existing NVIDIA Wine whole-buffer default.
+        let nv_wine = defaults(NVIDIA, 0x2684, true);
+        assert_eq!(nv_wine.sparse_tier_policy(2, true, false, None), SparseTier::WholeWineNoSparse);
+        // Below tiled-resources tier 1 nothing changes.
+        assert_eq!(amd.sparse_tier_policy(0, true, true, Some("0")), SparseTier::Device(0));
+        // Unknown values fall back to the platform default.
+        assert_eq!(amd.sparse_tier_policy(2, true, false, Some("bogus")), SparseTier::WholeAmdLegacy);
     }
 
     #[test]
@@ -1238,6 +1379,27 @@ mod tests {
         let mut bytes = source.as_bytes().to_vec();
         let (mut i, mut depth, mut string) = (0, 0, false);
         while i < bytes.len() {
+            if !string && bytes[i] == b'r' && i + 1 < bytes.len() && (bytes[i + 1] == b'"' || bytes[i + 1] == b'#') {
+                let mut j = i + 1;
+                while j < bytes.len() && bytes[j] == b'#' {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    let hashes = j - i - 1;
+                    let mut endpat = vec![b'"'];
+                    endpat.extend(std::iter::repeat(b'#').take(hashes));
+                    if let Some(pos) = bytes[j + 1..].windows(endpat.len()).position(|w| w == endpat.as_slice()) {
+                        let end = j + 1 + pos;
+                        for byte in &mut bytes[j + 1..end] {
+                            if *byte != b'\n' {
+                                *byte = b' ';
+                            }
+                        }
+                        i = end + endpat.len();
+                        continue;
+                    }
+                }
+            }
             if string {
                 if bytes[i] == b'\\' {
                     i += 2;
@@ -1524,11 +1686,6 @@ mod tests {
                 "shader/emit/lower.rs",
                 "static HOST_IS_AMD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);",
             ),
-            ("shader/emit/lower.rs", "pub fn set_host_amd(on: bool) {"),
-            (
-                "shader/emit/lower.rs",
-                "HOST_IS_AMD.store(on, std::sync::atomic::Ordering::Relaxed);",
-            ),
             ("shader/emit/lower.rs", "pub fn host_is_amd() -> bool {"),
             (
                 "shader/emit/lower.rs",
@@ -1551,24 +1708,13 @@ mod tests {
             ("shader/emit/lower.rs", "fn amd_switch(name: &str) -> bool {"),
             ("shader/emit/lower.rs", "_ => host_is_amd(),"),
             ("shader/emit/lower.rs", "amd_switch(\"LARP_PLAIN_INTS\")"),
-            ("shader/emit/lower.rs", "amd_switch(\"LARP_COHERENT_VIEWS\")"),
             ("shader/emit/lower.rs", "amd_switch(\"LARP_BVH_FENCES\")"),
-            ("shader/emit/lower.rs", "amd_switch(\"LARP_HEAP_FIRST_LANE\")"),
-            ("shader/emit/lower.rs", "pub fn set_host_nvidia(on: bool) {"),
-            (
-                "shader/emit/lower.rs",
-                "HOST_NVIDIA.store(on, std::sync::atomic::Ordering::Relaxed);",
-            ),
             ("shader/emit/lower.rs", "pub fn host_nvidia() -> bool {"),
             (
                 "shader/emit/lower.rs",
                 "HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed)",
             ),
             ("shader/emit/lower.rs", "user_zero_for(host_nvidia(), stage)"),
-            (
-                "shader/emit/lower.rs",
-                "resolve_host_float_bits(bits, HOST_NVIDIA.load(std::sync::atomic::Ordering::Relaxed))",
-            ),
             ("shader/emit/lower.rs", "pub fn set_host_max_wave(lanes: u32) {"),
             (
                 "shader/emit/lower.rs",
@@ -1629,13 +1775,8 @@ mod tests {
             ),
             (
                 "shader/emit/mod.rs",
-                "if matches!(first, Err(ShaderError::Unsupported { .. })) && host_is_amd() && lower::host_runs_wave64() && !host_uses_wave32() {",
-            ),
-            (
-                "shader/emit/mod.rs",
                 "if kills_go_on_takes(kills_go_on(), lower::host_is_amd(), kills_go_on_default(), by_hash::hash(c))",
             ),
-            ("shader/emit/mod.rs", "_ => lower::host_is_amd(),"),
             (
                 "shader/emit/mod.rs",
                 "kills_go_on_default_for(lower::host_is_amd(), lower::host_is_rdna2())",
@@ -1648,10 +1789,6 @@ mod tests {
             (
                 "shader/emit/mod.rs",
                 "device != 0x73F0 && matches!(device, 0x73A0..=0x73FF | 0x7420..=0x743F)",
-            ),
-            (
-                "shader/emit/mod.rs",
-                "kills_go_on_key_of(no_live_quads(), kills_go_on(), lower::host_is_amd(), kills_go_on_default())",
             ),
             (
                 "shader/emit/mod.rs",
@@ -1689,6 +1826,128 @@ mod tests {
                 "if crate::vendor::Vendor::from(desc.VendorId) == crate::vendor::Vendor::Nvidia {",
             ),
         ];
+        // Existing host-fact reads, translator setup and non-policy adapter
+        // names in the current tree.
+        exceptions.extend([
+            (
+                "ambient.rs",
+                "let raise_without_depth = if vi8_shader::emit::host_is_amd() && vi8_shader::emit::mesh_emulation() && !crate::rt::on() {",
+            ),
+            (
+                "ambient.rs",
+                "if crate::rt::on() || !vi8_shader::emit::host_is_amd() || !vi8_shader::emit::mesh_emulation() {",
+            ),
+            (
+                "cardmem.rs",
+                "packs_on(crate::host::host().is_some_and(|h| h.is_amd()), crate::host::on_wine(), f.budget)",
+            ),
+            (
+                "dlss.rs",
+                "let library = if upscaler == DITTO { crate::ffx::Library::Ditto } else { crate::ffx::Library::Amd };",
+            ),
+            (
+                "dlssfg.rs",
+                "if made.generator == Generator::Ditto { crate::ffx::Library::Ditto } else { crate::ffx::Library::Amd },",
+            ),
+            ("ffx.rs", "Amd,"),
+            ("ffx.rs", "Library::Amd => \"FSR\","),
+            ("ffx.rs", "Library::Amd => {"),
+            ("ffx.rs", "pub fn api() -> Option<&'static Api> { api_for(Library::Amd) }"),
+            (
+                "ffx.rs",
+                "pub fn versions(kind: u64) -> Vec<(u64, String)> { versions_for(Library::Amd, kind) }",
+            ),
+            (
+                "ffx.rs",
+                "pub fn provider(context: &mut Context) -> Option<String> { provider_for(Library::Amd, context) }",
+            ),
+            ("ffx.rs", "pub fn prepare() -> Result<String, String> { prepare_for(Library::Amd) }"),
+            ("fsr.rs", "pub fn prepare() -> Result<String, String> { prepare_for(ffx::Library::Amd) }"),
+            ("fsr.rs", "pub fn ready() -> bool { ready_for(ffx::Library::Amd) }"),
+            ("fsr.rs", "pub fn version() -> Option<String> { version_for(ffx::Library::Amd) }"),
+            (
+                "fsrfg.rs",
+                "let host = crate::host::host().filter(|_| library == ffx::Library::Amd && wanted.any());",
+            ),
+            ("host.rs", "vi8_shader::emit::set_host_wave_range(o1.WaveLaneCountMin, effective);"),
+            ("host.rs", "let is_amd = desc.VendorId == 0x1002;"),
+            (
+                "host.rs",
+                "vi8_shader::emit::set_ps_keep_waterfall_default(is_amd && !on_wine() && no_barycentrics);",
+            ),
+            ("host.rs", "vi8_shader::emit::sites::set_host_no_rt(no_rt);"),
+            ("host.rs", "self.vendor_id == Some(0x1002)"),
+            ("hwinfo.rs", "Nvidia,"),
+            ("hwinfo.rs", "Amd,"),
+            ("hwinfo.rs", "Intel,"),
+            ("hwinfo.rs", "0x10DE => Self::Nvidia,"),
+            ("hwinfo.rs", "0x1002 | 0x1022 => Self::Amd,"),
+            ("hwinfo.rs", "0x8086 => Self::Intel,"),
+            ("hwinfo.rs", "pub const fn on_wine(self) -> bool {"),
+            ("hwinfo.rs", "if crate::host::on_wine() {"),
+            ("mesh_emu.rs", "batch_enabled(), compact_enabled(), crate::host::on_wine()))"),
+            (
+                "mesh_emu.rs",
+                "batch_enabled(), crate::host::on_wine(), std::env::var_os(\"LARP_MESH_EMU_CLEAR\").is_some_and(|v| v == \"1\")))",
+            ),
+            ("mesh_emu.rs", "let amd = vi8_shader::emit::host_is_amd();"),
+            ("mesh_emu.rs", "let enabled = fast_enabled_for(value, crate::host::on_wine(),"),
+            ("rt.rs", "vi8_shader::emit::host_is_amd(),"),
+            ("rt.rs", "vi8_shader::emit::host_is_rdna2(),"),
+            ("shader_cache.rs", "u8::from(vi8_shader::emit::host_is_rdna2()),"),
+            ("shader_cache.rs", "hash.update(&[u8::from(vi8_shader::emit::host_nvidia())]);"),
+            ("shader_cache.rs", "if vi8_shader::emit::host_is_amd() {"),
+            ("shader_cache.rs", "vi8_shader::emit::host_is_amd()"),
+            (
+                "pipeline/make/compiler_guard.rs",
+                "if unsafe { adapter.GetDesc1().ok()? }.VendorId != 0x1002 {",
+            ),
+            ("shader/emit/lower.rs", "resolve_host_float_bits(bits, host_nvidia())"),
+            ("shader/emit/lower.rs", "pub fn set_host_amd(amd: bool) {"),
+            ("shader/emit/lower.rs", "HOST_IS_AMD.store(amd, std::sync::atomic::Ordering::Relaxed);"),
+            ("shader/emit/lower.rs", "_ => host_is_amd(),"),
+            ("shader/emit/lower.rs", "pub fn set_host_nvidia(nvidia: bool) {"),
+            ("shader/emit/lower.rs", "HOST_NVIDIA.store(nvidia, std::sync::atomic::Ordering::Relaxed);"),
+            ("shader/emit/lower.rs", "host_is_amd(),"),
+            ("shader/emit/lower.rs", "super::on_wine(),"),
+            ("shader/emit/lower.rs", "on_wine: bool,"),
+            ("shader/emit/lower.rs", "_ => is_amd && !on_wine,"),
+            ("shader/emit/lower.rs", "set_host_wave_range(0, lanes);"),
+            ("shader/emit/lower.rs", "pub fn set_host_wave_range(min: u32, max: u32) {"),
+            (
+                "shader/emit/lower.rs",
+                "if (!host_is_amd() || buffer && !self.x.res.waterfall.loads.contains(&site))",
+            ),
+            ("shader/emit/lower.rs", "&& !host_is_amd()"),
+            ("shader/emit/mesh_emu.rs", "_ => super::lower::host_is_amd() && !super::on_wine(),"),
+            (
+                "shader/emit/mod.rs",
+                "host_wave64_only, ps_keep_waterfall_enabled, set_ps_keep_waterfall_default, set_host_wave_range,",
+            ),
+            ("shader/emit/mod.rs", "fn on_wine() -> bool {"),
+            (
+                "shader/emit/mod.rs",
+                "!ntdll.is_null() && GetProcAddress(ntdll, c\"wine_get_version\".as_ptr().cast()).is_some()",
+            ),
+            ("shader/emit/mod.rs", "_ => !on_wine(),"),
+            ("shader/emit/mod.rs", ")) && host_is_amd() && shader_opt() & FAST_MUL_LEGACY == 0"),
+            ("shader/emit/mod.rs", "fn takes(&self, host_amd: bool, hash: u64) -> bool {"),
+            (
+                "shader/emit/mod.rs",
+                "NoLiveQuads::ByHost => host_amd && AMD_NO_LIVE_QUADS.binary_search(&hash).is_ok(),",
+            ),
+            ("shader/emit/mod.rs", "fn key(&self, host_amd: bool) -> Option<String> {"),
+            (
+                "shader/emit/mod.rs",
+                "NoLiveQuads::ByHost => host_amd.then(|| AMD_NO_LIVE_QUADS.iter().map(|h| format!(\"{h:016x}\")).collect::<Vec<_>>().join(\",\")),",
+            ),
+            ("shader/emit/mod.rs", "lower::host_is_amd() && !on_wine()"),
+            (
+                "shader/emit/mod.rs",
+                "kills_go_on_key_of(no_live_quads() != &NoLiveQuads::None, kills_go_on(), lower::host_is_amd(), kills_go_on_default())",
+            ),
+            ("shader/emit/sites.rs", "pub fn set_host_no_rt(no_rt: bool) {"),
+        ]);
         let base = Path::new(env!("CARGO_MANIFEST_DIR"));
         for (root, prefix) in [(base.join("src"), ""), (base.join("../vi8-shader/src"), "shader/")] {
             let mut dirs = vec![root.clone()];

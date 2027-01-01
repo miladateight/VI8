@@ -179,7 +179,8 @@ groupshared uint tile_need_halo;
 groupshared uint valid_stamp;
 groupshared float sm_hit[144];
 groupshared float sm_z[144];
-groupshared float3 sm_n[144];
+// Explicit 16-byte shared normal stride avoids driver-specific float3 packing.
+groupshared float4 sm_n[144];
 
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
@@ -204,13 +205,10 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
     GroupMemoryBarrierWithGroupSync();
 
     bool in_bounds = id.x < width && id.y < height;
-    if (valid_stamp == 0u) {
-        if (in_bounds) {
-            float3 normal = normals_in[id.xy].xyz;
-            hit_out[id.xy] = unwritten_normal(dot(normal, normal)) ? 65504.0 : 0.0;
-        }
-        return;
-    }
+    // Keep every lane at the same group-sync sites, even for rejected
+    // stamps or partial edge tiles. Avoid a dynamically uniform early return
+    // ahead of subsequent groupshared work.
+    bool stamp_ok = valid_stamp != 0u;
     bool is_unwritten = false;
     float3 n = float3(0.0, 0.0, 1.0);
     float depth_tol = 0.1;
@@ -221,7 +219,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
     float4 trace_up = float4(up, scale_y);
     float4 trace_back = float4(back, depth_scale);
     float trace_bias = depth_bias;
-    if (boot_trace) {
+    if (stamp_ok && boot_trace) {
         trace_right = asfloat(tile_stamp.Load4(20));
         trace_up = asfloat(tile_stamp.Load4(36));
         trace_back = asfloat(tile_stamp.Load4(52));
@@ -230,7 +228,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
     bool full = all(grid == uint2(width, height));
     bool need_halo = false;
 
-    if (in_bounds) {
+    if (in_bounds && stamp_ok) {
         float3 normal = normals_in[id.xy].xyz;
         float length_squared = dot(normal, normal);
         is_unwritten = unwritten_normal(length_squared);
@@ -293,12 +291,17 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
             }
             sm_hit[ty * 12u + tx] = sh;
             sm_z[ty * 12u + tx] = sz;
-            sm_n[ty * 12u + tx] = sn;
+            sm_n[ty * 12u + tx] = float4(sn, 0.0);
         }
-        GroupMemoryBarrierWithGroupSync();
     }
+    GroupMemoryBarrierWithGroupSync();
 
     if (!in_bounds) {
+        return;
+    }
+    if (!stamp_ok) {
+        float3 normal = normals_in[id.xy].xyz;
+        hit_out[id.xy] = unwritten_normal(dot(normal, normal)) ? 65504.0 : 0.0;
         return;
     }
     if (is_unwritten) {
@@ -333,7 +336,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_D
             if (separation >= best || abs(z - oz) > depth_tol * min(z, oz)) {
                 continue;
             }
-            if (dot(n, sm_n[at.y * 12u + at.x]) > 0.95) {
+            if (dot(n, sm_n[at.y * 12u + at.x].xyz) > 0.95) {
                 hit_distance = sh;
                 best = separation;
             }
@@ -395,11 +398,46 @@ mod tests {
     };
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    /// A GPU-only binding/control probe for the full distance fixture. Uses
+    /// the same root layout, typed textures, raw stamp buffers and outputs,
+    /// but no shared tile. A failure here is distinct from the halo algorithm.
+    #[test]
+    fn rrraw_distance_descriptor_control_without_shared_tile() {
+        let mut f = Fixture::new();
+        let pass = f.pass(ROOT, "", r#"
+            cbuffer Constants : register(b0) { uint width; uint height; };
+            Texture2D<float4> normals_in : register(t0);
+            Texture2D<float2> hit_in : register(t1);
+            Texture2D<uint> owner_in : register(t2);
+            Texture2D<float> depth_in : register(t3);
+            ByteAddressBuffer tile_stamp : register(t4);
+            ByteAddressBuffer present_stamp : register(t5);
+            RWTexture2D<float> hit_out : register(u0);
+            RWBuffer<uint> stamp_mismatch : register(u1);
+            [RootSignature(RS)]
+            [numthreads(8, 8, 1)]
+            void main(uint3 id : SV_DispatchThreadID) {
+                if (id.x >= width || id.y >= height) return;
+                bool same = tile_stamp.Load(0) == present_stamp.Load(0);
+                if (all(id.xy == 0)) stamp_mismatch[0] = same ? 0u : 1u;
+                hit_out[id.xy] = same && (owner_in[id.xy] & 0x80000000u)
+                    ? hit_in[id.xy].x + normals_in[id.xy].z + 2.0 * depth_in[id.xy] : 0.0;
+            }
+        "#);
+        let fixture = DistanceFixture::new(&mut f, [1, 1], [1, 1], &[0x4000],
+            &[0x80000000], &[[0, 0, 0x3c00, 0]]);
+        fixture.mark(&f, None);
+        fixture.dispatch(&mut f, &pass, [0.0; 2]);
+        let got = f.read(&fixture.output, 2, GUIDES_READ);
+        f.run();
+        assert_eq!(got.u16_words(), [0x4400]); // 2 + normal.z (1) + 2 * depth (0.5)
+    }
+
     #[test]
     fn rrraw_distance_fill_rejects_bad_normals_and_maps_sky() {
         let mut f = Fixture::new();
         let pass = f.pass(ROOT, "", SOURCE);
-        let no_normal_gate = SOURCE.replace("dot(n, sm_n[at.y * 12u + at.x]) > 0.95", "true");
+        let no_normal_gate = SOURCE.replace("dot(n, sm_n[at.y * 12u + at.x].xyz) > 0.95", "true");
         assert_ne!(no_normal_gate, SOURCE);
         let control = f.pass(ROOT, "", &no_normal_gate);
         let render = [7, 1];

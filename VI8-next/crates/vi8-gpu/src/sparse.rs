@@ -250,29 +250,55 @@ fn tier(device: &ID3D12Device) -> i32 {
     let asked = unsafe {
         device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, (&raw mut options).cast(), size_of_val(&options) as u32)
     };
-    let mut tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
-    // NVIDIA's driver can exhaust GPU address mappings under vkd3d
-    // (PR #204). Leave Radeon and native Windows on their existing path.
-    let whole = crate::vendor::policy().whole_buffers;
-    if whole && tier >= D3D12_TILED_RESOURCES_TIER_1.0 {
-        tracing::info!(tier, "LARP_WINE_NO_SPARSE: using whole buffers");
-        TIER.store(0, Ordering::Relaxed);
-        return 0;
-    }
-    // `LARP_RT_WHOLE`: the buffers are made whole whatever the device has, for a frame
-    // capture: a replay builds the structures again in buffers it maps itself, and one of a
-    // capture with reserved buffers stopped the card in a structure build (NVIDIA Nsight
-    // Graphics 2026.4 under Proton; whether the mappings are why is not shown).
-    if tier >= D3D12_TILED_RESOURCES_TIER_1.0 && std::env::var_os("LARP_RT_WHOLE").is_some() {
-        tracing::info!(
-            tier,
-            "LARP_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
-             device has tiled resources"
-        );
-        tier = 0;
-        TIER.store(tier, Ordering::Relaxed);
-        return tier;
-    }
+    let device_tier = if asked.is_ok() { options.TiledResourcesTier.0 } else { 0 };
+    let vendor = crate::vendor::policy();
+    let sparse_buffers = std::env::var("LARP_SPARSE_BUFFERS").ok();
+    let choice = vendor.sparse_tier_policy(
+        device_tier,
+        crate::barriers::legacy::enabled(),
+        std::env::var_os("LARP_RT_WHOLE").is_some(),
+        sparse_buffers.as_deref(),
+    );
+    let tier = match choice {
+        crate::vendor::SparseTier::Device(t) => t,
+        crate::vendor::SparseTier::WholeWineNoSparse => {
+            tracing::info!(tier = device_tier, "LARP_WINE_NO_SPARSE: using whole buffers");
+            TIER.store(0, Ordering::Relaxed);
+            return 0;
+        }
+        crate::vendor::SparseTier::WholeRtWhole => {
+            tracing::info!(
+                tier = device_tier,
+                "LARP_RT_WHOLE: ray tracing's structure memory and positions' pool are made whole although the host \
+                 device has tiled resources"
+            );
+            TIER.store(0, Ordering::Relaxed);
+            return 0;
+        }
+        crate::vendor::SparseTier::WholeSparseBuffersOff => {
+            tracing::info!(tier = device_tier, "LARP_SPARSE_BUFFERS=0: using whole buffers");
+            TIER.store(0, Ordering::Relaxed);
+            return 0;
+        }
+        crate::vendor::SparseTier::SparseAmdLegacyOverride(t) => {
+            tracing::info!(
+                tier = t,
+                "LARP_SPARSE_BUFFERS=1: keeping reserved sparse buffers on native AMD legacy D3D12 (overrides \
+                 the native Windows AMD legacy whole-buffer default)"
+            );
+            t
+        }
+        crate::vendor::SparseTier::WholeAmdLegacy => {
+            tracing::info!(
+                tier = device_tier,
+                "native Windows AMD legacy D3D12 (Vega/GCN): using whole committed buffers instead of sparse \
+                 CreateReservedResource buffers; copy-queue writes into sparse geometry buffers hang on these \
+                 drivers (set LARP_SPARSE_BUFFERS=1 to force reserved sparse buffers)"
+            );
+            TIER.store(0, Ordering::Relaxed);
+            return 0;
+        }
+    };
     TIER.store(tier, Ordering::Relaxed);
     if tier < D3D12_TILED_RESOURCES_TIER_1.0 {
         tracing::warn!(

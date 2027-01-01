@@ -207,6 +207,7 @@ fn check_pipeline(
     vi8_gpu::pipeline::with_offline_shader(hash, shader.stage, || match shader.stage {
         HwStage::Vs => h.pipeline(shader, stub_ps).map(drop),
         HwStage::Cs => h.compute_pipeline(shader).map(drop),
+        HwStage::Ms if shader.mesh_emu.is_some() => vi8_gpu::pipeline::warm_mesh_compute(shader),
         HwStage::Ms => h.mesh_pipeline(shader, stub_ps).map(drop),
         _ => h.pipeline(stubs.vertex(shader)?.as_ref(), shader).map(drop),
     })

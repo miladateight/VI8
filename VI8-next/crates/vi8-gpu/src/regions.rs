@@ -1108,15 +1108,15 @@ pub(crate) fn take(start: usize, len: usize) -> bool {
 }
 
 /// The taken buffer at `start` is no longer the GPU's (its release, or a
-/// creation that failed). False if none was taken there.
-pub(crate) fn untake(start: usize) -> bool {
+/// creation that failed). Returns the exclusive end of the released range.
+pub(crate) fn untake(start: usize) -> Option<usize> {
     let mut owned = OWNED.write();
-    let Some(end) = owned.remove_taken(start) else { return false };
+    let end = owned.remove_taken(start)?;
     TAKEN_FRAME.lock().unwrap_or_else(|e| e.into_inner()).remove(&start);
     TAKEN_NOW[0].fetch_sub(1, Relaxed);
     TAKEN_NOW[1].fetch_sub((end - start) as u64, Relaxed);
     OWNED.fast.publish(&owned);
-    true
+    Some(end)
 }
 
 /// Taken buffers now and their bytes.
@@ -1141,6 +1141,12 @@ pub(crate) fn pool_at(address: usize) -> Option<(u64, (usize, usize))> {
 /// All remaining reservations of one placement, including fragments after cuts.
 pub(crate) fn pool_snapshot() -> (u64, Vec<(usize, usize)>) {
     OWNED.pool_snapshot(&POOL_PLACEMENTS)
+}
+
+pub(crate) fn pool_range_and_placement(address: usize) -> Option<((usize, usize), u64)> {
+    let owned = owned_map();
+    let (&base, &(end, owner)) = owned.map.range(..=address).next_back()?;
+    (owner == Owner::Pool && address < end).then(|| ((base, end), POOL_PLACEMENTS.load(Relaxed)))
 }
 
 /// The pages of title memory in `[from, to)` that show a physical page now,
@@ -1418,6 +1424,10 @@ fn own(base: usize, len: usize, kind: u32, flags: u64, protect: u32, title_place
     if changed {
         owned.recompute_bounds();
         OWNED.fast.publish(&owned);
+    }
+    drop(owned);
+    if changed || (kind, flags, protect) == POOL {
+        crate::poolheap::prune_layouts();
     }
 }
 
@@ -2292,7 +2302,7 @@ mod tests {
         // Removing the interior range leaves both outer bounds unchanged.
         // Releasing the last one clears the taken span.
         for start in [base + 0x1000, base, base + 0x2000] {
-            assert!(untake(start));
+            assert!(untake(start).is_some());
             assert_ne!(taken_epoch(), epoch);
             epoch = taken_epoch();
         }

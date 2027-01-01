@@ -341,6 +341,24 @@ fn every_setter_moves_settings_and_generation() {
 }
 
 #[test]
+fn gcn_float_cache_tracks_wave_range_and_policy() {
+    if std::env::var_os("TEST_TRANSLATOR").is_some() {
+        emit::set_host_wave_range(64, 64);
+        assert_eq!(emit::host_float_bits(), 0);
+        emit::set_translator_facts(emit::TranslatorFacts { allow_gcn_float: true, ..Default::default() });
+        let active = emit::effective_settings();
+        assert_eq!(active.float_bits, 9);
+        emit::set_host_wave_range(32, 64);
+        let mixed = emit::effective_settings();
+        assert_eq!(mixed.float_bits, 0);
+        assert_ne!(emit::signature_of(&active), emit::signature_of(&mixed));
+        println!("signature {}", hex(&emit::signature_of(&active)));
+        return;
+    }
+    child("gcn_float_cache_tracks_wave_range_and_policy", "custom", Some(("LARP_GCN_FLOAT", "3".as_ref())));
+}
+
+#[test]
 fn each_later_switch_when_set_changes_signature() {
     if let Ok(mode) = std::env::var("TEST_TRANSLATOR") {
         let s = emit::effective_settings();
@@ -679,13 +697,23 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_ROOT_BUDGET_GUARD"),
     ),
     ("emit/lower.rs", "tls", "MESH_INPUTS", ThreadScope),
+    ("emit/lower.rs", "tls", "MESH_VS", ThreadScope),
+    ("emit/lower.rs", "tls", "MESH_INDEX_ONLY", ThreadScope),
+    ("emit/lower.rs", "tls", "MESH_VS_INDEXED", ThreadScope),
+    ("emit/lower.rs", "tls", "MESH_FUSED_INDEX", ThreadScope),
+    ("emit/lower.rs", "tls", "MESH_DEPTH_PACK", ThreadScope),
+    ("emit/lower.rs", "tls", "MESH_OUTPUT_MASK", ThreadScope),
     ("emit/lower.rs", "tls", "LINK_PIXEL", ThreadScope),
     ("emit/lower.rs", "tls", "SPLIT_JOINS", ThreadScope),
     ("emit/lower.rs", "tls", "LIVE_QUADS", ThreadScope),
     ("emit/lower.rs", "module", "HOST_MAX_WAVE", Setting("max_wave")),
+    ("emit/lower.rs", "module", "HOST_MIN_WAVE", Setting("max_wave")),
+    ("emit/lower.rs", "module", "PS_KEEP_WATERFALL_DEFAULT", Memo),
+    ("emit/lower.rs", "module", "EMULATE_BARYCENTRICS", Memo),
     ("emit/lower.rs", "module", "HOST_NVIDIA", Setting("nvidia")),
     ("emit/lower.rs", "module", "HOST_IS_AMD", Setting("amd")),
     ("emit/lower.rs", "module", "HOST_RDNA2", Setting("rdna2")),
+    ("emit/lower.rs", "host_float_bits", "GCN", EnvCache("LARP_GCN_FLOAT")),
     ("emit/lower.rs", "host_float_bits", "ASKED", EnvCache("LARP_HOST_FLOAT")),
     ("emit/lower.rs", "tls", "NEEDS", ThreadScope),
     ("emit/lower.rs", "tls", "CONSOLE_BRANCHES", ThreadScope),
@@ -753,6 +781,12 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         "MODE",
         EnvCache("LARP_PROMOTE_CBVS"),
     ),
+    (
+        "emit/lower.rs",
+        "ps_color_scale",
+        "SET",
+        EnvCache("LARP_PS_COLOR_SCALE"),
+    ),
     ("emit/lower.rs", "valu_op", "LOCAL", EnvCache("LARP_LOCAL_LANE_READS")),
     (
         "emit/meshexact.rs",
@@ -766,6 +800,36 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
     ("emit/meshexact.rs", "module", "MISMATCHED", Diagnostics),
     ("emit/mod.rs", "loop_limit", "LIMIT", EnvCache("LARP_SHADER_LOOP_LIMIT")),
     ("emit/mod.rs", "loop_report", "ON", EnvCache("LARP_LOOP_REPORT")),
+    ("emit/mod.rs", "loop_exit", "ON", EnvCache("LARP_LOOP_EXIT")),
+    ("emit/mod.rs", "join_edges", "ON", EnvCache("LARP_JOIN_EDGES")),
+    ("emit/mod.rs", "module", "MESH_EMULATION", Memo),
+    ("emit/mod.rs", "module", "NO_BARYCENTRICS", Memo),
+    ("emit/mod.rs", "module", "AMD_NO_MESH", Memo),
+    ("emit/mod.rs", "on_wine", "WINE", Memo),
+    (
+        "emit/mod.rs",
+        "global_mesh_emulation",
+        "ENV",
+        EnvCache("LARP_MESH_EMULATION"),
+    ),
+    (
+        "emit/mod.rs",
+        "no_barycentrics",
+        "ENV",
+        EnvCache("LARP_NO_BARYCENTRICS"),
+    ),
+    (
+        "emit/mod.rs",
+        "shore_mul_enabled",
+        "ASKED",
+        EnvCache("LARP_SHORE_MUL"),
+    ),
+    (
+        "emit/mod.rs",
+        "no_live_quads_read",
+        "ASKED",
+        EnvCache("LARP_NO_LIVE_QUADS"),
+    ),
     ("emit/mod.rs", "module", "RX_9000", Setting("rx9000")),
     ("emit/mod.rs", "shader_opt", "PASSES", EnvCache("LARP_SHADER_OPT")),
     ("emit/mod.rs", "kills_go_on_read", "ASKED", EnvCache("LARP_KILLS_GO_ON")),
@@ -780,6 +844,7 @@ const GLOBALS: &[(&str, &str, &str, Class)] = &[
         EnvCache("LARP_MESH_EDGE_FLAGS"),
     ),
     ("emit/postfx.rs", "tls", "STRIPS", ThreadScope),
+    ("emit/sites.rs", "module", "HOST_NO_RT", Memo),
     (
         "emit/shader/nonuniform.rs",
         "for_index",
@@ -836,6 +901,10 @@ fn classified(path: &str, name: &str) -> bool {
             (path, name),
             ("emit/host.rs", "LARP_D3D12_DEBUG" | "LARP_WARP")
                 | ("emit/validator.rs" | "emit/buffer_tests.rs", "LARP_DXIL")
+                | (
+                    "emit/mod.rs",
+                    "LARP_MESH_EMULATION" | "LARP_NO_BARYCENTRICS" | "LARP_SHORE_MUL"
+                )
         )
         || (path == "emit/key.rs" && EMULATION.contains(&name))
 }
@@ -848,6 +917,7 @@ fn literal_switches_are_classified() {
         ("emit/by_hash.rs", "std::fs::read_to_string(path)"),
         ("emit/lower.rs", "std::env::var(name)"),
         ("emit/lower.rs", "std::env::var(name)"),
+        ("emit/mod.rs", "std::env::var(name)"),
         ("emit/key.rs", "std::env::var_os(name)"),
         ("emit/key.rs", "std::env::var_os(name)"),
         ("emit/key.rs", "std::env::var_os(name)"),
@@ -865,7 +935,13 @@ fn literal_switches_are_classified() {
                         classified(path, literal)
                             || matches!(
                                 (path, literal),
-                                ("emit/key.rs", "LARP_SHADER_RELEASE" | "LARP_SHADER_SOURCES_DIGEST")
+                                (
+                                    "emit/key.rs",
+                                    "LARP_SHADER_RELEASE"
+                                        | "LARP_SHADER_SOURCES_DIGEST"
+                                        | "LARP_SHADER_CACHE_MODE"
+                                        | "LARP_SHADER_SOURCE_ONLY_BUILD"
+                                )
                             ),
                         "{path}: {literal}"
                     );
@@ -909,6 +985,13 @@ fn globals_are_registered() {
         "set_view_heap_limit",
         "set_view_title_limit",
         "set_translator_facts",
+        "set_mesh_emulation",
+        "set_no_barycentrics",
+        "set_amd_no_mesh",
+        "set_host_no_rt",
+        "set_host_wave_range",
+        "set_ps_keep_waterfall_default",
+        "set_emulate_barycentrics",
     ];
     for (path, text) in all_sources() {
         let path = path.strip_prefix("src/").unwrap();

@@ -882,6 +882,46 @@ fn between(queue: usize, late: u64) -> Gaps {
 /// was the queue's and not begun followed); then the draws
 /// summed over all pipelines by the program of their last stage, the
 /// heaviest thirty.
+static HOT_DIRECT: AtomicU64 = AtomicU64::new(0);
+static HOT_GROUPS: AtomicU64 = AtomicU64::new(0);
+static HOT_INDIRECT: AtomicU64 = AtomicU64::new(0);
+static HOT_MAX: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn tracked_compute(hash: &str) -> bool {
+    hash == "39f0e9aeb156a61c"
+}
+
+pub(crate) fn tracked_dispatch(list: &HostList, groups: Option<[u32; 3]>, maximum: u32) {
+    if let Some(groups) = groups {
+        HOT_DIRECT.fetch_add(1, Ordering::Relaxed);
+        let count = groups.into_iter().map(u64::from).fold(1u64, u64::saturating_mul);
+        let _ = HOT_GROUPS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| Some(v.saturating_add(count)));
+        own(list, "compute 39f0e9aeb156a61c direct dispatch");
+    } else {
+        HOT_INDIRECT.fetch_add(1, Ordering::Relaxed);
+        HOT_MAX.fetch_add(u64::from(maximum), Ordering::Relaxed);
+        own(list, "compute 39f0e9aeb156a61c indirect dispatch");
+    }
+}
+
+fn report_tracked_compute(frames: f64) {
+    let direct = HOT_DIRECT.swap(0, Ordering::Relaxed);
+    let groups = HOT_GROUPS.swap(0, Ordering::Relaxed);
+    let indirect = HOT_INDIRECT.swap(0, Ordering::Relaxed);
+    let max = HOT_MAX.swap(0, Ordering::Relaxed);
+    if direct != 0 || indirect != 0 {
+        tracing::info!(direct_per_frame = direct as f64 / frames, direct_groups_per_frame = groups as f64 / frames,
+            indirect_calls_per_frame = indirect as f64 / frames, indirect_max_records_per_frame = max as f64 / frames,
+            "compute 39f0e9aeb156a61c: dispatch workload (indirect records are an upper bound)");
+    }
+}
+
+#[test]
+fn tracks_only_the_reported_compute_hash() {
+    assert!(tracked_compute("39f0e9aeb156a61c"));
+    assert!(!tracked_compute("39f0e9aeb156a61d"));
+}
+
 pub(crate) fn report() {
     if !times() {
         return;
@@ -961,6 +1001,7 @@ pub(crate) fn report() {
             }
         }
     }
+    crate::benchmark::phases(frames, &all);
     all.sort_by(|a, b| b.0.total_cmp(&a.0));
     let heaviest: Vec<String> =
         all.iter().take(40).map(|(ms, n, longest, name)| format!("{name} {ms:.3} ({n:.1}, {longest:.3})")).collect();
@@ -981,6 +1022,8 @@ pub(crate) fn report() {
         last_stage.len(),
         draws.join("; ")
     );
+    report_tracked_compute(frames);
+    crate::rt::report_refit_probe(frames);
     crate::framewaits::report(frames);
     crate::tablefill::report(frames);
     crate::descriptor::stage::ways::report(frames);

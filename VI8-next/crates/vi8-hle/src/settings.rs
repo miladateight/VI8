@@ -347,25 +347,28 @@ fn parse_upscaler_scale_env(s: &Setting, text: &str) -> Option<f64> {
         .or_else(|| t.parse::<f64>().ok().filter(|v| (0.33..=1.0).contains(v)))
 }
 
-/// The upscaler's or frame generator's value `text` names: one of the
-/// option's own values, by its text, or its number; off also leaves the
-/// title's upscaler unhooked (`vi8_gpu::dlss::wanted`). Both number XeSS 3
-/// (the generator's `ask_generator`: 1 DLSS, 2 FSR, 3 XeSS); only the
-/// upscaler has 0.
+/// Resolve the selected vendor from the setting's declared text or numeric ID.
+/// Only choices actually supported by this setting are accepted.
 fn parse_vendor_choice_env(s: &Setting, text: &str) -> Option<f64> {
-    match text.trim() {
-        "0" if s.target == Target::Upscaler => Some(0.0),
-        "1" => Some(1.0),
-        "2" => Some(2.0),
-        "3" => Some(3.0),
-        t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
-    }
+    let t = text.trim();
+    let number = t.parse::<u32>().ok().map(f64::from);
+    s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t) || number == Some(c.value)).map(|c| c.value)
 }
 
 /// The environment's value for `s`, if a variable fixes it.
 fn env(s: &Setting) -> Option<(String, f64)> {
     let var = s.env?;
-    let text = std::env::var(var).ok()?;
+    // The pre-0.9 Legacy launcher/user scripts may still use the old
+    // boolean. Resolve it at the same point for preparation and gameplay;
+    // an explicit modern option, including soft, always takes precedence.
+    const LEGACY_SECONDARY_BIAS: &str = "LARP_SECONDARY_LOD_BIAS";
+    let (var, text) = match std::env::var(var) {
+        Ok(text) => (var, text),
+        Err(std::env::VarError::NotPresent) if s.target == Target::TextureSharpness => {
+            (LEGACY_SECONDARY_BIAS, std::env::var(LEGACY_SECONDARY_BIAS).ok()?)
+        }
+        Err(_) => return None,
+    };
     let value = match s.target {
         Target::UpscalerScale => parse_upscaler_scale_env(s, &text),
         Target::Field { .. } => parse_frame_rate_env(&text),
@@ -407,6 +410,9 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             "2" if s.target == Target::TextureDetail => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
+        Target::TextureSharpness if var == LEGACY_SECONDARY_BIAS => {
+            switch_value(&text).map(|v| if v == 0.0 { 2.0 } else { 0.0 })
+        }
         Target::TextureSharpness => vi8_gpu::parse_texture_sharpness(&text).map(f64::from),
         Target::RayReconstruction
         | Target::ScreenEffect(_)
@@ -428,6 +434,10 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             }
             _ => None,
         },
+        Target::HdrPaperWhite => nits_value(&text, 80.0, 500.0),
+        Target::HdrPeakNits => nits_value(&text, 200.0, 10000.0),
+        Target::Fov(_) => text.trim().parse::<f64>().ok().filter(|v| v.is_finite() && (30.0..=160.0).contains(v)),
+
         // `perf_alerts` is settings.ini only, like `frame_warp`: no
         // launch variable, nothing in the shader cache's key.
         Target::FirstPersonFov
@@ -475,7 +485,14 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::ColorFilter => parse_color_filter_env(&text),
     };
     match value {
-        Some(v) => Some((text.trim().to_owned(), v)),
+        Some(v) => {
+            if var == LEGACY_SECONDARY_BIAS {
+                tracing::info!(var, value = %text.trim(),
+                    mode = if v == 2.0 { "off" } else { "sharp" },
+                    "settings: legacy secondary bias alias; prefer LARP_SECONDARY_MIP_BIAS");
+            }
+            Some((text.trim().to_owned(), v))
+        }
         None if var == "LARP_FRAME_RATE" => {
             tracing::warn!(
                 "settings: ignoring {var}={text}. Use an integer from 1 to 1000 FPS. \
@@ -488,6 +505,22 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             None
         }
     }
+}
+
+/// A switch's value as a variable gives it: `0`, `off`, `false`, `no` or
+/// `1`, `on`, `true`, `yes`, any case, the spaces around it left out.
+fn switch_value(text: &str) -> Option<f64> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "0" | "off" | "false" | "no" => Some(0.0),
+        "1" | "on" | "true" | "yes" => Some(1.0),
+        _ => None,
+    }
+}
+
+/// A variable's number of nits, brought within `least` to `most` (as
+/// `vi8_gpu::hdr` always took these variables); none if it is no number.
+fn nits_value(text: &str, least: f64, most: f64) -> Option<f64> {
+    text.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(least, most))
 }
 
 /// The frame cap the title runs at, for the performance advisor's
@@ -557,6 +590,8 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::DisplayMode => vi8_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => vi8_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
         Target::HdrPaperWhite => vi8_gpu::hdr::ask_paper_white(value.map(|v| v as f32)),
+        Target::HdrPeakNits => vi8_gpu::hdr::ask_max_nits(value.map(|v| v as f32)),
+        Target::Fov(view) => crate::fov::set(view, value.map(|v| v as f32)),
         Target::CrowdDensity => crate::population::set_crowd(value.map(|v| v as f32)),
         Target::TrafficDensity => crate::population::set_traffic(value.map(|v| v as f32)),
         Target::ColorFilter => vi8_gpu::color_filter::ask(value),
@@ -615,7 +650,8 @@ fn ours_status(def: &Setting) -> String {
         Target::FrameGenerator => vi8_gpu::dlssfg::status(),
         Target::TextureDetail => vi8_gpu::cardmem::texture_drop_status(),
         Target::DisplayMode => vi8_gpu::display_mode_status(),
-        Target::Hdr | Target::HdrPaperWhite => vi8_gpu::hdr::status(),
+        Target::Hdr | Target::HdrPaperWhite | Target::HdrPeakNits => vi8_gpu::hdr::status(),
+        Target::Fov(_) => String::new(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::PerfAlerts => vi8_gpu::overlay::advisor::status(),
@@ -1142,6 +1178,8 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::HdrPeakNits
+            | Target::Fov(_)
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -1205,6 +1243,8 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::DisplayMode
             | Target::Hdr
             | Target::HdrPaperWhite
+            | Target::HdrPeakNits
+            | Target::Fov(_)
             | Target::DrawScale
             | Target::CrowdDensity
             | Target::TrafficDensity
@@ -1322,6 +1362,44 @@ unsafe fn apply_draw_scale(block: *mut u8, opts: &[Opt], scale: Option<f64>) {
     }
 }
 
+fn render_scale(def: &Setting, value: Option<f64>) -> Option<(u32, u32)> {
+    let v = value?;
+    let text = def.choices.iter().find(|c| (c.value - v).abs() < 1e-4)?.text;
+    let (n, d) = text.split_once('/')?;
+    Some((n.trim().parse().ok()?, d.trim().parse().ok()?))
+}
+
+fn env_render_scale() -> Option<(u32, u32)> {
+    let text = std::env::var("LARP_RENDER_SCALE").ok()?;
+    let t = text.trim();
+    if let Some((n, d)) = t.split_once('/') {
+        let n: u32 = n.trim().parse().ok()?;
+        let d: u32 = d.trim().parse().ok()?;
+        return (n > 0 && d > 0 && n <= d).then_some((n, d));
+    }
+    let v: f64 = t.parse().ok()?;
+    if !(v > 0.0 && v <= 1.0) {
+        return None;
+    }
+    let den = 1000u32;
+    let num = (v * f64::from(den)).round() as u32;
+    let g = gcd(num, den);
+    Some((num / g, den / g))
+}
+
+fn gcd(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = b;
+        b = a % b;
+        a = t;
+    }
+    a.max(1)
+}
+
+fn ask_render_scale(o: &Opt) {
+    vi8_gpu::dlss::ask_own_scale(env_render_scale().or_else(|| render_scale(o.def, o.written())));
+}
+
 /// At the entry of `frame_settings_mgr_apply(manager, block, flag)`: our
 /// values into `block`, which the title is about to make current; the
 /// title's own values read from it first where ours are not in it.
@@ -1346,6 +1424,9 @@ pub unsafe fn applying(block: *mut u8) {
     let protect = protect_jitter();
     let mut ours = Vec::new();
     for o in &mut s.opts {
+        if o.def.key == "scaling_mode" {
+            ask_render_scale(o);
+        }
         // SAFETY: the caller's block.
         let Some(was) = (unsafe { get(block, o.def.target) }) else {
             continue;
@@ -1690,6 +1771,9 @@ pub unsafe fn asking(manager: usize, world_lod: *const f32) {
             continue;
         };
         o.running = pick;
+        if o.def.key == "scaling_mode" {
+            ask_render_scale(o);
+        }
         if o.def.key == "frame_rate" {
             live_frame_rate = Some((o.written(), o.title));
         }
@@ -2298,16 +2382,20 @@ mod tests {
     fn sampler_options_reach_the_first_sampler_and_stay_for_the_run() {
         // They are fixed once per process: each case in a child of its own.
         const CHILD: &str = "LARP_TEST_SAMPLER_OPTIONS";
-        const NAMES: [&str; 2] = ["LARP_SECONDARY_MIP_BIAS", "LARP_ANISO_16"];
-        let cases: [([Option<&str>; 2], &str, (u32, bool)); 6] = [
-            ([None, None], "", (0, true)),
-            ([None, None], "texture_sharpness = soft\nanisotropic_filtering = off\n", (1, false)),
-            ([None, None], "texture_sharpness = sharp\nanisotropic_filtering = on\n", (0, true)),
+        const NAMES: [&str; 3] = ["LARP_SECONDARY_MIP_BIAS", "LARP_ANISO_16", "LARP_SECONDARY_LOD_BIAS"];
+        let cases: [([Option<&str>; 3], &str, (u32, bool)); 10] = [
+            ([None, None, None], "", (0, true)),
+            ([None, None, None], "texture_sharpness = soft\nanisotropic_filtering = off\n", (1, false)),
+            ([None, None, None], "texture_sharpness = sharp\nanisotropic_filtering = on\n", (0, true)),
             // The variables win, by the words of earlier versions too.
-            ([Some("1"), Some("1")], "texture_sharpness = off\nanisotropic_filtering = off\n", (0, true)),
-            ([Some("0"), Some("0")], "anisotropic_filtering = on\n", (2, false)),
+            ([Some("1"), Some("1"), None], "texture_sharpness = off\nanisotropic_filtering = off\n", (0, true)),
+            ([Some("0"), Some("0"), None], "anisotropic_filtering = on\n", (2, false)),
             // One that names nothing leaves the file's.
-            ([Some("blurry"), Some("16x")], "texture_sharpness = off\nanisotropic_filtering = off\n", (2, false)),
+            ([Some("blurry"), Some("16x"), None], "texture_sharpness = off\nanisotropic_filtering = off\n", (2, false)),
+            ([None, None, Some("0")], "texture_sharpness = sharp\n", (2, true)),
+            ([None, None, Some("1")], "texture_sharpness = off\n", (0, true)),
+            ([Some("soft"), None, Some("0")], "", (1, true)),
+            ([None, None, Some("invalid")], "texture_sharpness = soft\n", (1, true)),
         ];
         let Ok(case) = std::env::var(CHILD) else {
             for (n, (values, ..)) in cases.iter().enumerate() {
@@ -2348,18 +2436,23 @@ mod tests {
     #[test]
     fn preparation_and_the_game_agree_on_the_upscaler_bias() {
         const CHILD: &str = "LARP_TEST_WHOLE_BIAS";
-        const NAMES: [&str; 2] = ["LARP_SECONDARY_MIP_BIAS", "LARP_MIP_BIAS"];
-        let cases: [([Option<&str>; 2], &str, bool); 10] = [
-            ([None, None], "", true),
-            ([None, None], "texture_sharpness = sharp\n", true),
-            ([None, None], "texture_sharpness = soft\n", false),
-            ([None, None], "texture_sharpness = off\n", false),
-            ([Some("soft"), None], "texture_sharpness = sharp\n", false),
-            ([Some("off"), None], "", false),
-            ([Some("sharp"), None], "texture_sharpness = off\n", true),
-            ([None, None], "[untested]\nmanual_mip_bias = -0.5\n", false),
-            ([None, None], "[untested]\nmanual_mip_bias = 0\n", true),
-            ([None, Some("-0.5")], "", false),
+        const NAMES: [&str; 3] = ["LARP_SECONDARY_MIP_BIAS", "LARP_MIP_BIAS", "LARP_SECONDARY_LOD_BIAS"];
+        let cases: [([Option<&str>; 3], &str, bool); 15] = [
+            ([None, None, None], "", true),
+            ([None, None, None], "texture_sharpness = sharp\n", true),
+            ([None, None, None], "texture_sharpness = soft\n", false),
+            ([None, None, None], "texture_sharpness = off\n", false),
+            ([Some("soft"), None, None], "texture_sharpness = sharp\n", false),
+            ([Some("off"), None, None], "", false),
+            ([Some("sharp"), None, None], "texture_sharpness = off\n", true),
+            ([None, None, None], "[untested]\nmanual_mip_bias = -0.5\n", false),
+            ([None, None, None], "[untested]\nmanual_mip_bias = 0\n", true),
+            ([None, Some("-0.5"), None], "", false),
+            ([None, None, Some("0")], "", false),
+            ([None, None, Some("off")], "texture_sharpness = sharp\n", false),
+            ([None, None, Some("1")], "texture_sharpness = soft\n", true),
+            ([Some("sharp"), None, Some("0")], "texture_sharpness = off\n", true),
+            ([Some("blurry"), None, Some("0")], "texture_sharpness = sharp\n", true),
         ];
         let Ok(case) = std::env::var(CHILD) else {
             for n in 0..cases.len() * 2 {
@@ -2545,8 +2638,11 @@ mod tests {
                 let number = format!("{}", c.value as u32);
                 assert_eq!(parse_vendor_choice_env(def, &number), Some(c.value), "{} {number}", def.key);
             }
-            assert_eq!(parse_vendor_choice_env(def, "4"), None, "{}", def.key);
+            assert_eq!(parse_vendor_choice_env(def, "6"), None, "{}", def.key);
+            assert_eq!(parse_vendor_choice_env(def, "-1"), None, "{}", def.key);
         }
+        let upscaler = SETTINGS.iter().find(|d| d.target == Target::Upscaler).unwrap();
+        assert_eq!(parse_vendor_choice_env(upscaler, "5"), None);
         let generator = SETTINGS.iter().find(|d| d.target == Target::FrameGenerator).unwrap();
         assert_eq!(parse_vendor_choice_env(generator, "0"), None);
         assert_eq!(parse_vendor_choice_env(generator, " 3 "), Some(3.0));
@@ -2861,6 +2957,91 @@ mod tests {
         assert_eq!(listed_within(1680, 1050), (1664, 936));
         assert_eq!(listed_within(1280, 800), (1280, 720));
         assert_eq!(listed_within(800, 600), (1280, 720));
+    }
+
+    /// The option `key` read from a variable of this test's own.
+    fn from_env(key: &str, var: &'static str, value: &str) -> Option<f64> {
+        let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+        assert!(def.env.is_some(), "{key} has no variable");
+        let s = Setting { env: Some(var), ..*def };
+        // SAFETY: only the one test that names this variable reads or writes it.
+        unsafe { std::env::set_var(var, value) };
+        let got = env(&s).map(|(_, v)| v);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(var) };
+        got
+    }
+
+    #[test]
+    fn the_effect_rows_keep_the_upstream_switches_and_motion_blur_has_no_variable() {
+        for (key, variable) in [
+            ("depth_of_field", "LARP_DEPTH_OF_FIELD"),
+            ("vignette", "LARP_VIGNETTE"),
+            ("aim_vignette", "LARP_AIM_VIGNETTE"),
+            ("dark_edges", "LARP_DARK_EDGES"),
+            ("heat_haze", "LARP_HEAT_HAZE"),
+        ] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            assert_eq!(def.env, Some(variable), "{key}");
+            const VAR: &str = "LARP_TEST_CAMERA_EFFECT";
+            assert_eq!(from_env(key, VAR, "off"), Some(0.0), "{key}");
+            assert_eq!(from_env(key, VAR, "on"), Some(1.0), "{key}");
+            assert_eq!(from_env(key, VAR, "junk"), None, "{key}");
+        }
+        let def = SETTINGS.iter().find(|s| s.key == "motion_blur").unwrap();
+        assert_eq!(def.env, None);
+        assert!(env(def).is_none());
+    }
+
+    #[test]
+    fn the_hdr_switch_takes_off_and_on_from_its_variable() {
+        {
+            let key = "hdr";
+            const VAR: &str = "LARP_TEST_CAMERA_SWITCH";
+            for off in ["0", "off", " OFF ", "false", "no"] {
+                assert_eq!(from_env(key, VAR, off), Some(0.0), "{key}={off:?}");
+            }
+            for on in ["1", "on", "True", " yes\t"] {
+                assert_eq!(from_env(key, VAR, on), Some(1.0), "{key}={on:?}");
+            }
+            for junk in ["", "2", "maybe", "0.5"] {
+                assert_eq!(from_env(key, VAR, junk), None, "{key}={junk:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_number_field_keeps_its_variables_range() {
+        // `LARP_FRAME_RATE` is a field too, and no switch.
+        const VAR: &str = "LARP_TEST_CAMERA_FRAME_RATE";
+        assert_eq!(from_env("frame_rate", VAR, "144"), Some(144.0));
+        assert_eq!(from_env("frame_rate", VAR, "off"), None);
+        assert_eq!(from_env("frame_rate", VAR, "0"), None);
+    }
+
+    #[test]
+    fn the_hdr_nits_variables_take_any_number_within_their_range() {
+        const VAR: &str = "LARP_TEST_CAMERA_NITS";
+        assert_eq!(from_env("hdr_paper_white", VAR, " 203 "), Some(203.0));
+        assert_eq!(from_env("hdr_paper_white", VAR, "175.5"), Some(175.5));
+        assert_eq!(from_env("hdr_paper_white", VAR, "20"), Some(80.0));
+        assert_eq!(from_env("hdr_paper_white", VAR, "5000"), Some(500.0));
+        assert_eq!(from_env("hdr_paper_white", VAR, "bright"), None);
+        assert_eq!(from_env("hdr_paper_white", VAR, "NaN"), None);
+        assert_eq!(from_env("hdr_peak_nits", VAR, "1450"), Some(1450.0));
+        assert_eq!(from_env("hdr_peak_nits", VAR, "50"), Some(200.0));
+        assert_eq!(from_env("hdr_peak_nits", VAR, "99999"), Some(10_000.0));
+    }
+
+    #[test]
+    fn the_effect_and_hdr_rows_are_at_default_in_a_new_settings_file() {
+        // Nothing is asked of the title or the layer until a player says so.
+        let file = file::File::parse(&file::default_text());
+        for key in ["depth_of_field", "vignette", "aim_vignette", "dark_edges", "heat_haze", "motion_blur", "hdr", "hdr_paper_white", "hdr_peak_nits"] {
+            let def = SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let entry = file.entries().find(|e| e.key == key).unwrap_or_else(|| panic!("{key} is not in the file"));
+            assert_eq!(parse(def, entry.value), Some(None), "{key} = {}", entry.value);
+        }
     }
 
     #[test]

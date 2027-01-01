@@ -2251,8 +2251,7 @@ impl Module {
                 self.fold_quad_derivatives();
             }
         }
-        if self.fast_fp
-            && self.allow_fmad_contract
+        if self.allow_fmad_contract
             && passes & (FOLD | DEAD) == (FOLD | DEAD)
         {
             self.contract_non_strict_fmad();
@@ -2327,6 +2326,14 @@ impl Module {
             self.place_shared && self.place_shared_values(passes, cfg, least_merged, least_share);
         self.finish_control_flow(passes, branches);
         if passes & DEAD != 0 {
+            self.dedup_discards();
+            self.drop_dead();
+            let reuse = passes & (REUSE | LOADS | FIXED | DOM_LOADS);
+            if self.narrow_raw_loads() && reuse != 0 && self.merge(reuse, cfg) {
+                self.drop_dead();
+            }
+            self.dedup_barriers();
+            self.narrow_barrier_modes();
             if passes & REUSE != 0
                 && cfg.sink_remat != SinkRematMode::None
                 && !self.blocks.is_empty()
@@ -4176,6 +4183,9 @@ impl Module {
             let n = self.low_ones_width(bits)?;
             return (self.unsigned_max(n, 32, 6) <= 31).then_some(n);
         }
+        if self.keep_first_lane {
+            return None;
+        }
         if let Some(&[opcode, x, lane]) = self.call_args(v, "dx.op.waveReadLaneAt.i32")
             && self.int_value(opcode) == Some(117)
         {
@@ -5089,6 +5099,24 @@ impl Module {
                     };
                     return Some(self.k(ty, bits, r));
                 }
+                // `x & 31` is `x` when the value is already proved to fit in
+                // 0..31: this peels the mask `Shader::op` puts before a
+                // logical Wave32 `waveReadLaneAt` on a Wave64 host (and any
+                // other bounded 32-bit value), in either operand order.
+                if op == Bin::And && bits == 32 {
+                    let inner = if self.int_k(b) == Some((32, 31)) {
+                        Some(a)
+                    } else if self.int_k(a) == Some((32, 31)) {
+                        Some(b)
+                    } else {
+                        None
+                    };
+                    if let Some(inner) = inner
+                        && self.u32_upper_bound(inner, 8) <= 31
+                    {
+                        return Some(inner);
+                    }
+                }
                 match (op, ka, kb) {
                     (
                         Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::LShr | Bin::AShr,
@@ -5732,6 +5760,7 @@ impl Module {
                     return Some(self.k(ty, 32, u64::from((kx as u32).reverse_bits())));
                 }
                 if name == "dx.op.createHandleFromHeap"
+                    && !self.keep_non_uniform
                     && let Some(&idx) = args.get(1)
                     && let Some(&nu) = args.get(3)
                     && self.int_k(nu) == Some((1, 1))
@@ -10956,7 +10985,9 @@ impl Module {
                     }
                     _ => None,
                 };
-                if let Some((x, y, z)) = fmad_operands {
+                if let Some((x, y, z)) = fmad_operands
+                    && (self.fast_fp || (self.bounded(x, 5).zip(self.bounded(y, 5)).zip(self.bounded(z, 5)).is_some_and(|((a, b), c)| (a + b).max(c) < 125.0)))
+                {
                     let (fmad_fn, k46) = *fmad_decl.get_or_insert_with(|| {
                         let f32t = self.float();
                         let i32t = self.int(32);
@@ -10985,7 +11016,8 @@ impl Module {
     /// floor came back wrong on RTX 50 cards (drivers 610.x), and the
     /// auto-exposure ran away to white in 21:9 cutscenes, where the black
     /// bars leave the floor as the only lower bound (PR #142 by @nuntax).
-    fn narrow_raw_loads(&mut self) {
+    fn narrow_raw_loads(&mut self) -> bool {
+        let mut changed = false;
         let reached = self.reached();
         // Bitmask of extracted lanes 0..=3; `0xFF` means a non-extract or status (lane 4) use.
         let mut used_lanes = vec![0u8; self.insts.len()];
@@ -11031,18 +11063,21 @@ impl Module {
                 if lanes == 0 || lanes == 0xFF {
                     continue;
                 }
-                let Some((_, _, orig_w)) = self.raw_read_args(V::Inst(id)) else {
+                let Some((func, _, orig_w)) = self.raw_read_args(V::Inst(id)) else {
                     continue;
                 };
+                if self.funcs[func as usize].attr != Some(Attr::ReadOnly) { continue; }
                 let max_lane = 31 - u32::from(lanes).leading_zeros();
                 if max_lane + 1 < orig_w {
                     let new_mask = self.i8(((1u32 << (max_lane + 1)) - 1) as u8);
                     if let Op::Call(_, ref mut mut_args) = self.insts[id as usize].op {
                         mut_args[4] = new_mask;
+                        changed = true;
                     }
                 }
             }
         }
+        changed
     }
 
     fn dominates(idom: &[usize], a: usize, mut b: usize) -> bool {
@@ -11718,7 +11753,7 @@ impl Module {
     fn fold_uniform_wave_reads(&mut self) -> bool {
         let (strict, nvidia) = self.wave_uniform_mode();
         let facts = self.wave_uniformity_impl(false);
-        let active_facts = (strict && self.pixel_stage).then(|| self.wave_uniformity_impl(true));
+        let active_facts = (strict && self.pixel_stage && !self.keep_first_lane).then(|| self.wave_uniformity_impl(true));
         // Keep `nonUniformIndex = true` on handles that feed `dx.op.getDimensions`
         // (directly or via `annotateHandle`) on AMD to prevent driver compiler crashes.
         let mut keep_nu = vec![false; self.insts.len()];
@@ -11797,6 +11832,7 @@ impl Module {
             let name = self.funcs[*f as usize].name.as_str();
             let short = name.strip_prefix("dx.op.").unwrap_or("");
             if short.starts_with("waveReadLaneFirst.")
+                && !self.keep_first_lane
                 && code == Some(118)
                 && let Some(&arg) = args.get(1)
                 && is_u(arg)
@@ -11804,6 +11840,7 @@ impl Module {
                 repl[id] = Some(arg);
                 any_repl = true;
             } else if short == "createHandleFromHeap"
+                && !self.keep_non_uniform
                 && !keep_nu[id]
                 && let Some(&idx) = args.get(1)
                 && let Some(&nu) = args.get(3)
@@ -11813,6 +11850,7 @@ impl Module {
                 clear_nu.push((id, 3));
             } else if strict
                 && short == "createHandleFromBinding"
+                && !self.keep_non_uniform
                 && !keep_nu[id]
                 && let Some(&idx) = args.get(2)
                 && let Some(&nu) = args.get(3)
@@ -13748,6 +13786,26 @@ impl Module {
                 *f = new[*f as usize];
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl Module {
+    /// Test helper: `(function name, output id)` for each `dx.op.storeOutput*`
+    /// in `block` (the id is `None` if its operand is not a constant).
+    pub(crate) fn store_output_calls_in_block(&self, block: usize) -> Vec<(&str, Option<u64>)> {
+        let mut out = Vec::new();
+        for &inst in &self.blocks[block].body {
+            let Op::Call(f, args) = &self.insts[inst as usize].op else {
+                continue;
+            };
+            let name = self.funcs[*f as usize].name.as_str();
+            if !name.starts_with("dx.op.storeOutput") {
+                continue;
+            }
+            out.push((name, args.get(1).and_then(|&v| self.int_k(v)).map(|(_, k)| k)));
+        }
+        out
     }
 }
 
@@ -17826,7 +17884,17 @@ mod pr3145_tests {
 
     #[test]
     fn uniform_wave_read_lane_first_folds() {
+        check_uniform_wave_read(false);
+    }
+
+    #[test]
+    fn compatibility_wave_read_lane_first_stays() {
+        check_uniform_wave_read(true);
+    }
+
+    fn check_uniform_wave_read(keep: bool) {
         let mut m = Module::default();
+        m.preserve_heap_workarounds(keep, keep);
         let void = m.void();
         let i32t = m.int(32);
         let fty = m.func_ty(void, vec![]);
@@ -17856,10 +17924,10 @@ mod pr3145_tests {
         m.terminate(entry, Term::Ret);
         m.optimise(ALL);
         assert!(
-            !m.blocks[entry].body.iter().any(|&id| {
+            m.blocks[entry].body.iter().any(|&id| {
                 matches!(&m.insts[id as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name == "dx.op.waveReadLaneFirst.i32")
-            }),
-            "uniform waveReadLaneFirst should fold away"
+            }) == keep,
+            "uniform waveReadLaneFirst should follow compatibility policy"
         );
     }
 
@@ -18113,12 +18181,22 @@ mod pr3145_tests {
 
     #[test]
     fn folds_add_sub_shift_mask_bfrev_float_ops_and_uniform_heap_nu() {
+        check_uniform_heap_nu(false);
+    }
+
+    #[test]
+    fn compatibility_uniform_heap_nu_stays() {
+        check_uniform_heap_nu(true);
+    }
+
+    fn check_uniform_heap_nu(keep: bool) {
         let Kit {
             mut m,
             b: entry,
             writes,
             ..
         } = kit();
+        m.preserve_heap_workarounds(false, keep);
         let i1t = m.int(1);
         let i32t = m.int(32);
         let f32t = m.float();
@@ -18282,7 +18360,7 @@ mod pr3145_tests {
         assert_eq!(fmin_count, 1, "redundant FMin should collapse to one");
         assert_eq!(fmad_count, 0, "constant FMad should fold");
         assert!(heap_calls >= 1);
-        assert_eq!(heap_nu_true, 0, "wave-uniform heap handle should clear nonUniformIndex");
+        assert_eq!(heap_nu_true, if keep { 1 } else { 0 }, "wave-uniform heap handle should follow compatibility policy");
     }
 
     #[test]
@@ -18441,6 +18519,55 @@ mod pr3145_tests {
     }
 
     #[test]
+    fn logical_single_wave32_folds_and_31_masks_in_both_operand_orders() {
+        struct Restore(Option<bool>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::emit::lower::TEST_HOST_WAVE32.set(self.0);
+            }
+        }
+        let _restore = Restore(crate::emit::lower::TEST_HOST_WAVE32.replace(Some(false)));
+        assert_eq!(crate::emit::lower::host_max_wave(), 64);
+
+        let probe = |wave32: bool, reversed: bool| -> (u32, usize) {
+            let _restore = Restore(crate::emit::lower::TEST_HOST_WAVE32.replace(Some(wave32)));
+            assert_eq!(
+                crate::emit::lower::host_max_wave(),
+                if wave32 { 32 } else { 64 }
+            );
+            let Kit {
+                mut m,
+                b: entry,
+                writes,
+                ..
+            } = kit();
+            let i32t = m.int(32);
+            let lane = m.emit_dx_op(entry, "waveGetLaneIndex", Attr::ReadNone, i32t, 111, &[]);
+            let bound = m.u32_upper_bound(lane, 8);
+            let mask = m.i32(31);
+            let masked = if reversed {
+                m.bin(entry, Bin::And, mask, lane)
+            } else {
+                m.bin(entry, Bin::And, lane, mask)
+            };
+            let _ = m.call(entry, writes, vec![masked, masked]);
+            m.terminate(entry, Term::Ret);
+            m.optimise(ALL);
+            let ands = m.blocks[entry]
+                .body
+                .iter()
+                .filter(|&&id| matches!(m.insts[id as usize].op, Op::Bin(Bin::And, _, _)))
+                .count();
+            (bound, ands)
+        };
+
+        assert_eq!(probe(false, false), (63, 1));
+        assert_eq!(probe(false, true), (63, 1));
+        assert_eq!(probe(true, false), (31, 0));
+        assert_eq!(probe(true, true), (31, 0));
+    }
+
+    #[test]
     fn wave_uniform_tracks_srv_loads_and_uniform_phis_and_rejects_divergent_phis() {
         let Kit {
             mut m,
@@ -18529,6 +18656,141 @@ mod pr3145_tests {
         };
         assert_eq!(heap_nu_flag(u_join), Some(false), "uniform SRV + uniform Phi should clear nonUniformIndex");
         assert_eq!(heap_nu_flag(d_join), Some(true), "divergent diamond Phi must keep nonUniformIndex=true");
+    }
+
+    fn raw_load_fixture(reads: &[u32], original_mask: u8, structured: bool) -> (crate::emit::shader::Shader, u32) {
+        let mut s = crate::emit::shader::Shader::new(false);
+        s.threads = Some([1, 1, 1]);
+        let b = s.entry;
+        let h_srv = s.root_srv_handle(0);
+        let h_uav = s.root_uav_handle(1);
+        let zero = s.m.i32(0);
+        let iu = s.m.undef(s.t.i32);
+        let mask = s.m.i8(original_mask);
+        let one = s.m.i8(1);
+        let four = s.m.i32(4);
+        let offset = if structured { zero } else { iu };
+        let r = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, &[h_srv, zero, offset, mask, four]);
+        let V::Inst(id) = r else { panic!("load") };
+        for n in 0..4 {
+            s.m.extract(b, r, n);
+        }
+        for (i, &n) in reads.iter().enumerate() {
+            let v = s.m.extract(b, r, n);
+            let v = if n < 4 { s.m.cast(b, Cast::Bitcast, v, s.t.i32) } else { v };
+            let off = s.m.i32(i as u32 * 4);
+            s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[h_uav, off, iu, v, iu, iu, iu, one, four]);
+        }
+        s.m.terminate(b, Term::Ret);
+        (s, id)
+    }
+
+    #[test]
+    fn raw_buffer_load_trims_only_unobserved_trailing_components() {
+        for (reads, original, structured, expected) in [
+            (&[0][..], 15, false, 1),
+            (&[1][..], 15, false, 3),
+            (&[0, 2][..], 15, false, 7),
+            (&[3][..], 15, false, 15),
+            (&[0, 4][..], 15, false, 15),
+            (&[0][..], 3, false, 1),
+            (&[0][..], 15, true, 15),
+            (&[2][..], 3, false, 3),
+            (&[0][..], 5, false, 5),
+        ] {
+            let (mut s, id) = raw_load_fixture(reads, original, structured);
+            s.m.optimise(DEAD);
+            let Op::Call(_, args) = &s.m.insts[id as usize].op else { panic!("load") };
+            assert_eq!(s.m.int_k(args[4]), Some((8, expected)), "reads={reads:?}, original={original}");
+        }
+    }
+
+    #[test]
+    fn raw_buffer_load_component_budget_is_measurably_reduced() {
+        let mut before = 0u32;
+        let mut after = 0u32;
+        for reads in [&[0][..], &[0, 1], &[0, 2], &[3], &[0, 4]] {
+            let (mut s, id) = raw_load_fixture(reads, 15, false);
+            before += 4;
+            s.m.optimise(ALL);
+            let Op::Call(_, args) = &s.m.insts[id as usize].op else { panic!("load") };
+            after += s.m.int_k(args[4]).unwrap().1.count_ones();
+        }
+        assert_eq!((before, after), (20, 14));
+        eprintln!("synthetic raw load component budget: {before} -> {after} (30% fewer requested dwords)");
+    }
+
+    #[test]
+    fn raw_buffer_load_narrowing_reuses_existing_scalar_read() {
+        let (mut s, _) = raw_load_fixture(&[0], 15, false);
+        let b = s.entry;
+        let h_srv = s.root_srv_handle(0);
+        let h_uav = s.root_uav_handle(1);
+        let zero = s.m.i32(0);
+        let one = s.m.i8(1);
+        let four = s.m.i32(4);
+        let iu = s.m.undef(s.t.i32);
+        let r = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, &[h_srv, zero, iu, one, four]);
+        let v = s.m.extract(b, r, 0);
+        let v = s.m.cast(b, Cast::Bitcast, v, s.t.i32);
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[h_uav, four, iu, v, iu, iu, iu, one, four]);
+        let load_count = |m: &Module| m.blocks.iter().flat_map(|b| &b.body).filter(|&&i| {
+            matches!(&m.insts[i as usize].op, Op::Call(f, _) if m.funcs[*f as usize].name == "dx.op.rawBufferLoad.f32")
+        }).count();
+        s.m.optimise(ALL);
+        assert_eq!(load_count(&s.m), 2, "the intervening UAV store may alias the load");
+        let (mut s, _) = raw_load_fixture(&[0], 15, false);
+        let b = s.entry;
+        let h_srv = s.root_srv_handle(0);
+        let h_uav = s.root_uav_handle(1);
+        let zero = s.m.i32(0);
+        let one = s.m.i8(1);
+        let four = s.m.i32(4);
+        let iu = s.m.undef(s.t.i32);
+        let r = s.op(b, "rawBufferLoad.f32", Attr::ReadOnly, s.t.res_ret, 139, &[h_srv, zero, iu, one, four]);
+        let V::Inst(id) = r else { panic!("load") };
+        let body = &mut s.m.blocks[b].body;
+        body.retain(|&i| i != id);
+        let first_store = body.iter().position(|&i| matches!(s.m.insts[i as usize].op, Op::Call(f, _) if s.m.funcs[f as usize].name == "dx.op.rawBufferStore.i32")).unwrap();
+        body.insert(first_store, id);
+        let v = s.m.extract(b, r, 0);
+        let v = s.m.cast(b, Cast::Bitcast, v, s.t.i32);
+        s.op(b, "rawBufferStore.i32", Attr::NoUnwind, s.t.void, 140, &[h_uav, four, iu, v, iu, iu, iu, one, four]);
+        s.m.optimise(ALL);
+        assert_eq!(load_count(&s.m), 1, "the two same-address reads need only one narrow load");
+        #[cfg(windows)]
+        if let Ok(mut validator) = crate::emit::validator::Validator::load(crate::emit::validator::Validator::default_path().as_deref()) {
+            let (fixture, _) = raw_load_fixture(&[0], 15, false);
+            validator.validate(&mut fixture.finish()).expect("narrowed buffer load DXIL");
+        }
+    }
+
+    #[test]
+    fn integer_cast_chain_folding_preserves_sign_and_low_bits() {
+        let mut m = Module::default();
+        let b = m.new_block();
+        let i8 = m.int(8);
+        let i16 = m.int(16);
+        let i32 = m.int(32);
+        let i64 = m.int(64);
+        let ptr = m.global("word", i16, 3);
+        let x = m.load(b, ptr);
+        let z = m.cast(b, Cast::ZExt, x, i32);
+        let s = m.cast(b, Cast::SExt, x, i32);
+        let zz = m.cast(b, Cast::ZExt, z, i64);
+        let zs = m.cast(b, Cast::SExt, z, i64);
+        let ss = m.cast(b, Cast::SExt, s, i64);
+        let sz = m.cast(b, Cast::ZExt, s, i64);
+        let st = m.cast(b, Cast::Trunc, s, i8);
+        let back = m.cast(b, Cast::Trunc, s, i16);
+        for (result, expected, operand) in [(zz,Cast::ZExt,x),(zs,Cast::ZExt,x),(ss,Cast::SExt,x),(sz,Cast::ZExt,s),(st,Cast::Trunc,x)] {
+            let V::Inst(i) = result else { panic!("cast did not emit"); };
+            let mut changed = false;
+            assert_eq!(m.simplify_integer(i, &mut changed), None);
+            assert!(matches!(m.insts[i as usize].op, Op::Cast(c,v) if c == expected && v == operand));
+        }
+        let V::Inst(i) = back else { panic!("cast did not emit"); };
+        assert_eq!(m.simplify_integer(i, &mut false), Some(x));
     }
 
     #[test]
@@ -18864,6 +19126,19 @@ mod pr3145_tests {
             !m.funcs.iter().any(|f| f.name == "dx.op.waveActiveBallot"),
             "divergent-guarded interval scan must not be rewritten to waveActiveBallot"
         );
+    }
+
+    #[test]
+    fn vodka_optimise_random_modules_deterministically() {
+        for seed in 0..50u64 {
+            let mut a = build_random_module(seed);
+            let mut b = build_random_module(seed);
+            a.optimise(ALL);
+            b.optimise(ALL);
+            a.single_latches();
+            b.single_latches();
+            assert_eq!(a.write(), b.write());
+        }
     }
 
     fn build_random_module(seed: u64) -> Module {
