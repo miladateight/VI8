@@ -174,7 +174,7 @@ fn act(app: &AppHandle, action: Action) {
             Some("VI8 is already running or starting. Wait for it to finish.".to_owned())
         }
         Action::WrongInstallation => Some(
-            "Another VODKA installation is already open. Close it before using this shortcut."
+            "Another VI8 installation is already open. Close it before using this shortcut."
                 .into(),
         ),
         Action::None => None,

@@ -18,7 +18,7 @@ if ($Merge) {
     Get-Item $profile_ | Select-Object Name, Length; exit 0
 }
 Set-Location "$source\native"
-if ($Test) { & $cargo test --locked -p darner-pc --lib -- ring_turns former_name; exit $LASTEXITCODE }
+if ($Test) { & $cargo test --locked -p darner-pc --lib -- ring_turns unstick program:: former_name; exit $LASTEXITCODE }
 # (Each kind in a folder of its own, so that none throws another's work away. `\x1f` parts the flags: the path has blanks.)
 $env:CARGO_TARGET_DIR = "$source\native\target"; $flags = @()
 if ($Train) { $env:DARNER_PROFILE_TRAIN = '1'; $env:CARGO_TARGET_DIR = "$root\build\native\target-train"; $flags = '-Cprofile-generate' }

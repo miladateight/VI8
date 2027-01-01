@@ -21,6 +21,7 @@ Beyond speed: the title's crash at a jump to another area is caught; the stalls 
 
 | Version | What came |
 |---|---|
+| **0.2.1** | Mends two faults of 0.2.0: PLAY could wait for ever where DLSS makes the frames in between (a question of the engine that nobody saw), and pictures of five to seven seconds on processors with few cores, when threads that wait keep the one they wait for from running. *Prepare shaders* is back. The engine's program is called VI8 in Windows |
 | **0.2.0** | The native engine: 31.7 frames a second in the city against 21.7 of 0.1.9, uncapped and with the same settings (two to five flights each, 1 January 2027). VI8's launcher, in-game menu, frame panel, keys, saves and mods stay. 0.1.9's engine is *Classic* in the settings. A core for Radeon cards before the RX 6000, untried on a real one |
 | **0.1.9** | A mod whose threads loop without an end no longer stops the picture for seconds. **VI8 Full Mod**: a set of good mods, each from its maker's own page, with one press or as a package of its own. A fault in Modmee 0.43.8 that locked its body sliders is mended. Speed as 0.1.8 |
 | **0.1.8** | PC keys and mouse built in, with a page that shows them on a picture of the keyboard; mods as cards with one switch each, updates from their makers' pages and a way back; mods from a ZIP. Speed as 0.1.5 |

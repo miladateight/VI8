@@ -1,3 +1,62 @@
+diff --git a/apps/darner/build.rs b/apps/darner/build.rs
+index 02e1e35..493449f 100644
+--- a/apps/darner/build.rs
++++ b/apps/darner/build.rs
+@@ -9,6 +9,9 @@
+ use std::path::{Path, PathBuf};
+ use std::process::Command;
+ 
++#[path = "../../native/crates/darner-pc/src/system/named.rs"]
++mod named;
++
+ /// The commit the program is built from, for the first line of its log
+ /// (`src/header.rs`): `DARNER_COMMIT` where the build sets it (a source
+ /// archive has no repository), else what git says of the checkout, with
+@@ -120,19 +123,9 @@ fn main() {
+     }
+ }
+ 
+-/// Writes `darner.ico` as a `.res` (an empty first entry, each picture as RT_ICON, then the
+-/// RT_GROUP_ICON that lists them) and hands it to the linker.
++/// Writes the name, the version and the icon Windows shows of this program (`named`) as a `.res` (behind an empty first entry) and hands it to the
++/// linker.
+ fn icon() {
+-    let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
+-    let file = std::path::Path::new(&dir).join("darner.ico");
+-    println!("cargo:rerun-if-changed={}", file.display());
+-    let Ok(ico) = std::fs::read(&file) else { return };
+-    let word = |at: usize| u16::from_le_bytes([ico[at], ico[at + 1]]) as usize;
+-    let long = |at: usize| u32::from_le_bytes([ico[at], ico[at + 1], ico[at + 2], ico[at + 3]]) as usize;
+-    if ico.len() < 6 || word(0) != 0 || word(2) != 1 || ico.len() < 6 + 16 * word(4) {
+-        println!("cargo:warning=darner.ico is not an icon file: no icon");
+-        return;
+-    }
+     fn entry(out: &mut Vec<u8>, kind: u16, id: u16, data: &[u8]) {
+         out.extend((data.len() as u32).to_le_bytes());
+         out.extend(32u32.to_le_bytes());
+@@ -150,20 +143,9 @@ fn icon() {
+     }
+     let mut res = Vec::new();
+     entry(&mut res, 0, 0, &[]);
+-    let count = word(4);
+-    let mut group = ico[..6].to_vec();
+-    for i in 0..count {
+-        let at = 6 + 16 * i;
+-        let (size, offset) = (long(at + 8), long(at + 12));
+-        let Some(picture) = ico.get(offset..offset + size) else {
+-            println!("cargo:warning=darner.ico is cut short: no icon");
+-            return;
+-        };
+-        entry(&mut res, 3, i as u16 + 1, picture);
+-        group.extend(&ico[at..at + 12]);
+-        group.extend((i as u16 + 1).to_le_bytes());
++    for (kind, number, data) in named::resources("VI8", "VI8-Engine.exe") {
++        entry(&mut res, kind, number, &data);
+     }
+-    entry(&mut res, 14, 1, &group);
+     let out = std::path::Path::new(&std::env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("darner-icon.res");
+     std::fs::write(&out, res).expect("the .res is written into OUT_DIR");
+     println!("cargo:rustc-link-arg-bins={}", out.display());
 diff --git a/apps/darner/src/game_pick.rs b/apps/darner/src/game_pick.rs
 index 2ed1885..4bb3426 100644
 --- a/apps/darner/src/game_pick.rs
@@ -11,6 +70,127 @@ index 2ed1885..4bb3426 100644
      // SAFETY: two texts that end with a zero and outlive the call.
      unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_RETRYCANCEL | MB_ICONWARNING | MB_SETFOREGROUND) == IDRETRY }
  }
+diff --git a/apps/darner/src/native.rs b/apps/darner/src/native.rs
+index def3313..af23576 100644
+--- a/apps/darner/src/native.rs
++++ b/apps/darner/src/native.rs
+@@ -253,7 +253,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
+     let (mut later, mut skipped) = (None, String::new());
+     // (Twice where the first time finds that the programs came to harm on the disk: they are made again in between.)
+     for again in [true, false] {
+-        if runs(&program) || job.is_done() {
++        if runs(&program) || job.is_done() && !only_prepares() {
+             break;
+         }
+         skipped.clear();
+@@ -269,7 +269,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
+         } else {
+             let mut other = job.command("native-prepare")?;
+             around(&mut other)?;
+-            match preload_ui::show(other, &PREPARING) {
++            match preload_ui::show(other, if only_prepares() { &preload_ui::ONLY_PREPARING } else { &PREPARING }) {
+                 Outcome::Finished(Ok(ended)) if ended.success() => later = first.then_some(true),
+                 Outcome::Finished(ended) => {
+                     let why = preload_ui::why().unwrap_or_else(|| ended.map_or_else(|e| e.to_string(), |ended| ended.to_string()));
+@@ -281,6 +281,7 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
+                     skipped = "the player did not want to wait".to_owned();
+                     break;
+                 }
++                Outcome::Quit if only_prepares() => bail!("stopped; what is made is kept"),
+                 Outcome::Quit => return Ok(()),
+             }
+         }
+@@ -292,6 +293,14 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
+             return Ok(());
+         }
+     }
++    // (`DARNER_ONLY_PREPARE=1`, as the launcher asks for it with a button of its own: all that comes before the game, and not the game.)
++    if only_prepares() {
++        if !skipped.is_empty() {
++            bail!("not every shader was made: {skipped}");
++        }
++        println!("native         all that is made before play is there; the game is not started");
++        return Ok(());
++    }
+     let mut run = Command::new(&program);
+     around(&mut run)?;
+     if later.is_some() && std::env::var_os("DARNER_PC_RENDER_PREPARE").is_none() {
+@@ -321,6 +330,11 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
+     Ok(())
+ }
+ 
++/// Whether this start is there only for what comes before the game.
++fn only_prepares() -> bool {
++    std::env::var("DARNER_ONLY_PREPARE").is_ok_and(|v| v.trim() == "1")
++}
++
+ /// The player's data and the cache as the game's program is told them. Where nobody set them in Windows (`outside`), they are marked as our own: a
+ /// program of ours that the game starts inherits them, and would otherwise keep to them after another Darner folder was picked in the menu, whose files
+ /// it had just copied. What was saved in that run would then be missing from the next start.
+diff --git a/apps/darner/src/preload_ui.rs b/apps/darner/src/preload_ui.rs
+index 8db1f17..5183a39 100644
+--- a/apps/darner/src/preload_ui.rs
++++ b/apps/darner/src/preload_ui.rs
+@@ -36,7 +36,10 @@ pub(crate) struct Look {
+ }
+ 
+ /// The game's pipelines.
+-pub(crate) static PREPARING: Look =
++pub(crate) static PREPARING: Look = PREPARING_AS;
++/// The same where the game is not started behind it.
++pub(crate) static ONLY_PREPARING: Look = Look { play: None, kept: "native.make.kept", check: false, ..PREPARING_AS };
++const PREPARING_AS: Look =
+     Look { title: "preload.title", about: "preload.description", play: Some("preload.play_now"), kept: "native.prepare.play_about", check: true };
+ static LOOK: Mutex<&'static Look> = Mutex::new(&PREPARING);
+ 
+@@ -976,7 +979,7 @@ mod window {
+             AdjustWindowRect(&mut r, style, 0);
+             let (w, h) = (r.right - r.left, r.bottom - r.top);
+             let (x, y) = ((GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2);
+-            let title = wide(&format!("Darner {}", crate::header::build_name()));
++            let title = wide("VI8");
+             let hwnd = CreateWindowExW(
+                 0,
+                 class.as_ptr(),
+diff --git a/apps/darner/src/profile_pick.rs b/apps/darner/src/profile_pick.rs
+index 55417cb..7d81ff0 100644
+--- a/apps/darner/src/profile_pick.rs
++++ b/apps/darner/src/profile_pick.rs
+@@ -1389,7 +1389,7 @@ mod window {
+                 ..std::mem::zeroed()
+             };
+             RegisterClassExW(&wc);
+-            let title = wide("Darner");
++            let title = wide("VI8");
+             let hwnd = CreateWindowExW(
+                 0,
+                 class.as_ptr(),
+diff --git a/apps/darner/src/sdk_offer.rs b/apps/darner/src/sdk_offer.rs
+index 83f34c1..0b2e786 100644
+--- a/apps/darner/src/sdk_offer.rs
++++ b/apps/darner/src/sdk_offer.rs
+@@ -359,7 +359,7 @@ fn box_question(question: &str) -> &str {
+ fn message_box(text: &str, flags: u32) -> i32 {
+     use windows_sys::Win32::UI::WindowsAndMessaging::{MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW};
+     let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+-    let (text, title) = (wide(text), wide("Darner"));
++    let (text, title) = (wide(text), wide("VI8"));
+     // SAFETY: both strings end with a nul and live through the call; no owner window.
+     unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), flags | MB_TOPMOST | MB_SETFOREGROUND) }
+ }
+diff --git a/crates/darner-core/build.rs b/crates/darner-core/build.rs
+index 4cdd987..0ddbc5f 100644
+--- a/crates/darner-core/build.rs
++++ b/crates/darner-core/build.rs
+@@ -253,6 +253,8 @@ fn main() {
+         )
+         .unwrap();
+         for (key, text) in &locale.messages {
++            // (The program is VI8 to whoever plays; who made the engine stands on the page about it.)
++            let text = &text.replace("Darner", "VI8").replace("DARNER FOLDER", "VI8 FOLDER");
+             assert!(
+                 key.contains('.')
+                     && key.split('.').all(|part| {
 diff --git a/native/Cargo.lock b/native/Cargo.lock
 index e024d5d..030cd48 100644
 --- a/native/Cargo.lock
@@ -337,23 +517,38 @@ index 616c35a..7dcf880 100644
  memchr.workspace = true
  tracing.workspace = true
  zlib-rs.workspace = true
+diff --git a/native/crates/darner-pc/build.rs b/native/crates/darner-pc/build.rs
+index 4e5aff5..d41afde 100644
+--- a/native/crates/darner-pc/build.rs
++++ b/native/crates/darner-pc/build.rs
+@@ -338,6 +338,8 @@ fn main() {
+         )
+         .unwrap();
+         for (key, text) in &locale.messages {
++            // (The program is VI8 to whoever plays; who made the engine stands on the page about it.)
++            let text = &text.replace("Darner", "VI8").replace("DARNER FOLDER", "VI8 FOLDER");
+             assert!(
+                 key.contains('.')
+                     && key.split('.').all(|part| {
 diff --git a/native/crates/darner-pc/src/engine/mod.rs b/native/crates/darner-pc/src/engine/mod.rs
-index ce448a4..1aa1467 100644
+index ce448a4..de1fb30 100644
 --- a/native/crates/darner-pc/src/engine/mod.rs
 +++ b/native/crates/darner-pc/src/engine/mod.rs
-@@ -33,6 +33,7 @@ mod record_guard;
+@@ -33,6 +33,8 @@ mod record_guard;
  mod record_room;
  mod reflection_tiles;
  mod requests;
 +mod ring_turns;
++mod unstick;
  pub mod shapes;
  mod shared_shader;
  mod small;
-@@ -141,6 +142,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
+@@ -141,6 +143,9 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
      // SAFETY: as above.
      unsafe { looks::install(base) };
      // SAFETY: by contract.
 +    unsafe { ring_turns::install(base) };
++    unstick::start();
 +    // SAFETY: by contract.
      unsafe { finer::install(base) };
      // (Ends of the game players met, kept from happening.)
@@ -562,6 +757,253 @@ index 0000000..e20043b
 +        assert_eq!(done.load(Relaxed), THREADS * EACH);
 +        assert_eq!(ring.index.load(Relaxed), 65_500u32.wrapping_add(THREADS * EACH) as u16);
 +        assert!(YIELDED.load(Relaxed) > 0 && SLEPT.load(Relaxed) > 0, "the late ones did not only spin");
++    }
++}
+diff --git a/native/crates/darner-pc/src/engine/unstick.rs b/native/crates/darner-pc/src/engine/unstick.rs
+new file mode 100644
+index 0000000..584f493
+--- /dev/null
++++ b/native/crates/darner-pc/src/engine/unstick.rs
+@@ -0,0 +1,241 @@
++//! Ends the stalls of two to seven seconds that a processor with few cores gets into when threads that turn in a loop keep every core (from VI8,
++//! `vi8-gpu/src/stall/unstick.rs`, GPL-3.0-or-later). `DARNER_UNSTICK=0` leaves it out.
++//!
++//! [`super::ring_turns`] mends the one loop of the engine's that is known. There are others, of the engine's, the driver's and of mods: whoever has what
++//! they wait for loses its processor, the others turn on all of them, and it gets none until Windows lifts a thread that has stood ready for some four
++//! seconds. Met by a player on six cores (1 January 2027): 13 pictures of 4.8 to 7.5 seconds in 34 minutes, in each of them this program had 5.9 of 6
++//! processors and nothing was done.
++//!
++//! So: when a picture is late by [`LATE`], the threads that did nothing but run since the look before go below all others for a moment, and what stands
++//! ready behind them runs. They get their place back as soon as a picture begins, after [`HOLD`] at the latest. Where they turned is in the log.
++use std::fmt::Write;
++use std::time::{Duration, Instant};
++
++use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
++use windows_sys::Win32::System::Threading::{
++    GetCurrentThread, GetThreadPriority, OpenThread, SetThreadPriority, THREAD_PRIORITY_LOWEST, THREAD_PRIORITY_NORMAL, THREAD_PRIORITY_TIME_CRITICAL,
++    THREAD_QUERY_INFORMATION, THREAD_SET_INFORMATION,
++};
++use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
++
++use crate::render::frames;
++
++/// How often it looks at which picture is under way.
++const LOOK: Duration = Duration::from_millis(15);
++/// How late a picture is when the threads' times are read.
++const LATE: Duration = Duration::from_millis(80);
++/// The share of the time between two looks from which a thread counts as one that does nothing but run.
++const BUSY: f64 = 0.65;
++/// The longest that a thread stays below the others.
++const HOLD: Duration = Duration::from_millis(250);
++/// What `GetThreadPriority` answers when it cannot.
++const UNKNOWN: i32 = 0x7fff_ffff;
++/// Of so many pictures each is told of, then of every tenth.
++const TOLD: u32 = 60;
++
++/// A thread that stands at the usual priority or above it, and the cycles it had so far.
++struct One {
++    handle: HANDLE,
++    thread: darner_loader::Thread,
++    priority: i32,
++    ran: u64,
++}
++
++impl Drop for One {
++    fn drop(&mut self) {
++        // SAFETY: a handle of ours, closed once.
++        unsafe { CloseHandle(self.handle) };
++    }
++}
++
++/// The cycles a thread ran so far. (Its times go by Windows' tick of 15.6 ms, and two looks are 15 ms apart.)
++fn ran(thread: HANDLE) -> Option<u64> {
++    let mut cycles = 0;
++    // SAFETY: a live handle and a number of ours.
++    (unsafe { QueryThreadCycleTime(thread, &mut cycles) } != 0).then_some(cycles)
++}
++
++/// The counter a thread's cycles are counted by.
++fn cycles() -> u64 {
++    // SAFETY: reads a counter.
++    unsafe { core::arch::x86_64::_rdtsc() }
++}
++
++fn ones() -> Vec<One> {
++    let open = |thread: darner_loader::Thread| {
++        // SAFETY: a thread of our own process.
++        let handle = unsafe { OpenThread(THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, 0, thread.id()) };
++        if handle.is_null() {
++            return None;
++        }
++        // SAFETY: a live handle.
++        let one = One { handle, thread, priority: unsafe { GetThreadPriority(handle) }, ran: ran(handle).unwrap_or(u64::MAX) };
++        (one.priority != UNKNOWN && one.priority >= THREAD_PRIORITY_NORMAL).then_some(one)
++    };
++    darner_loader::Thread::others().into_iter().filter_map(open).collect()
++}
++
++fn busy(ran: u64, passed: u64) -> bool {
++    passed > 0 && ran as f64 >= passed as f64 * BUSY
++}
++
++/// Where the picture under way stands.
++enum State {
++    InTime,
++    /// The threads' cycles were read when the processor's stood at this.
++    Timed(u64, Vec<One>),
++    /// These are below the others, since then.
++    Lowered(Instant, Vec<One>),
++    Tried(Instant),
++}
++
++/// Gives each its place back, unless somebody else has given it another since.
++fn restore(those: &[One]) {
++    for one in those {
++        // SAFETY: live handles with the rights to ask and to set.
++        unsafe {
++            if GetThreadPriority(one.handle) == THREAD_PRIORITY_LOWEST {
++                SetThreadPriority(one.handle, one.priority);
++            }
++        }
++    }
++}
++
++/// Who they are and where they turn: for the log, so that the loop itself can be mended.
++fn told(those: &[One], of: &mut String) {
++    let mut stack = Vec::new();
++    for one in those {
++        one.thread.stack(&mut stack);
++        let at: Vec<String> = stack.iter().take(4).map(|&pc| darner_loader::locate(pc as usize)).collect();
++        let _ = write!(of, " {} \"{}\" ({:+}) at {};", one.thread.id(), one.thread.name(), one.priority, at.join(" < "));
++    }
++}
++
++pub(super) fn start() {
++    if std::env::var("DARNER_UNSTICK").is_ok_and(|v| v.trim() == "0") {
++        tracing::info!("the engine: threads that turn while a picture is late are left alone (DARNER_UNSTICK=0)");
++        return;
++    }
++    static ONCE: std::sync::Once = std::sync::Once::new();
++    ONCE.call_once(|| {
++        if let Err(why) = std::thread::Builder::new().name("vi8-unstick".into()).spawn(run) {
++            tracing::warn!("the engine: nobody looks after threads that turn while a picture is late: {why}");
++        }
++    });
++}
++
++fn run() {
++    // It has to get its turn when nobody else does. It sleeps, but for a glance at a counter, as long as pictures come in time.
++    // SAFETY: this thread's own pseudo-handle.
++    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
++    let (mut picture, mut since, mut state) = (frames::now(), Instant::now(), State::InTime);
++    let (mut times, mut said) = (0u32, String::new());
++    loop {
++        std::thread::sleep(LOOK);
++        let now = frames::now();
++        if now != picture {
++            if let State::Lowered(_, those) = &state {
++                restore(those);
++            }
++            if !said.is_empty() {
++                times += 1;
++                let (ms, what) = (since.elapsed().as_millis(), std::mem::take(&mut said));
++                if times <= TOLD || times.is_multiple_of(10) {
++                    tracing::info!("unstick: picture {picture} was late, and these did nothing but run:{what} below the others for a moment; it took {ms} ms in all ({times} times so far)");
++                }
++            }
++            (picture, since, state) = (now, Instant::now(), State::InTime);
++            continue;
++        }
++        let late = since.elapsed() >= LATE && frames::world_drawn();
++        state = match state {
++            State::InTime if late => {
++                let those = ones();
++                State::Timed(cycles(), those)
++            }
++            State::Timed(at, those) => {
++                let passed = cycles().saturating_sub(at);
++                let loops: Vec<One> = those.into_iter().filter(|t| ran(t.handle).is_some_and(|now| busy(now.saturating_sub(t.ran), passed))).collect();
++                for one in &loops {
++                    // SAFETY: a live handle with the right to set.
++                    unsafe { SetThreadPriority(one.handle, THREAD_PRIORITY_LOWEST) };
++                }
++                if loops.is_empty() {
++                    State::Tried(Instant::now())
++                } else {
++                    // (Behind it: looking where they are takes a moment.)
++                    if said.len() < 1500 && times < TOLD {
++                        told(&loops, &mut said);
++                    } else if said.is_empty() {
++                        let _ = write!(said, " {} threads;", loops.len());
++                    }
++                    State::Lowered(Instant::now(), loops)
++                }
++            }
++            State::Lowered(at, those) if at.elapsed() >= HOLD => {
++                restore(&those);
++                State::Tried(Instant::now())
++            }
++            State::Tried(at) if at.elapsed() >= LOOK => State::InTime,
++            same => same,
++        };
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn only_a_thread_that_ran_all_the_time_counts() {
++        assert!(busy(25, 25) && busy(18, 25));
++        assert!(!busy(10, 25) && !busy(0, 25));
++        // No time between two looks says nothing.
++        assert!(!busy(1, 0));
++    }
++
++    #[test]
++    fn a_loop_is_told_from_a_sleeper_within_one_look() {
++        // SAFETY: this thread's own pseudo-handle.
++        let mine = || ran(unsafe { GetCurrentThread() }).unwrap();
++        let (at, before) = (cycles(), mine());
++        while cycles() - at < 60_000_000 {}
++        // (Half of it is enough here: the other tests run beside this one.)
++        let share = (mine() - before) as f64 / (cycles() - at) as f64;
++        assert!((0.3..1.2).contains(&share), "a loop ran {share:.2} of the time");
++        let (at, before) = (cycles(), mine());
++        std::thread::sleep(LOOK);
++        assert!(!busy(mine() - before, cycles() - at));
++    }
++
++    #[test]
++    fn a_lowered_thread_gets_its_place_back_unless_it_has_another() {
++        let (tell, told_to_end) = std::sync::mpsc::channel::<()>();
++        let (id, ids) = std::sync::mpsc::channel();
++        let thread = std::thread::Builder::new().name("turns".into()).spawn(move || {
++            // SAFETY: this thread's own pseudo-handle, and a plain question.
++            id.send(unsafe {
++                SetThreadPriority(GetCurrentThread(), 2);
++                windows_sys::Win32::System::Threading::GetCurrentThreadId()
++            })
++            .unwrap();
++            let _ = told_to_end.recv();
++        });
++        let id = ids.recv().unwrap();
++        let one: Vec<One> = ones().into_iter().filter(|t| t.thread.id() == id).collect();
++        assert_eq!((one.len(), one[0].priority), (1, 2));
++        let mut said = String::new();
++        told(&one, &mut said);
++        assert!(said.contains("\"turns\" (+2) at ") && said.contains('+'), "{said}");
++        // SAFETY: a live handle with both rights.
++        let (now, set) = (|| unsafe { GetThreadPriority(one[0].handle) }, |to| unsafe { SetThreadPriority(one[0].handle, to) });
++        set(THREAD_PRIORITY_LOWEST);
++        restore(&one);
++        assert_eq!(now(), 2);
++        set(1);
++        restore(&one);
++        assert_eq!(now(), 1);
++        drop(tell);
++        thread.unwrap().join().unwrap();
 +    }
 +}
 diff --git a/native/crates/darner-pc/src/mods.rs b/native/crates/darner-pc/src/mods.rs
@@ -2252,6 +2694,22 @@ index c5c5af0..ad6a4fa 100644
  /// What it does now, for the menu.
  pub(crate) fn status() -> String {
      // (Without an upscaler it waits for good, and why is said below.)
+diff --git a/native/crates/darner-pc/src/render/streamline.rs b/native/crates/darner-pc/src/render/streamline.rs
+index 19611cc..5c4d369 100644
+--- a/native/crates/darner-pc/src/render/streamline.rs
++++ b/native/crates/darner-pc/src/render/streamline.rs
+@@ -558,6 +558,11 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
+     };
+     NAMED.store(start.wish == Wish::Streamline, Relaxed);
+     if let Some(why) = stays_out(&start) {
++        // (VI8: one start without it is enough. On an RTX 20 or 30 nothing else of DLSS makes pictures, and whoever closed the game early, or had it
++        // end once for another reason, would never get them back unless they knew the row in the menu.)
++        if start.unfinished {
++            tries(|t| *t = Tries::default());
++        }
+         return out(why);
+     }
+     let folders = folders();
 diff --git a/native/crates/darner-pc/src/screenshot.rs b/native/crates/darner-pc/src/screenshot.rs
 index eb4dda2..37036ff 100644
 --- a/native/crates/darner-pc/src/screenshot.rs
@@ -2351,3 +2809,170 @@ index 6b8b647..02cb24d 100644
      let image = darner_loader::own_program(own.info, at.game.join(title::PROGRAM)).map_err(said)?;
      let base = image.base();
      // SAFETY: the program of this build, and nothing of it has run.
+diff --git a/native/crates/darner-pc/src/system/mod.rs b/native/crates/darner-pc/src/system/mod.rs
+index 8f3b4af..a85f714 100644
+--- a/native/crates/darner-pc/src/system/mod.rs
++++ b/native/crates/darner-pc/src/system/mod.rs
+@@ -18,6 +18,7 @@ pub(crate) mod memory;
+ mod movies;
+ mod network;
+ pub(crate) mod pieces;
++mod named;
+ pub mod program;
+ mod reads;
+ mod saves;
+diff --git a/native/crates/darner-pc/src/system/named.rs b/native/crates/darner-pc/src/system/named.rs
+new file mode 100644
+index 0000000..499bb2f
+--- /dev/null
++++ b/native/crates/darner-pc/src/system/named.rs
+@@ -0,0 +1,116 @@
++//! What Windows shows of a program of VI8's: its name, its version and its icon (Task Manager, Explorer, the question for administrator rights).
++//! Two programs have it: the one that starts the engine (`apps/darner/build.rs`, which takes this file as its own) and the game's, which is made on
++//! the player's PC ([`super::program`]).
++
++/// A resource: its kind, its number, what it is.
++pub type Resource = (u16, u16, Vec<u8>);
++
++pub const ICON: &[u8] = include_bytes!("../../../../../../../../VI8-next/launcher/src-tauri/icons/icon.ico");
++const VERSION: &str = include_str!("../../../../../../../../VI8-next/VI8-VERSION");
++
++/// All resources of a program that is called `name` and lies in the file `file`.
++pub fn resources(name: &str, file: &str) -> Vec<Resource> {
++    let mut all = icon(ICON);
++    all.push((16, 1, version(name, file, VERSION.trim())));
++    all
++}
++
++/// An icon's pictures, and the list of them.
++fn icon(ico: &[u8]) -> Vec<Resource> {
++    let word = |at: usize| usize::from(u16::from_le_bytes([ico[at], ico[at + 1]]));
++    let long = |at: usize| u32::from_le_bytes([ico[at], ico[at + 1], ico[at + 2], ico[at + 3]]) as usize;
++    let (mut all, mut group) = (Vec::new(), ico[..6].to_vec());
++    for i in 0..word(4) {
++        let (at, number) = (6 + 16 * i, i as u16 + 1);
++        all.push((3, number, ico[long(at + 12)..long(at + 12) + long(at + 8)].to_vec()));
++        group.extend(&ico[at..at + 12]);
++        group.extend(number.to_le_bytes());
++    }
++    all.push((14, 1, group));
++    all
++}
++
++/// A block of a version's: how long it is, how long its value, whether that is text, its key, the value, and what is inside of it, each at a
++/// multiple of four.
++fn block(key: &str, text: bool, value: &[u8], inside: &[Vec<u8>]) -> Vec<u8> {
++    let mut of = vec![0; 6];
++    let even = |of: &mut Vec<u8>| of.resize(of.len().next_multiple_of(4), 0);
++    of.extend(key.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
++    even(&mut of);
++    of.extend(value);
++    for one in inside {
++        even(&mut of);
++        of.extend(one);
++    }
++    let words = if text { value.len() / 2 } else { value.len() };
++    for (at, n) in [(0, of.len()), (2, words), (4, text.into())] {
++        of[at..at + 2].copy_from_slice(&(n as u16).to_le_bytes());
++    }
++    of
++}
++
++fn version(name: &str, file: &str, version: &str) -> Vec<u8> {
++    let mut parts = version.split('.').map(|n| n.parse::<u32>().unwrap_or(0));
++    let mut part = || parts.next().unwrap_or(0);
++    let (high, low) = (part() << 16 | part(), part() << 16);
++    // (Its mark, its form, the version of the file and of the product, and that it is a program for Windows.)
++    let fixed = [0xFEEF_04BD, 0x0001_0000, high, low, high, low, 0x3F, 0, 0x0004_0004, 1, 0, 0, 0u32];
++    let text = |key: &str, value: &str| block(key, true, &value.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect::<Vec<u8>>(), &[]);
++    let texts = [
++        text("CompanyName", "VI8"),
++        text("FileDescription", name),
++        text("FileVersion", version),
++        text("InternalName", "VI8"),
++        text("LegalCopyright", "GPL-3.0. Engine: Darner by TrustNo1, after Hustler by CoinTosser"),
++        text("OriginalFilename", file),
++        text("ProductName", "VI8"),
++        text("ProductVersion", version),
++    ];
++    let texts = block("StringFileInfo", true, &[], &[block("040904B0", true, &[], &texts)]);
++    let language = block("VarFileInfo", true, &[], &[block("Translation", false, &[0x09, 0x04, 0xB0, 0x04], &[])]);
++    block("VS_VERSION_INFO", false, &fixed.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>(), &[texts, language])
++}
++
++/// The resources as a program has them, when they begin at the address `rva`: three stages of lists (kind, number, language), then where each lies,
++/// then they themselves.
++#[allow(dead_code, reason = "the one that starts the engine gets its from the linker")]
++pub fn section(resources: &[Resource], rva: u32) -> Vec<u8> {
++    const LIST: usize = 16;
++    const ROW: usize = 8;
++    const AGAIN: u32 = 0x8000_0000;
++    const ENGLISH: u32 = 0x409;
++    let mut kinds: Vec<u16> = resources.iter().map(|r| r.0).collect();
++    kinds.sort_unstable();
++    kinds.dedup();
++    let n = resources.len();
++    let numbers = LIST + ROW * kinds.len();
++    let languages = numbers + LIST * kinds.len() + ROW * n;
++    let places = languages + (LIST + ROW) * n;
++    let mut out = vec![0; (places + LIST * n).next_multiple_of(8)];
++    let long = |out: &mut Vec<u8>, at: usize, value: u32| out[at..at + 4].copy_from_slice(&value.to_le_bytes());
++    let count = |out: &mut Vec<u8>, at: usize, n: usize| out[at + 14..at + 16].copy_from_slice(&(n as u16).to_le_bytes());
++    count(&mut out, 0, kinds.len());
++    let (mut list, mut i) = (numbers, 0);
++    for (k, kind) in kinds.iter().enumerate() {
++        long(&mut out, LIST + ROW * k, u32::from(*kind));
++        long(&mut out, LIST + ROW * k + 4, AGAIN | list as u32);
++        let mut those: Vec<&Resource> = resources.iter().filter(|r| r.0 == *kind).collect();
++        those.sort_by_key(|r| r.1);
++        count(&mut out, list, those.len());
++        for (row, (_, number, data)) in those.iter().enumerate() {
++            let (language, place, at) = (languages + (LIST + ROW) * i, places + LIST * i, out.len());
++            long(&mut out, list + LIST + ROW * row, u32::from(*number));
++            long(&mut out, list + LIST + ROW * row + 4, AGAIN | language as u32);
++            count(&mut out, language, 1);
++            long(&mut out, language + LIST, ENGLISH);
++            long(&mut out, language + LIST + 4, place as u32);
++            long(&mut out, place, rva + at as u32);
++            long(&mut out, place + 4, data.len() as u32);
++            out.extend(data);
++            out.resize(out.len().next_multiple_of(8), 0);
++            i += 1;
++        }
++        list += LIST + ROW * those.len();
++    }
++    out
++}
+diff --git a/native/crates/darner-pc/src/system/program.rs b/native/crates/darner-pc/src/system/program.rs
+index e4d83ae..15b033b 100644
+--- a/native/crates/darner-pc/src/system/program.rs
++++ b/native/crates/darner-pc/src/system/program.rs
+@@ -236,6 +236,16 @@ pub fn make(original: &[u8], hash: [u8; 32], name: &str, has: &dyn Fn(&str, &Imp
+         data.set(shown + at, &value.to_le_bytes());
+     }
+ 
++    // Its name and icon for Windows, where the original has none of its own.
++    const RESOURCES: usize = 2;
++    let mut shows = (0, 0);
++    if directory(RESOURCES)?.1 == 0 {
++        let at = data.room(8, 0);
++        let resources = super::named::section(&super::named::resources("VI8", "darner.exe"), at);
++        data.put(8, &resources);
++        shows = (at, resources.len() as u32);
++    }
++
+     // Where it begins: `jmp [our start]`.
+     let mut code = Block { rva: data.at().next_multiple_of(section_align), bytes: Vec::new() };
+     code.put(1, &[0xFF, 0x25]);
+@@ -289,6 +299,11 @@ pub fn make(original: &[u8], hash: [u8; 32], name: &str, has: &dyn Fn(&str, &Imp
+         set(&mut out, entry, &at.to_le_bytes());
+         set(&mut out, entry + 4, &len.to_le_bytes());
+     }
++    if shows.0 != 0 {
++        let entry = directory(RESOURCES)?.0;
++        set(&mut out, entry, &shows.0.to_le_bytes());
++        set(&mut out, entry + 4, &shows.1.to_le_bytes());
++    }
+     set(&mut out, relocations + 4, &(bytes + RELOCATION).to_le_bytes());
+ 
+     // Read back as any reader of such files would.

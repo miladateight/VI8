@@ -1,5 +1,5 @@
 //! VI8's engine: Darner (TrustNo1, GPL-3.0-or-later, from Hustler by CoinTosser) with VI8's changes, which makes a Windows program
-//! of the title on the player's PC and draws it with a renderer of its own. `darner.exe` lies beside VI8's first core, where it
+//! of the title on the player's PC and draws it with a renderer of its own. `VI8-Engine.exe` (Darner's `darner.exe`) lies beside VI8's first core, where it
 //! finds the same mods and runtimes, makes the folder `native` there, and is started in the core's place with the same choices. It
 //! plays on with the same saves and settings (both keep them alike); its logs are in `data-native`, its caches in `cache-native`.
 //! The title's folder is only read. Where it is not there, or the card is too old for it, the first core plays.
@@ -44,8 +44,11 @@ pub(crate) fn there(root: &Path) -> bool {
 
 /// The engine's program, in `root` (the folder of VI8's core).
 pub(crate) fn program(root: &Path) -> PathBuf {
-    root.join("darner.exe")
+    root.join(PROGRAM)
 }
+
+/// The engine's start, by the name Windows shows when it asks for administrator rights.
+const PROGRAM: &str = "VI8-Engine.exe";
 
 pub(crate) fn data_dir(root: &Path) -> PathBuf {
     root.join(DATA)
@@ -54,6 +57,8 @@ pub(crate) fn data_dir(root: &Path) -> PathBuf {
 /// The start of VI8's core, `core`, as a start of the native engine. `play`: a player's own start and not a benchmark's, before
 /// the first of which the saves are backed up.
 pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) -> Result<Command> {
+    // (What it was called in 0.2.0. Left there, it would only confuse.)
+    let _ = std::fs::remove_file(root.join("darner.exe"));
     let program = program(root);
     let (home, cache) = (data_dir(root), root.join(CACHE));
     let data = crate::config::absolute(&config.paths.data_dir)?;
@@ -72,7 +77,9 @@ pub(crate) fn start(core: &Command, config: &Config, root: &Path, play: bool) ->
         // (Options it has renamed stay in the settings file by the names VI8 knows.)
         .env("DARNER_FORMER_KEYS", "1")
         // (VI8 brings it, and its newer versions.)
-        .env("DARNER_UPDATE_CHECK", "0");
+        .env("DARNER_UPDATE_CHECK", "0")
+        // (With a console to answer in, it asks there whether to fetch files, and waits: the window is hidden, so nobody sees it.)
+        .stdin(std::process::Stdio::null());
     for (name, value) in core.get_envs() {
         let shared = name.to_str().and_then(|name| name.strip_prefix("LARP_")).filter(|name| SHARED.contains(name));
         if let (Some(name), Some(value)) = (shared, value) {
@@ -186,7 +193,7 @@ fn keep_saves(data: &Path, home: &Path) -> Result<()> {
 /// The game's program, which the engine's start makes, starts and leaves behind, if `command` is such a start.
 pub(super) fn hands_over(command: &Command) -> Option<PathBuf> {
     let program = Path::new(command.get_program());
-    (program.file_name()? == "darner.exe").then_some(game_in(program.parent()?))
+    (program.file_name()? == PROGRAM).then_some(game_in(program.parent()?))
 }
 
 /// The game's program in the engine's folder.

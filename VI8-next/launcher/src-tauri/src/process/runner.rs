@@ -241,8 +241,11 @@ impl Runner {
             None
         };
         // (After the settings are written: it reads them for its start.)
-        if kind == Kind::Play && native::plays(&config) {
-            first = native::start(&first, &config, &root, true)?;
+        if matches!(kind, Kind::Play | Kind::Shaders) && native::plays(&config) {
+            first = native::start(&first, &config, &root, kind == Kind::Play)?;
+            if kind == Kind::Shaders {
+                first.env("DARNER_ONLY_PREPARE", "1");
+            }
         }
         self.history
             .lock()

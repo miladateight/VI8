@@ -4,7 +4,7 @@ import { icons, pathsReady } from './controls'
 import { firstRunPlayHint, firstRunReady } from './pages/first-run'
 import { listSeparator, t } from './i18n'
 import { updateShaderDrawer } from './pages/play'
-import { playWhenDone, shadersReady, usesNative } from './preparation'
+import { playWhenDone, shadersReady } from './preparation'
 import { el, formatDuration, tx } from './render'
 import { state } from './state'
 import { esc } from './ui'
@@ -119,7 +119,6 @@ function updateActionbar(): void {
   const now = el('launch-now')
   if (now) now.textContent = joining ? t('Play now') : shadersReady() ? t('Play') : t('Play now (may stutter)')
   el<HTMLButtonElement>('prepare-play')!.disabled = !!state.runtimeBusy || !!state.runtimeAuto?.active || blocked || active || !firstRunReady() || !pathsReady('shaders', state.pathStates)
-  el('prepare-play')!.hidden = el('prepare-only')!.hidden = usesNative()
   el('shader-progress')!.hidden = !preparing
   el('play-after-label')!.hidden = !preparing
   const after = el<HTMLInputElement>('play-after')!

@@ -18,7 +18,7 @@ Copy-Item -LiteralPath $Core "$load\vi8-runtime.exe"; Copy-Item -LiteralPath $La
 Copy-Item "$PSScriptRoot\LICENSE", "$PSScriptRoot\README.md", "$PSScriptRoot\VERSIONS.md", "$PSScriptRoot\CREDITS.md" $load
 Copy-Item "$src\scripts\get-runtimes.ps1" "$load\scripts"
 # The engine (engines\native).
-Copy-Item -LiteralPath $Native "$load\darner.exe"; Copy-Item "$PSScriptRoot\build\native\darner\LICENSE" "$load\licenses\Darner-LICENSE.txt"
+Copy-Item -LiteralPath $Native "$load\VI8-Engine.exe"; Copy-Item "$PSScriptRoot\build\native\darner\LICENSE" "$load\licenses\Darner-LICENSE.txt"
 Copy-Item "$PSScriptRoot\build\native\darner\NOTICE.md" "$load\licenses\Darner-NOTICE.txt"
 Copy-Item "$PSScriptRoot\build\native\darner\THIRD-PARTY-NOTICES.md" "$load\licenses\Darner-THIRD-PARTY-NOTICES.txt"
 if ($OldRadeon) {
@@ -42,7 +42,7 @@ Copy-Item "$PSScriptRoot\mods\modmee\README.md" "$load\fixes\modmee.md"; Copy-It
 
 function Out-Package([string]$Name, [string[]]$Defines) {
 $files = Get-ChildItem $load -Recurse -File
-$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^((vi8-runtime|vi8-runtime-rx|darner)\.exe|keyboard\\vi8-keyboard\.dll|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|fixes\\(modmee_core-[\d.]+\.dll|modmee\.md)|full-mod\.txt|FULL-MOD\.md|mods_downloads\\(VISE-Runner-Bundle|NativeFirstPerson|NativeQuit|ModmeeCharacterEditor)-[\w.-]+\.zip|shader-replace(-rx)?\\((nvidia-od|wave64|no-ray|no-ray64)\\)?(heap-\d+\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
+$odd = $files | Where-Object { $_.FullName.Substring($load.Length + 1) -notmatch '^((vi8-runtime|vi8-runtime-rx|VI8-Engine)\.exe|keyboard\\vi8-keyboard\.dll|VI8\.exe|LICENSE|(README|VERSIONS|CREDITS)\.md|scripts\\get-runtimes\.ps1|licenses\\[\w-]+\.txt|fixes\\(modmee_core-[\d.]+\.dll|modmee\.md)|full-mod\.txt|FULL-MOD\.md|mods_downloads\\(VISE-Runner-Bundle|NativeFirstPerson|NativeQuit|ModmeeCharacterEditor)-[\w.-]+\.zip|shader-replace(-rx)?\\((nvidia-od|wave64|no-ray|no-ray64)\\)?(heap-\d+\\)?[0-9a-f]{16}\.(compute|pixel|vertex|mesh)\.(dxil|views|interface|cbvs|srvs|tsrvs|tuavs))$' }
 if ($odd) { throw "not on the list: $($odd.FullName -join ', ')" }
 $latin = [Text.Encoding]::GetEncoding(28591)
 foreach ($f in $files) {
